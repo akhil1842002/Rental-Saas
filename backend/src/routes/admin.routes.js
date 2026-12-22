@@ -527,7 +527,7 @@ export async function adminRoutes(app) {
       if (search) filter.name = { $regex: search, $options: 'i' };
 
       const [categories, total] = await Promise.all([
-        Category.find(filter).sort({ displayOrder: 1, name: 1 }).skip(skip).limit(limit),
+        Category.find(filter).sort({ createdAt: -1, displayOrder: 1 }).skip(skip).limit(limit),
         Category.countDocuments(filter),
       ]);
       return {
@@ -608,7 +608,7 @@ export async function adminRoutes(app) {
     '/admin/plans',
     { preHandler: requirePlatformPermission('subscription.manage') },
     async () => {
-      const plans = await SubscriptionPlan.find().sort({ displayOrder: 1 });
+      const plans = await SubscriptionPlan.find().sort({ createdAt: -1, displayOrder: 1 });
       return { plans };
     }
   );
@@ -1110,7 +1110,7 @@ export async function adminRoutes(app) {
         Subscription.find(filter)
           .populate('businessId', 'name town phone status')
           .populate('planId', 'name monthlyPricePaise')
-          .sort({ renewalDate: 1 })
+          .sort({ createdAt: -1 })
           .skip(skip)
           .limit(limit),
         Subscription.countDocuments(filter),

@@ -149,16 +149,26 @@ export function SubscriptionReportsPage() {
               type="date"
               size="small"
               InputLabelProps={{ shrink: true }}
+              inputProps={{ max: toDate || undefined }}
               value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setFromDate(v);
+                if (toDate && v && v > toDate) setToDate(v);
+              }}
             />
             <TextField
               label="To Date"
               type="date"
               size="small"
               InputLabelProps={{ shrink: true }}
+              inputProps={{ min: fromDate || undefined }}
               value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (fromDate && v && v < fromDate) return;
+                setToDate(v);
+              }}
             />
             <TextField
               select

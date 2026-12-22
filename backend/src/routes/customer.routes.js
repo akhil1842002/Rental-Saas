@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Customer } from '../models/Customer.js';
 import { Booking } from '../models/Booking.js';
 import { requirePermission } from '../middleware/auth.js';
-import { assertFound } from '../utils/errors.js';
+import { AppError, assertFound } from '../utils/errors.js';
 
 const customerSchema = z.object({
   name: z.string().min(2),
@@ -37,8 +37,23 @@ export async function customerRoutes(app) {
 
   app.post('/customers', { preHandler: requirePermission('customers.create') }, async (req, reply) => {
     const body = customerSchema.parse(req.body);
+    const cleanPhone = body.phone.trim();
+    const dupPhone = await Customer.findOne({ businessId: req.businessId, phone: cleanPhone });
+    if (dupPhone) {
+      throw new AppError('A customer with this phone number already exists', 409, 'CUSTOMER_PHONE_EXISTS');
+    }
+    const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+    if (cleanEmail) {
+      const dupEmail = await Customer.findOne({ businessId: req.businessId, email: cleanEmail });
+      if (dupEmail) {
+        throw new AppError('A customer with this email already exists', 409, 'CUSTOMER_EMAIL_EXISTS');
+      }
+    }
+
     const customer = await Customer.create({
       ...body,
+      phone: cleanPhone,
+      email: cleanEmail,
       businessId: req.businessId,
     });
     return reply.code(201).send({ customer });
@@ -57,6 +72,32 @@ export async function customerRoutes(app) {
 
   app.patch('/customers/:id', { preHandler: requirePermission('customers.edit') }, async (req) => {
     const body = customerSchema.partial().parse(req.body);
+    if (body.phone) {
+      const cleanPhone = body.phone.trim();
+      const dupPhone = await Customer.findOne({
+        businessId: req.businessId,
+        phone: cleanPhone,
+        _id: { $ne: req.params.id },
+      });
+      if (dupPhone) {
+        throw new AppError('A customer with this phone number already exists', 409, 'CUSTOMER_PHONE_EXISTS');
+      }
+      body.phone = cleanPhone;
+    }
+    if (body.email !== undefined) {
+      const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+      if (cleanEmail) {
+        const dupEmail = await Customer.findOne({
+          businessId: req.businessId,
+          email: cleanEmail,
+          _id: { $ne: req.params.id },
+        });
+        if (dupEmail) {
+          throw new AppError('A customer with this email already exists', 409, 'CUSTOMER_EMAIL_EXISTS');
+        }
+      }
+      body.email = cleanEmail;
+    }
     const customer = assertFound(
       await Customer.findOneAndUpdate(
         { _id: req.params.id, businessId: req.businessId },

@@ -132,6 +132,13 @@ export async function authRoutes(app) {
     if (existing) {
       throw new AppError('Phone number is already registered', 409, 'PHONE_EXISTS');
     }
+    const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+    if (cleanEmail) {
+      const existingEmail = await User.findOne({ email: cleanEmail });
+      if (existingEmail) {
+        throw new AppError('Email address is already registered', 409, 'EMAIL_EXISTS');
+      }
+    }
 
     if (body.otp) {
       const otpRec = await OtpCode.findOne({ phone: body.phone.trim(), purpose: 'register' }).sort({ createdAt: -1 });
@@ -357,11 +364,13 @@ export async function authRoutes(app) {
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     });
 
+    const showDemoOtp =
+      process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_OTP === 'true';
     return {
       sent: true,
       channel,
       message: `OTP sent via ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} (valid 10 mins)`,
-      demoOtp: process.env.NODE_ENV === 'production' ? undefined : otp,
+      demoOtp: showDemoOtp ? otp : undefined,
     };
   });
 

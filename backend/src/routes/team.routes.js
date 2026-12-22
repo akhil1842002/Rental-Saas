@@ -126,12 +126,19 @@ export async function teamRoutes(app) {
 
     let user = await User.findOne({ phone: body.phone.trim() });
     if (!user) {
+      const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+      if (cleanEmail) {
+        const existingEmail = await User.findOne({ email: cleanEmail });
+        if (existingEmail) {
+          throw new AppError('Email address is already registered to another user', 409, 'EMAIL_EXISTS');
+        }
+      }
       const rawPw = body.canLogin ? (body.password || 'Staff@123') : `nolgn_${Date.now()}_${Math.random()}`;
       const passwordHash = await bcrypt.hash(rawPw, 10);
       user = await User.create({
         name: body.name.trim(),
         phone: body.phone.trim(),
-        email: body.email ? body.email.trim().toLowerCase() : undefined,
+        email: cleanEmail || undefined,
         passwordHash,
         userType: 'business_employee',
       });
@@ -192,8 +199,24 @@ export async function teamRoutes(app) {
     if (body.name || body.phone || body.email !== undefined || body.password) {
       const userUpdate = {};
       if (body.name) userUpdate.name = body.name.trim();
-      if (body.phone) userUpdate.phone = body.phone.trim();
-      if (body.email !== undefined) userUpdate.email = body.email ? body.email.trim().toLowerCase() : undefined;
+      if (body.phone) {
+        const cleanPhone = body.phone.trim();
+        const dupPhone = await User.findOne({ phone: cleanPhone, _id: { $ne: existing.userId } });
+        if (dupPhone) {
+          throw new AppError('Phone number is already used by another user', 409, 'PHONE_EXISTS');
+        }
+        userUpdate.phone = cleanPhone;
+      }
+      if (body.email !== undefined) {
+        const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+        if (cleanEmail) {
+          const dupEmail = await User.findOne({ email: cleanEmail, _id: { $ne: existing.userId } });
+          if (dupEmail) {
+            throw new AppError('Email address is already used by another user', 409, 'EMAIL_EXISTS');
+          }
+        }
+        userUpdate.email = cleanEmail || undefined;
+      }
       if (body.password) userUpdate.passwordHash = await bcrypt.hash(body.password, 10);
       await User.updateOne({ _id: existing.userId }, { $set: userUpdate });
     }

@@ -1,0 +1,653 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { User } from '../models/User.js';
+import { Business } from '../models/Business.js';
+import { BusinessMember } from '../models/BusinessMember.js';
+import { Booking } from '../models/Booking.js';
+import { StaffSalary } from '../models/StaffSalary.js';
+import { Equipment } from '../models/Equipment.js';
+import { Branch } from '../models/Branch.js';
+import { TenantRole } from '../models/TenantRole.js';
+import { Subscription } from '../models/Subscription.js';
+import { SubscriptionPlan } from '../models/SubscriptionPlan.js';
+import { SubscriptionPayment } from '../models/SubscriptionPayment.js';
+import { SupportTicket } from '../models/SupportTicket.js';
+import { TENANT_PERMISSIONS } from '../constants/permissions.js';
+import { requirePermission } from '../middleware/auth.js';
+import { AppError, assertFound } from '../utils/errors.js';
+import { recordAudit } from '../utils/audit.js';
+import { createPlatformNotification } from '../utils/notifications.js';
+import { assertPlanLimit } from '../utils/planLimits.js';
+
+export async function teamRoutes(app) {
+  app.get('/permissions', { preHandler: requirePermission('roles.view') }, async () => {
+    return { permissions: TENANT_PERMISSIONS };
+  });
+
+  app.get('/roles', { preHandler: requirePermission('roles.view') }, async (req) => {
+    const roles = await TenantRole.find({ businessId: req.businessId }).sort({ createdAt: -1 });
+    return { roles };
+  });
+
+  app.post('/roles', { preHandler: requirePermission('roles.manage') }, async (req, reply) => {
+    const schema = z.object({
+      name: z.string().min(2),
+      description: z.string().optional().default(''),
+      permissionKeys: z.array(z.string()).default([]),
+      dataScope: z
+        .object({
+          type: z.enum(['all_business', 'assigned_branches', 'own_records']).default('all_business'),
+          branchIds: z.array(z.string()).default([]),
+        })
+        .optional(),
+    });
+    const body = schema.parse(req.body);
+    const validKeys = body.permissionKeys.filter((k) => TENANT_PERMISSIONS.includes(k));
+
+    const role = await TenantRole.create({
+      businessId: req.businessId,
+      name: body.name.trim(),
+      description: body.description,
+      permissionKeys: validKeys,
+      dataScope: body.dataScope || { type: 'all_business', branchIds: [] },
+      createdBy: req.user._id,
+    });
+
+    await recordAudit({
+      scope: 'tenant',
+      businessId: req.businessId,
+      actor: req.user,
+      action: 'role.create',
+      targetType: 'TenantRole',
+      targetId: role._id,
+      details: { name: role.name, permissionCount: validKeys.length },
+    });
+
+    return reply.code(201).send({ role });
+  });
+
+  app.patch('/roles/:id', { preHandler: requirePermission('roles.manage') }, async (req) => {
+    const schema = z.object({
+      name: z.string().min(2).optional(),
+      description: z.string().optional(),
+      permissionKeys: z.array(z.string()).optional(),
+      isActive: z.boolean().optional(),
+    });
+    const body = schema.parse(req.body);
+    if (body.permissionKeys) {
+      body.permissionKeys = body.permissionKeys.filter((k) => TENANT_PERMISSIONS.includes(k));
+    }
+
+    const role = assertFound(
+      await TenantRole.findOneAndUpdate(
+        { _id: req.params.id, businessId: req.businessId },
+        { $set: body },
+        { new: true }
+      ),
+      'Role not found'
+    );
+    return { role };
+  });
+
+  app.delete('/roles/:id', { preHandler: requirePermission('roles.manage') }, async (req) => {
+    const role = assertFound(
+      await TenantRole.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Role not found'
+    );
+    await BusinessMember.updateMany(
+      { businessId: req.businessId, roleIds: role._id },
+      { $pull: { roleIds: role._id } }
+    );
+    await TenantRole.deleteOne({ _id: role._id, businessId: req.businessId });
+    return { deleted: true };
+  });
+
+  app.get('/employees', { preHandler: requirePermission('employees.view') }, async (req) => {
+    const members = await BusinessMember.find({ businessId: req.businessId })
+      .populate('userId', 'name phone email status lastLoginAt')
+      .populate('roleIds', 'name permissionKeys')
+      .populate('branchIds', 'name town');
+    return { employees: members };
+  });
+
+  app.post('/employees', { preHandler: requirePermission('employees.manage') }, async (req, reply) => {
+    await assertPlanLimit({ businessId: req.businessId, resource: 'staff' });
+    const schema = z.object({
+      name: z.string().min(2),
+      phone: z.string().min(8),
+      email: z.string().email().optional().or(z.literal('')),
+      password: z.string().min(6).optional().or(z.literal('')),
+      canLogin: z.boolean().default(true),
+      roleIds: z.array(z.string()).default([]),
+      branchIds: z.array(z.string()).default([]),
+    });
+    const body = schema.parse(req.body);
+
+    let user = await User.findOne({ phone: body.phone.trim() });
+    if (!user) {
+      const rawPw = body.canLogin ? (body.password || 'Staff@123') : `nolgn_${Date.now()}_${Math.random()}`;
+      const passwordHash = await bcrypt.hash(rawPw, 10);
+      user = await User.create({
+        name: body.name.trim(),
+        phone: body.phone.trim(),
+        email: body.email ? body.email.trim().toLowerCase() : undefined,
+        passwordHash,
+        userType: 'business_employee',
+      });
+    }
+
+    const existingMember = await BusinessMember.findOne({
+      businessId: req.businessId,
+      userId: user._id,
+    });
+    if (existingMember) {
+      throw new AppError('User is already a member of this business', 409, 'MEMBER_EXISTS');
+    }
+
+    const member = await BusinessMember.create({
+      businessId: req.businessId,
+      userId: user._id,
+      isOwner: false,
+      canLogin: body.canLogin,
+      roleIds: body.canLogin ? body.roleIds : [],
+      branchIds: body.branchIds || [],
+      invitedBy: req.user._id,
+    });
+
+    const populated = await BusinessMember.findById(member._id)
+      .populate('userId', 'name phone email status')
+      .populate('roleIds', 'name')
+      .populate('branchIds', 'name town');
+
+    return reply.code(201).send({ employee: populated });
+  });
+
+  app.patch('/employees/:id', { preHandler: requirePermission('employees.manage') }, async (req) => {
+    const schema = z.object({
+      name: z.string().min(2).optional(),
+      phone: z.string().min(8).optional(),
+      email: z.string().email().optional().or(z.literal('')),
+      password: z.string().min(6).optional().or(z.literal('')),
+      canLogin: z.boolean().optional(),
+      roleIds: z.array(z.string()).optional(),
+      branchIds: z.array(z.string()).optional(),
+      status: z.enum(['active', 'suspended']).optional(),
+    });
+    const body = schema.parse(req.body);
+    const existing = assertFound(
+      await BusinessMember.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Employee not found'
+    );
+    if (existing.isOwner) {
+      throw new AppError('Owner account cannot be modified or deleted', 403, 'OWNER_PROTECTED');
+    }
+
+    const update = {};
+    if (body.canLogin !== undefined) update.canLogin = body.canLogin;
+    if (body.roleIds !== undefined) update.roleIds = body.roleIds;
+    if (body.branchIds !== undefined) update.branchIds = body.branchIds;
+    if (body.status !== undefined) update.status = body.status;
+
+    if (body.name || body.phone || body.email !== undefined || body.password) {
+      const userUpdate = {};
+      if (body.name) userUpdate.name = body.name.trim();
+      if (body.phone) userUpdate.phone = body.phone.trim();
+      if (body.email !== undefined) userUpdate.email = body.email ? body.email.trim().toLowerCase() : undefined;
+      if (body.password) userUpdate.passwordHash = await bcrypt.hash(body.password, 10);
+      await User.updateOne({ _id: existing.userId }, { $set: userUpdate });
+    }
+
+    const member = await BusinessMember.findOneAndUpdate(
+      { _id: req.params.id, businessId: req.businessId, isOwner: false },
+      { $set: update },
+      { new: true }
+    )
+      .populate('userId', 'name phone email status lastLoginAt')
+      .populate('roleIds', 'name permissionKeys')
+      .populate('branchIds', 'name town');
+    return { employee: member };
+  });
+
+  app.delete('/employees/:id', { preHandler: requirePermission('employees.manage') }, async (req) => {
+    const existing = assertFound(
+      await BusinessMember.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Employee not found'
+    );
+    if (existing.isOwner) {
+      throw new AppError('Owner account cannot be deleted', 403, 'OWNER_PROTECTED');
+    }
+    await BusinessMember.deleteOne({ _id: existing._id, businessId: req.businessId, isOwner: false });
+    return { deleted: true };
+  });
+
+  app.get('/employees/:id/salaries', { preHandler: requirePermission('employees.view') }, async (req) => {
+    const [salaries, bookings] = await Promise.all([
+      StaffSalary.find({
+        businessId: req.businessId,
+        staffId: req.params.id,
+      }).sort({ paidDate: -1, createdAt: -1 }),
+      Booking.find({
+        businessId: req.businessId,
+        status: { $nin: ['cancelled', 'quotation'] },
+        'additionalCharges.staffId': req.params.id,
+      })
+        .select('bookingNumber customerName startDate status additionalCharges createdAt')
+        .sort({ createdAt: -1 }),
+    ]);
+
+    const bookingPayouts = [];
+    for (const b of bookings) {
+      for (const ch of b.additionalCharges || []) {
+        if (String(ch.staffId) === String(req.params.id)) {
+          bookingPayouts.push({
+            _id: ch._id,
+            bookingId: b._id,
+            bookingNumber: b.bookingNumber,
+            customerName: b.customerName,
+            date: ch.addedAt || b.startDate || b.createdAt,
+            label: ch.label,
+            customerChargePaise: ch.amountPaise || 0,
+            payoutPaise: ch.staffPayoutPaise ?? ch.amountPaise ?? 0,
+          });
+        }
+      }
+    }
+    bookingPayouts.sort((a, b) => new Date(b.date) - new Date(a.date));
+
+    return { salaries, bookingPayouts };
+  });
+
+  app.post('/employees/:id/salaries', { preHandler: requirePermission('employees.manage') }, async (req, reply) => {
+    const member = assertFound(
+      await BusinessMember.findOne({ _id: req.params.id, businessId: req.businessId }).populate('userId', 'name'),
+      'Staff member not found'
+    );
+    const schema = z.object({
+      amountPaise: z.number().int().positive(),
+      paidDate: z.string().optional(),
+      payoutType: z.enum(['salary', 'advance', 'off_season', 'bonus', 'other']).default('salary'),
+      note: z.string().optional().default(''),
+    });
+    const body = schema.parse(req.body);
+    const salary = await StaffSalary.create({
+      businessId: req.businessId,
+      staffId: member._id,
+      staffName: member.userId?.name || 'Staff',
+      amountPaise: body.amountPaise,
+      paidDate: body.paidDate ? new Date(`${body.paidDate}T12:00:00.000`) : new Date(),
+      payoutType: body.payoutType,
+      note: body.note.trim(),
+      createdBy: req.user._id,
+    });
+    return reply.code(201).send({ salary });
+  });
+
+  app.delete('/employees/salaries/:salaryId', { preHandler: requirePermission('employees.manage') }, async (req) => {
+    const deleted = await StaffSalary.findOneAndDelete({
+      _id: req.params.salaryId,
+      businessId: req.businessId,
+    });
+    assertFound(deleted, 'Salary record not found');
+    return { deleted: true };
+  });
+
+  app.get('/business/settings', { preHandler: requirePermission('settings.view') }, async (req) => {
+    const subscription = await Subscription.findOne({ businessId: req.businessId }).populate('planId');
+    return { business: req.business, subscription };
+  });
+
+  app.patch('/business/settings', { preHandler: requirePermission('settings.manage') }, async (req) => {
+    const schema = z.object({
+      name: z.string().min(2).optional(),
+      phone: z.string().min(8).optional(),
+      address: z.string().optional(),
+      town: z.string().optional(),
+      district: z.string().optional(),
+      pinCode: z.string().optional(),
+      gstin: z.string().optional(),
+      settings: z
+        .object({
+          invoicePrefix: z.string().optional(),
+          bookingPrefix: z.string().optional(),
+          defaultLanguage: z.enum(['en', 'ta']).optional(),
+          termsAndConditions: z.string().optional(),
+        })
+        .optional(),
+      customBookingFields: z
+        .array(
+          z.object({
+            key: z.string().min(1),
+            label: z.string().min(1),
+            type: z.enum(['text', 'number', 'date', 'boolean']).default('text'),
+            required: z.boolean().default(false),
+            enabled: z.boolean().default(true),
+          })
+        )
+        .optional(),
+    });
+    const body = schema.parse(req.body);
+
+    const update = { ...body };
+    if (body.settings) {
+      update.settings = { ...req.business.settings.toObject(), ...body.settings };
+    }
+
+    const business = await Business.findByIdAndUpdate(
+      req.businessId,
+      { $set: update },
+      { new: true }
+    );
+    return { business };
+  });
+
+  app.get('/support', { preHandler: requirePermission('settings.view') }, async (req) => {
+    const tickets = await SupportTicket.find({ businessId: req.businessId }).sort({ createdAt: -1 });
+    return { tickets };
+  });
+
+  app.post('/support', { preHandler: requirePermission('settings.view') }, async (req, reply) => {
+    const schema = z.object({
+      subject: z.string().min(3),
+      description: z.string().optional().default(''),
+      category: z.enum(['billing', 'technical', 'onboarding', 'feature_request', 'other']).default('technical'),
+      priority: z.enum(['low', 'medium', 'high']).default('medium'),
+    });
+    const body = schema.parse(req.body);
+    const count = await SupportTicket.countDocuments();
+    const ticket = await SupportTicket.create({
+      ...body,
+      ticketNumber: `TKT-${101 + count}`,
+      businessId: req.businessId,
+      createdBy: req.user._id,
+    });
+    await createPlatformNotification({
+      title: `New Support Ticket (${ticket.ticketNumber})`,
+      body: `${req.business?.name || 'Business'}: ${ticket.subject}`,
+      type: 'support_ticket',
+      meta: { ticketId: String(ticket._id), businessId: String(req.businessId) },
+    });
+    return reply.code(201).send({ ticket });
+  });
+
+  // ---------------- SUBSCRIPTION LIFECYCLE ----------------
+  app.get('/subscriptions/current', { preHandler: requirePermission('settings.view') }, async (req) => {
+    const [subDoc, plans, payments, equipmentCount, branchCount, staffCount] = await Promise.all([
+      Subscription.findOne({ businessId: req.businessId }).populate('planId'),
+      SubscriptionPlan.find({ isActive: true }).sort({ displayOrder: 1, monthlyPricePaise: 1 }),
+      SubscriptionPayment.find({ businessId: req.businessId }).sort({ createdAt: -1 }).limit(20),
+      Equipment.countDocuments({ businessId: req.businessId, status: 'active' }),
+      Branch.countDocuments({ businessId: req.businessId, isActive: true }),
+      BusinessMember.countDocuments({ businessId: req.businessId, status: 'active' }),
+    ]);
+    if (subDoc && subDoc.renewalDate && new Date(subDoc.renewalDate) < new Date() && !['cancelled', 'expired', 'suspended'].includes(subDoc.status)) {
+      subDoc.status = 'expired';
+      await subDoc.save();
+    }
+    return {
+      subscription: subDoc,
+      plans,
+      payments,
+      usage: { equipmentCount, branchCount, staffCount },
+    };
+  });
+
+  app.post('/subscriptions/create-order', { preHandler: requirePermission('settings.manage') }, async (req) => {
+    const schema = z.object({
+      planId: z.string(),
+      billingCycle: z.enum(['monthly', 'annual', 'trial']).default('monthly'),
+    });
+    const body = schema.parse(req.body || {});
+    const plan = assertFound(await SubscriptionPlan.findById(body.planId), 'Plan not found');
+    const isTrial = plan.monthlyPricePaise === 0 || body.billingCycle === 'trial';
+    const amountPaise = isTrial
+      ? 0
+      : body.billingCycle === 'annual'
+      ? plan.annualPricePaise
+      : plan.monthlyPricePaise;
+
+    if (amountPaise <= 0) {
+      return {
+        mode: 'free',
+        orderId: `order_free_${Date.now()}`,
+        amountPaise: 0,
+        currency: 'INR',
+        planName: plan.name,
+        billingCycle: body.billingCycle,
+      };
+    }
+
+    const rzpKey = process.env.RAZORPAY_KEY_ID || '';
+    const rzpSecret = process.env.RAZORPAY_KEY_SECRET || '';
+    if (rzpKey && rzpSecret) {
+      const auth = Buffer.from(`${rzpKey}:${rzpSecret}`).toString('base64');
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt: `sub_${req.businessId}_${Date.now()}`,
+        }),
+      });
+      if (!rzpRes.ok) {
+        throw new AppError('Could not create Razorpay order', 502, 'RAZORPAY_ORDER_FAILED');
+      }
+      const order = await rzpRes.json();
+      return {
+        mode: 'live',
+        keyId: rzpKey,
+        orderId: order.id,
+        amountPaise: order.amount,
+        currency: order.currency || 'INR',
+        planName: plan.name,
+        billingCycle: body.billingCycle,
+      };
+    }
+
+    return {
+      mode: 'demo',
+      keyId: 'rzp_test_demo',
+      orderId: `order_demo_${Date.now()}`,
+      amountPaise,
+      currency: 'INR',
+      planName: plan.name,
+      billingCycle: body.billingCycle,
+    };
+  });
+
+  app.post('/subscriptions/change-plan', { preHandler: requirePermission('settings.manage') }, async (req) => {
+    const schema = z.object({
+      planId: z.string(),
+      billingCycle: z.enum(['monthly', 'annual', 'trial']).default('monthly'),
+      razorpayOrderId: z.string().optional().default(''),
+      razorpayPaymentId: z.string().optional().default(''),
+      razorpaySignature: z.string().optional().default(''),
+      paymentMethod: z.string().optional().default('upi'),
+    });
+    const body = schema.parse(req.body);
+    const plan = assertFound(await SubscriptionPlan.findById(body.planId), 'Plan not found');
+
+    const [equipmentCount, branchCount, staffCount] = await Promise.all([
+      Equipment.countDocuments({ businessId: req.businessId, status: 'active' }),
+      Branch.countDocuments({ businessId: req.businessId, isActive: true }),
+      BusinessMember.countDocuments({ businessId: req.businessId, status: 'active' }),
+    ]);
+
+    const blockers = [];
+    if (plan.limits?.maxEquipment && equipmentCount > plan.limits.maxEquipment) {
+      blockers.push(`delete ${equipmentCount - plan.limits.maxEquipment} Equipment (currently ${equipmentCount}, limit ${plan.limits.maxEquipment})`);
+    }
+    if (plan.limits?.maxBranches && branchCount > plan.limits.maxBranches) {
+      blockers.push(`delete ${branchCount - plan.limits.maxBranches} Branch(es) (currently ${branchCount}, limit ${plan.limits.maxBranches})`);
+    }
+    if (plan.limits?.maxStaff && staffCount > plan.limits.maxStaff) {
+      blockers.push(`delete ${staffCount - plan.limits.maxStaff} Staff member(s) (currently ${staffCount}, limit ${plan.limits.maxStaff})`);
+    }
+    if (blockers.length > 0) {
+      throw new AppError(
+        `Cannot switch to ${plan.name}. Please ${blockers.join(', ')} first.`,
+        400,
+        'DOWNGRADE_LIMIT_EXCEEDED'
+      );
+    }
+
+    const isTrial = plan.monthlyPricePaise === 0 || body.billingCycle === 'trial';
+    const now = new Date();
+    const renewal = new Date(now);
+    renewal.setDate(renewal.getDate() + (isTrial ? (plan.trialDays || 14) : body.billingCycle === 'annual' ? 365 : 30));
+    const amountPaise = isTrial
+      ? 0
+      : body.billingCycle === 'annual'
+      ? plan.annualPricePaise
+      : plan.monthlyPricePaise;
+
+    const rzpSecret = process.env.RAZORPAY_KEY_SECRET || '';
+    if (amountPaise > 0 && rzpSecret) {
+      if (!body.razorpayOrderId || !body.razorpayPaymentId || !body.razorpaySignature) {
+        throw new AppError('Razorpay payment verification required', 400, 'PAYMENT_VERIFICATION_REQUIRED');
+      }
+      const expectedSig = crypto
+        .createHmac('sha256', rzpSecret)
+        .update(`${body.razorpayOrderId}|${body.razorpayPaymentId}`)
+        .digest('hex');
+      if (expectedSig !== body.razorpaySignature) {
+        throw new AppError('Invalid Razorpay payment signature', 400, 'INVALID_PAYMENT_SIGNATURE');
+      }
+    }
+    const lockedEntitlements = {
+      maxEquipment: plan.limits?.maxEquipment ?? 25,
+      maxAssets: plan.limits?.maxAssets ?? 100,
+      maxStaff: plan.limits?.maxStaff ?? 3,
+      maxBranches: plan.limits?.maxBranches ?? 1,
+    };
+
+    let sub = await Subscription.findOne({ businessId: req.businessId });
+    const prevPlanId = sub?.planId;
+    if (!sub) {
+      sub = await Subscription.create({
+        businessId: req.businessId,
+        planId: plan._id,
+        billingCycle: isTrial ? 'trial' : body.billingCycle,
+        status: isTrial ? 'trialing' : 'active',
+        startDate: now,
+        renewalDate: renewal,
+        amountPaise,
+        entitlements: lockedEntitlements,
+      });
+    } else {
+      sub.planId = plan._id;
+      sub.billingCycle = isTrial ? 'trial' : body.billingCycle;
+      sub.status = isTrial ? 'trialing' : 'active';
+      sub.startDate = now;
+      sub.renewalDate = renewal;
+      sub.amountPaise = amountPaise;
+      sub.entitlements = lockedEntitlements;
+      await sub.save();
+    }
+
+    if (amountPaise > 0) {
+      await SubscriptionPayment.create({
+        businessId: req.businessId,
+        subscriptionId: sub._id,
+        planId: plan._id,
+        planName: plan.name,
+        transactionType: 'payment',
+        amountPaise,
+        method: body.paymentMethod || 'upi',
+        gateway: rzpSecret ? 'razorpay_live' : 'razorpay_demo',
+        razorpayOrderId: body.razorpayOrderId || '',
+        razorpayPaymentId: body.razorpayPaymentId || `pay_demo_${Date.now()}`,
+        razorpaySignature: body.razorpaySignature || '',
+        status: 'succeeded',
+        notes: prevPlanId ? `Plan changed to ${plan.name} (${body.billingCycle})` : `Subscribed to ${plan.name}`,
+        createdBy: req.user._id,
+      });
+    }
+
+    await recordAudit({
+      scope: 'tenant',
+      businessId: req.businessId,
+      actor: req.user,
+      action: 'subscription.change_plan',
+      targetType: 'Subscription',
+      targetId: sub._id,
+      details: { planName: plan.name, amountPaise },
+    });
+
+    await createPlatformNotification({
+      title: 'Subscription Plan Updated',
+      body: `${req.business?.name || 'Business'} switched to ${plan.name} (₹${Math.round(amountPaise / 100)}/mo)`,
+      type: 'subscription_change',
+      meta: { businessId: String(req.businessId), subscriptionId: String(sub._id) },
+    });
+
+    const populated = await Subscription.findById(sub._id).populate('planId');
+    return { subscription: populated };
+  });
+
+  app.post('/subscriptions/cancel', { preHandler: requirePermission('settings.manage') }, async (req) => {
+    const schema = z.object({
+      reason: z.string().optional().default('Cancelled by owner'),
+      requestRefund: z.boolean().default(false),
+    });
+    const body = schema.parse(req.body || {});
+
+    const sub = assertFound(
+      await Subscription.findOne({ businessId: req.businessId }).populate('planId'),
+      'No active subscription found'
+    );
+
+    const prevAmount = sub.amountPaise || 0;
+    sub.status = 'cancelled';
+    await sub.save();
+
+    let refund = null;
+    if (body.requestRefund && prevAmount > 0 && sub.billingCycle !== 'trial') {
+      refund = await SubscriptionPayment.create({
+        businessId: req.businessId,
+        subscriptionId: sub._id,
+        planId: sub.planId?._id,
+        planName: sub.planId?.name || 'Plan',
+        transactionType: 'refund',
+        amountPaise: prevAmount,
+        status: 'pending',
+        notes: `Refund requested by owner: ${body.reason}`,
+        createdBy: req.user._id,
+      });
+    }
+
+    await recordAudit({
+      scope: 'tenant',
+      businessId: req.businessId,
+      actor: req.user,
+      action: 'subscription.cancel',
+      targetType: 'Subscription',
+      targetId: sub._id,
+      details: { reason: body.reason, refunded: !!refund, refundPaise: refund?.amountPaise || 0 },
+    });
+
+    if (refund) {
+      const refundRupees = Math.round(refund.amountPaise / 100);
+      await createPlatformNotification({
+        title: 'Refund Requested',
+        body: `${req.business?.name || 'Business'} cancelled ${sub.planId?.name || 'plan'} and requested a ₹${refundRupees} refund.`,
+        type: 'refund_requested',
+        meta: { businessId: String(req.businessId), refundId: String(refund._id) },
+      });
+    } else {
+      await createPlatformNotification({
+        title: 'Subscription Cancelled',
+        body: `${req.business?.name || 'Business'} cancelled their ${sub.planId?.name || ''} subscription.`,
+        type: 'subscription_cancelled',
+        meta: { businessId: String(req.businessId), subscriptionId: String(sub._id) },
+      });
+    }
+
+    return { subscription: sub, refund };
+  });
+}
+

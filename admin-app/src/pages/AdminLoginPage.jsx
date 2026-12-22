@@ -1,0 +1,204 @@
+import { useState } from 'react';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Stack,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { AdminPanelSettings as AdminIcon } from '@mui/icons-material';
+import { useAdminAuth } from '../context/AdminAuthContext.jsx';
+import { adminApi } from '../api/client.js';
+
+export function AdminLoginPage() {
+  const { login } = useAdminAuth();
+  const [phoneOrEmail, setPhoneOrEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotStep, setForgotStep] = useState(1);
+  const [forgotPhone, setForgotPhone] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [forgotMsg, setForgotMsg] = useState('');
+  const [forgotErr, setForgotErr] = useState('');
+
+  const handleSendOtp = async () => {
+    setForgotErr('');
+    setForgotMsg('');
+    try {
+      const res = await adminApi.post('/auth/forgot-password', { phoneOrEmail: forgotPhone });
+      setForgotStep(2);
+      setForgotMsg(
+        res.data.demoOtp
+          ? `OTP generated: ${res.data.demoOtp} (valid 10 mins)`
+          : 'OTP sent to your registered contact'
+      );
+    } catch (err) {
+      setForgotErr(err.response?.data?.error || 'Could not send OTP');
+    }
+  };
+
+  const handleResetPassword = async () => {
+    setForgotErr('');
+    try {
+      await adminApi.post('/auth/reset-password', {
+        phoneOrEmail: forgotPhone,
+        otp: forgotOtp,
+        newPassword,
+      });
+      setForgotOpen(false);
+      setForgotStep(1);
+      setForgotOtp('');
+      setNewPassword('');
+      setPhoneOrEmail(forgotPhone);
+      setPassword('');
+    } catch (err) {
+      setForgotErr(err.response?.data?.error || 'Password reset failed');
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      await login(phoneOrEmail, password);
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || 'Login failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Box
+      sx={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        p: 2,
+        bgcolor: '#0F172A',
+      }}
+    >
+      <Card sx={{ width: '100%', maxWidth: 400, p: 1 }}>
+        <CardContent>
+          <Stack direction="row" spacing={1.5} alignItems="center" mb={2.5}>
+            <AdminIcon color="secondary" sx={{ fontSize: 36 }} />
+            <div>
+              <Typography variant="h5" fontWeight={800}>
+                Super Admin Portal
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                RentFlow Platform Control
+              </Typography>
+            </div>
+          </Stack>
+
+          {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+
+          <form onSubmit={handleSubmit}>
+            <Stack spacing={2}>
+              <TextField
+                required
+                label="Admin Phone or Email"
+                value={phoneOrEmail}
+                onChange={(e) => setPhoneOrEmail(e.target.value)}
+              />
+              <TextField
+                required
+                type="password"
+                label="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <Button type="submit" variant="contained" size="large" disabled={loading}>
+                {loading ? 'Signing in...' : 'Sign In'}
+              </Button>
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => {
+                  setForgotPhone(phoneOrEmail);
+                  setForgotStep(1);
+                  setForgotErr('');
+                  setForgotMsg('');
+                  setForgotOpen(true);
+                }}
+              >
+                Forgot Password?
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => {
+                  setPhoneOrEmail('9000000000');
+                  setPassword('Admin@123');
+                }}
+              >
+                Use Demo Super Admin (9000000000 / Admin@123)
+              </Button>
+            </Stack>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Dialog open={forgotOpen} onClose={() => setForgotOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle fontWeight={800}>Reset Admin Password</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {forgotErr && <Alert severity="error">{forgotErr}</Alert>}
+            {forgotMsg && <Alert severity="info">{forgotMsg}</Alert>}
+            <TextField
+              fullWidth
+              label="Admin Phone or Email"
+              value={forgotPhone}
+              onChange={(e) => setForgotPhone(e.target.value)}
+              disabled={forgotStep === 2}
+            />
+            {forgotStep === 2 && (
+              <>
+                <TextField
+                  fullWidth
+                  label="6-Digit OTP"
+                  value={forgotOtp}
+                  onChange={(e) => setForgotOtp(e.target.value)}
+                />
+                <TextField
+                  fullWidth
+                  type="password"
+                  label="New Password (min 6 chars)"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+              </>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setForgotOpen(false)}>Cancel</Button>
+          {forgotStep === 1 ? (
+            <Button variant="contained" onClick={handleSendOtp} disabled={!forgotPhone.trim()}>
+              Send OTP
+            </Button>
+          ) : (
+            <Button variant="contained" onClick={handleResetPassword}>
+              Reset Password
+            </Button>
+          )}
+        </DialogActions>
+      </Dialog>
+    </Box>
+  );
+}
+

@@ -1,0 +1,113 @@
+import {
+  Box,
+  Button,
+  Dialog,
+  DialogContent,
+  Stack,
+  Typography,
+  useTheme,
+} from '@mui/material';
+import {
+  CheckCircleOutlineRounded as SuccessIcon,
+  DeleteOutlineRounded as DeleteIcon,
+  PauseCircleOutlineRounded as WarningIcon,
+} from '@mui/icons-material';
+
+export function ConfirmDeleteDialog({
+  open,
+  title,
+  message,
+  confirmText = 'Delete',
+  variant = 'danger', // 'danger' | 'warning' | 'success'
+  onClose,
+  onConfirm,
+  loading,
+}) {
+  const theme = useTheme();
+  const isDark = theme.palette.mode === 'dark';
+
+  const palette = {
+    danger: {
+      bg: isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2',
+      color: isDark ? '#F87171' : '#DC2626',
+      btn: 'linear-gradient(135deg, #EF4444 0%, #DC2626 100%)',
+      icon: <DeleteIcon sx={{ fontSize: 30 }} />,
+    },
+    warning: {
+      bg: isDark ? 'rgba(245, 158, 11, 0.18)' : '#FEF3C7',
+      color: isDark ? '#FBBF24' : '#D97706',
+      btn: 'linear-gradient(135deg, #F59E0B 0%, #D97706 100%)',
+      icon: <WarningIcon sx={{ fontSize: 30 }} />,
+    },
+    success: {
+      bg: isDark ? 'rgba(34, 197, 94, 0.18)' : '#DCFCE7',
+      color: isDark ? '#4ADE80' : '#16A34A',
+      btn: 'linear-gradient(135deg, #22C55E 0%, #16A34A 100%)',
+      icon: <SuccessIcon sx={{ fontSize: 30 }} />,
+    },
+  };
+
+  const cfg = palette[variant] || palette.danger;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      fullWidth
+      maxWidth="xs"
+      PaperProps={{
+        sx: {
+          borderRadius: '22px',
+          p: 1,
+          border: '1px solid',
+          borderColor: 'divider',
+        },
+      }}
+    >
+      <DialogContent sx={{ textAlign: 'center', pt: 3, pb: 3 }}>
+        <Box
+          sx={{
+            width: 60,
+            height: 60,
+            borderRadius: '50%',
+            mx: 'auto',
+            mb: 2,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            bgcolor: cfg.bg,
+            color: cfg.color,
+          }}
+        >
+          {cfg.icon}
+        </Box>
+
+        <Typography variant="h6" fontWeight={800} mb={1}>
+          {title || 'Confirm Action'}
+        </Typography>
+        <Typography variant="body2" color="text.secondary" mb={3}>
+          {message || 'Are you sure you want to proceed?'}
+        </Typography>
+
+        <Stack direction="row" spacing={1.5}>
+          <Button fullWidth onClick={onClose} variant="outlined" size="large">
+            Cancel
+          </Button>
+          <Button
+            fullWidth
+            onClick={onConfirm}
+            variant="contained"
+            size="large"
+            disabled={loading}
+            sx={{
+              background: cfg.btn,
+              color: '#fff',
+            }}
+          >
+            {loading ? 'Processing...' : confirmText}
+          </Button>
+        </Stack>
+      </DialogContent>
+    </Dialog>
+  );
+}

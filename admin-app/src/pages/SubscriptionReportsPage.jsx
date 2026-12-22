@@ -1,0 +1,391 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  Grid,
+  MenuItem,
+  Stack,
+  Tab,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Tabs,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { Download as DownloadIcon } from '@mui/icons-material';
+import { adminApi } from '../api/client.js';
+import { exportToCsv } from '../utils/csvExport.js';
+import { StatusPill } from '../components/StatusControls.jsx';
+
+const formatINR = (paise = 0) =>
+  new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(
+    (Number(paise) || 0) / 100
+  );
+
+const formatDate = (value) => {
+  if (!value) return '-';
+  return new Date(value).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+};
+
+const formatDateTime = (value) => {
+  if (!value) return '-';
+  return new Date(value).toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+export function SubscriptionReportsPage() {
+  const [period, setPeriod] = useState('month');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [status, setStatus] = useState('all');
+  const [tab, setTab] = useState(0);
+  const [report, setReport] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const loadReport = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = { period, status };
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
+      const res = await adminApi.get('/admin/reports/subscriptions', { params });
+      setReport(res.data);
+    } finally {
+      setLoading(false);
+    }
+  }, [period, fromDate, toDate, status]);
+
+  useEffect(() => {
+    loadReport();
+  }, [loadReport]);
+
+  const summary = report?.summary || {};
+  const planBreakdown = report?.planBreakdown || [];
+  const periodBreakdown = report?.periodBreakdown || [];
+  const payments = report?.payments || [];
+  const subscriptions = report?.subscriptions || [];
+
+  const handleExport = () => {
+    exportToCsv(
+      `subscription-report-${fromDate || period}.csv`,
+      ['Date', 'Business', 'Phone', 'Plan', 'Type', 'Status', 'Amount (INR)', 'Method', 'Notes'],
+      payments.map((p) => [
+        formatDateTime(p.createdAt),
+        p.businessId?.name || '-',
+        p.businessId?.phone || '-',
+        p.planName || '-',
+        p.transactionType,
+        p.status,
+        ((p.amountPaise || 0) / 100).toFixed(2),
+        p.method || '-',
+        p.adminReason || p.notes || '',
+      ])
+    );
+  };
+
+  return (
+    <Box>
+      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={2} mb={3}>
+        <Box>
+          <Typography variant="h4" fontWeight={800}>
+            Subscription Reports
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Track subscription revenue, refunds, plan performance, and renewals by date range
+          </Typography>
+        </Box>
+        <Button variant="outlined" startIcon={<DownloadIcon />} onClick={handleExport} disabled={payments.length === 0}>
+          Export Transactions CSV
+        </Button>
+      </Stack>
+
+      <Card sx={{ mb: 3 }}>
+        <CardContent>
+          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }} flexWrap="wrap">
+            <Stack direction="row" spacing={1} flexWrap="wrap">
+              {[
+                { key: 'today', label: 'Today' },
+                { key: 'week', label: 'Week' },
+                { key: 'month', label: 'Month' },
+                { key: 'year', label: 'This Year' },
+                { key: 'all', label: 'All Time' },
+              ].map((opt) => {
+                const active = period === opt.key && !fromDate && !toDate;
+                return (
+                  <Button
+                    key={opt.key}
+                    size="small"
+                    variant={active ? 'contained' : 'outlined'}
+                    onClick={() => {
+                      setPeriod(opt.key);
+                      setFromDate('');
+                      setToDate('');
+                    }}
+                  >
+                    {opt.label}
+                  </Button>
+                );
+              })}
+            </Stack>
+
+            <TextField
+              label="From Date"
+              type="date"
+              size="small"
+              InputLabelProps={{ shrink: true }}
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+            />
+            <TextField
+              label="To Date"
+              type="date"
+              size="small"
+              InputLabelProps={{ shrink: true }}
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+            />
+            <TextField
+              select
+              label="Sub Status"
+              size="small"
+              sx={{ minWidth: 150 }}
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              {[
+                { value: 'all', label: 'All Statuses' },
+                { value: 'active', label: 'Active' },
+                { value: 'trialing', label: 'Trialing' },
+                { value: 'expired', label: 'Expired' },
+                { value: 'past_due', label: 'Past Due' },
+                { value: 'cancelled', label: 'Cancelled' },
+                { value: 'suspended', label: 'Suspended' },
+              ].map((opt) => (
+                <MenuItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </MenuItem>
+              ))}
+            </TextField>
+            {(fromDate || toDate || status !== 'all') && (
+              <Button
+                size="small"
+                color="error"
+                onClick={() => {
+                  setFromDate('');
+                  setToDate('');
+                  setStatus('all');
+                }}
+              >
+                Clear Filters
+              </Button>
+            )}
+          </Stack>
+        </CardContent>
+      </Card>
+
+      <Grid container spacing={2} mb={3}>
+        {[
+          { label: 'Gross Collected', value: formatINR(summary.grossCollectedPaise), sub: `${summary.paymentsCount || 0} payment(s)`, color: 'primary.main' },
+          { label: 'Refunded', value: formatINR(summary.refundedPaise), sub: `${summary.refundsCount || 0} refund(s) • Pending: ${formatINR(summary.pendingRefundsPaise)}`, color: 'error.main' },
+          { label: 'Net Subscription Revenue', value: formatINR(summary.netRevenuePaise), sub: 'Collected minus refunds', color: 'success.main' },
+          { label: 'New Subscriptions', value: summary.newSubscriptionsCount ?? 0, sub: `Active: ${summary.activeCount ?? 0} • Trial: ${summary.trialingCount ?? 0} • Exp/Can: ${(summary.expiredCount ?? 0) + (summary.cancelledCount ?? 0)}`, color: 'secondary.main' },
+        ].map((kpi) => (
+          <Grid item xs={12} sm={6} md={3} key={kpi.label}>
+            <Card>
+              <CardContent>
+                <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                  {kpi.label}
+                </Typography>
+                <Typography variant="h5" fontWeight={800} sx={{ color: kpi.color, my: 0.5 }}>
+                  {kpi.value}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {kpi.sub}
+                </Typography>
+              </CardContent>
+            </Card>
+          </Grid>
+        ))}
+      </Grid>
+
+      <Card>
+        <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', px: 2 }}>
+          <Tab label={`Plan Breakdown (${planBreakdown.length})`} />
+          <Tab label={`Period Breakdown (${periodBreakdown.length})`} />
+          <Tab label={`Transactions (${payments.length})`} />
+          <Tab label={`Subscriptions in Range (${subscriptions.length})`} />
+        </Tabs>
+
+        <CardContent>
+          {loading ? (
+            <Typography color="text.secondary">Loading report...</Typography>
+          ) : tab === 0 ? (
+            <TableContainer>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Plan</TableCell>
+                    <TableCell align="right">Total Subs</TableCell>
+                    <TableCell align="right">Active/Trial</TableCell>
+                    <TableCell align="right">Collected</TableCell>
+                    <TableCell align="right">Refunded</TableCell>
+                    <TableCell align="right">Net Revenue</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {planBreakdown.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} align="center">No plan data in selected range</TableCell>
+                    </TableRow>
+                  ) : (
+                    planBreakdown.map((r) => (
+                      <TableRow key={r.planName}>
+                        <TableCell><strong>{r.planName}</strong></TableCell>
+                        <TableCell align="right">{r.subscriptionsCount}</TableCell>
+                        <TableCell align="right">{r.activeCount}</TableCell>
+                        <TableCell align="right">{formatINR(r.collectedPaise)}</TableCell>
+                        <TableCell align="right" sx={{ color: 'error.main' }}>{formatINR(r.refundedPaise)}</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, color: 'success.main' }}>{formatINR(r.netPaise)}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          ) : tab === 1 ? (
+            <TableContainer>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Period</TableCell>
+                    <TableCell align="right">Payments</TableCell>
+                    <TableCell align="right">Collected</TableCell>
+                    <TableCell align="right">Refunded</TableCell>
+                    <TableCell align="right">Net Revenue</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {periodBreakdown.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={5} align="center">No transactions in selected range</TableCell>
+                    </TableRow>
+                  ) : (
+                    periodBreakdown.map((r) => (
+                      <TableRow key={r.key}>
+                        <TableCell><strong>{r.label}</strong></TableCell>
+                        <TableCell align="right">{r.paymentsCount}</TableCell>
+                        <TableCell align="right">{formatINR(r.collectedPaise)}</TableCell>
+                        <TableCell align="right" sx={{ color: 'error.main' }}>{formatINR(r.refundedPaise)}</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, color: 'success.main' }}>{formatINR(r.netPaise)}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          ) : tab === 2 ? (
+            <TableContainer>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Date</TableCell>
+                    <TableCell>Business</TableCell>
+                    <TableCell>Plan</TableCell>
+                    <TableCell>Type</TableCell>
+                    <TableCell>Status</TableCell>
+                    <TableCell align="right">Amount</TableCell>
+                    <TableCell>Notes / Reason</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {payments.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={7} align="center">No transactions in selected range</TableCell>
+                    </TableRow>
+                  ) : (
+                    payments.map((p) => (
+                      <TableRow key={p._id}>
+                        <TableCell>{formatDateTime(p.createdAt)}</TableCell>
+                        <TableCell>
+                          <Typography variant="body2" fontWeight={700}>{p.businessId?.name || '-'}</Typography>
+                          <Typography variant="caption" color="text.secondary">{p.businessId?.phone || ''}</Typography>
+                        </TableCell>
+                        <TableCell>{p.planName || '-'}</TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            label={p.transactionType === 'refund' ? 'Refund' : 'Payment'}
+                            color={p.transactionType === 'refund' ? 'warning' : 'primary'}
+                            variant="outlined"
+                          />
+                        </TableCell>
+                        <TableCell><StatusPill status={p.status} /></TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, color: p.transactionType === 'refund' ? 'error.main' : 'success.main' }}>
+                          {p.transactionType === 'refund' ? '-' : ''}{formatINR(p.amountPaise)}
+                        </TableCell>
+                        <TableCell>{p.adminReason || p.notes || '-'}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          ) : (
+            <TableContainer>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Business</TableCell>
+                    <TableCell>Plan</TableCell>
+                    <TableCell>Cycle</TableCell>
+                    <TableCell>Status</TableCell>
+                    <TableCell>Start Date</TableCell>
+                    <TableCell>Renewal / Expiry</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {subscriptions.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} align="center">No subscriptions started in selected range</TableCell>
+                    </TableRow>
+                  ) : (
+                    subscriptions.map((s) => (
+                      <TableRow key={s._id}>
+                        <TableCell>
+                          <Typography variant="body2" fontWeight={700}>{s.businessId?.name || '-'}</Typography>
+                          <Typography variant="caption" color="text.secondary">{s.businessId?.phone || ''}</Typography>
+                        </TableCell>
+                        <TableCell>{s.planId?.name || '-'}</TableCell>
+                        <TableCell sx={{ textTransform: 'capitalize' }}>{s.billingCycle || 'monthly'}</TableCell>
+                        <TableCell><StatusPill status={s.status} /></TableCell>
+                        <TableCell>{formatDate(s.startDate || s.createdAt)}</TableCell>
+                        <TableCell>{formatDate(s.renewalDate || s.trialEndsAt)}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          )}
+        </CardContent>
+      </Card>
+    </Box>
+  );
+}
+

@@ -1,0 +1,89 @@
+import { z } from 'zod';
+import { Customer } from '../models/Customer.js';
+import { Booking } from '../models/Booking.js';
+import { requirePermission } from '../middleware/auth.js';
+import { assertFound } from '../utils/errors.js';
+
+const customerSchema = z.object({
+  name: z.string().min(2),
+  phone: z.string().min(8),
+  alternatePhone: z.string().optional().default(''),
+  email: z.string().email().optional().or(z.literal('')),
+  customerType: z.enum(['individual', 'business', 'contractor', 'institution']).default('individual'),
+  companyName: z.string().optional().default(''),
+  gstin: z.string().optional().default(''),
+  address: z.string().optional().default(''),
+  town: z.string().optional().default(''),
+  pinCode: z.string().optional().default(''),
+  notes: z.string().optional().default(''),
+});
+
+export async function customerRoutes(app) {
+  app.get('/customers', { preHandler: requirePermission('customers.view') }, async (req) => {
+    const { search, outstandingOnly } = req.query;
+    const filter = { businessId: req.businessId };
+    if (outstandingOnly === 'true') {
+      filter.outstandingPaise = { $gt: 0 };
+    }
+    if (search) {
+      filter.$or = [
+        { name: { $regex: search, $options: 'i' } },
+        { phone: { $regex: search, $options: 'i' } },
+      ];
+    }
+    const customers = await Customer.find(filter).sort({ createdAt: -1 });
+    return { customers };
+  });
+
+  app.post('/customers', { preHandler: requirePermission('customers.create') }, async (req, reply) => {
+    const body = customerSchema.parse(req.body);
+    const customer = await Customer.create({
+      ...body,
+      businessId: req.businessId,
+    });
+    return reply.code(201).send({ customer });
+  });
+
+  app.get('/customers/:id', { preHandler: requirePermission('customers.view') }, async (req) => {
+    const customer = assertFound(
+      await Customer.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Customer not found'
+    );
+    const bookings = await Booking.find({ businessId: req.businessId, customerId: customer._id })
+      .sort({ createdAt: -1 })
+      .limit(20);
+    return { customer, bookings };
+  });
+
+  app.patch('/customers/:id', { preHandler: requirePermission('customers.edit') }, async (req) => {
+    const body = customerSchema.partial().parse(req.body);
+    const customer = assertFound(
+      await Customer.findOneAndUpdate(
+        { _id: req.params.id, businessId: req.businessId },
+        { $set: body },
+        { new: true }
+      ),
+      'Customer not found'
+    );
+    return { customer };
+  });
+
+  app.delete('/customers/:id', { preHandler: requirePermission('customers.edit') }, async (req) => {
+    const customer = assertFound(
+      await Customer.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Customer not found'
+    );
+    const activeCount = await Booking.countDocuments({
+      businessId: req.businessId,
+      customerId: customer._id,
+      status: { $in: ['confirmed', 'dispatched', 'active'] },
+    });
+    if (activeCount > 0) {
+      const { AppError } = await import('../utils/errors.js');
+      throw new AppError('Cannot delete customer with active or confirmed bookings', 400, 'CUSTOMER_HAS_ACTIVE_BOOKINGS');
+    }
+    await Customer.deleteOne({ _id: customer._id, businessId: req.businessId });
+    return { deleted: true };
+  });
+}
+

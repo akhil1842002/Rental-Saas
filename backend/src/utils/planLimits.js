@@ -1,0 +1,73 @@
+import { Subscription } from '../models/Subscription.js';
+import { Equipment } from '../models/Equipment.js';
+import { EquipmentAsset } from '../models/EquipmentAsset.js';
+import { BusinessMember } from '../models/BusinessMember.js';
+import { Branch } from '../models/Branch.js';
+import { AppError } from './errors.js';
+
+export async function assertActiveSubscription(businessId) {
+  const sub = await Subscription.findOne({ businessId });
+  if (!sub) return null;
+  if (sub.renewalDate && new Date(sub.renewalDate) < new Date() && !['cancelled', 'expired', 'suspended'].includes(sub.status)) {
+    sub.status = 'expired';
+    await sub.save();
+  }
+  if (['cancelled', 'expired', 'suspended'].includes(sub.status)) {
+    throw new AppError(
+      'Your subscription is inactive. Please subscribe or renew a plan in More → Subscription.',
+      403,
+      'SUBSCRIPTION_INACTIVE'
+    );
+  }
+  return sub;
+}
+
+export async function assertPlanLimit({ businessId, resource }) {
+  const sub = await Subscription.findOne({ businessId }).populate('planId');
+  const limits = sub?.entitlements?.maxEquipment !== undefined ? sub.entitlements : sub?.planId?.limits;
+  if (!limits) return;
+
+  if (sub.renewalDate && new Date(sub.renewalDate) < new Date() && !['cancelled', 'expired', 'suspended'].includes(sub.status)) {
+    sub.status = 'expired';
+    await sub.save();
+  }
+
+  if (['cancelled', 'expired', 'suspended'].includes(sub.status)) {
+    throw new AppError(
+      'Your subscription is inactive. Please subscribe or renew a plan in More → Subscription.',
+      403,
+      'SUBSCRIPTION_INACTIVE'
+    );
+  }
+
+  let count = 0;
+  let max = Infinity;
+  let label = resource;
+
+  if (resource === 'equipment') {
+    count = await Equipment.countDocuments({ businessId, status: 'active' });
+    max = limits.maxEquipment ?? Infinity;
+    label = 'equipment items';
+  } else if (resource === 'assets') {
+    count = await EquipmentAsset.countDocuments({ businessId, status: { $ne: 'inactive' } });
+    max = limits.maxAssets ?? Infinity;
+    label = 'physical assets';
+  } else if (resource === 'staff') {
+    count = await BusinessMember.countDocuments({ businessId, status: 'active' });
+    max = limits.maxStaff ?? Infinity;
+    label = 'staff members';
+  } else if (resource === 'branches') {
+    count = await Branch.countDocuments({ businessId, isActive: true });
+    max = limits.maxBranches ?? Infinity;
+    label = 'branches';
+  }
+
+  if (count >= max) {
+    throw new AppError(
+      `Plan limit reached (${count}/${max} ${label}). Upgrade your plan in More → Subscription.`,
+      403,
+      'PLAN_LIMIT_REACHED'
+    );
+  }
+}
+

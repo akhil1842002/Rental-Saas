@@ -1,0 +1,913 @@
+import { useEffect, useState } from 'react';
+import {
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { api } from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import { usePopup } from '../context/PopupContext';
+import { shadow } from '../theme';
+import { formatINR } from '../utils/format';
+import { scheduleBookingReminders } from '../utils/notifications';
+import { DatePickerField } from './DatePickerField';
+
+function toYMD(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function parseYMD(str) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test((str || '').trim())) return null;
+  const [y, m, d] = str.trim().split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  return dt;
+}
+
+function DropdownField({ label, valueLabel, placeholder, onPress, error, themeColors }) {
+  return (
+    <View style={{ marginBottom: 12 }}>
+      <Text style={[styles.sectionLabel, { color: themeColors.text }]}>{label}</Text>
+      <TouchableOpacity
+        onPress={onPress}
+        style={[
+          styles.dropdownBtn,
+          {
+            backgroundColor: themeColors.card,
+            borderColor: error ? themeColors.danger : themeColors.border,
+          },
+        ]}
+      >
+        <Text
+          style={[
+            styles.dropdownText,
+            { color: valueLabel ? themeColors.text : themeColors.textMuted },
+          ]}
+          numberOfLines={1}
+        >
+          {valueLabel || placeholder}
+        </Text>
+        <Ionicons name="chevron-down" size={20} color={themeColors.textMuted} />
+      </TouchableOpacity>
+      {!!error && <Text style={[styles.errorText, { color: themeColors.danger }]}>{error}</Text>}
+    </View>
+  );
+}
+
+export function QuickBookingModal({ visible, onClose, onCreated }) {
+  const { themeColors, business, categories } = useAuth();
+  const { showAlert } = usePopup();
+
+  const [customers, setCustomers] = useState([]);
+  const [isQuotation, setIsQuotation] = useState(false);
+  const [customAttributes, setCustomAttributes] = useState({});
+  const [newCustomLabel, setNewCustomLabel] = useState('');
+  const [extraOwnerFields, setExtraOwnerFields] = useState([]);
+  const [equipmentList, setEquipmentList] = useState([]);
+  const [cartItems, setCartItems] = useState([]);
+  const [useNewCustomer, setUseNewCustomer] = useState(false);
+  const [customerId, setCustomerId] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [equipmentId, setEquipmentId] = useState('');
+  const [assetId, setAssetId] = useState('');
+  const [quantity, setQuantity] = useState('1');
+  const [duration, setDuration] = useState('1');
+  const [rateRupees, setRateRupees] = useState('1000');
+  const [startDateStr, setStartDateStr] = useState(() => toYMD(new Date()));
+  const [endDateStr, setEndDateStr] = useState(() => toYMD(new Date(Date.now() + 86400000)));
+  const [gstPercent, setGstPercent] = useState('');
+  const [depositRupees, setDepositRupees] = useState('');
+  const [advanceRupees, setAdvanceRupees] = useState('');
+  const [siteLocation, setSiteLocation] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errors, setErrors] = useState({});
+
+  const [pickerType, setPickerType] = useState(null); // 'customer' | 'equipment' | 'asset' | null
+  const [pickerSearch, setPickerSearch] = useState('');
+
+  useEffect(() => {
+    if (!visible) return;
+    setErrors({});
+    setCartItems([]);
+    setStartDateStr(toYMD(new Date()));
+    setEndDateStr(toYMD(new Date(Date.now() + 86400000)));
+    Promise.all([api.get('/customers'), api.get('/equipment')]).then(([cRes, eRes]) => {
+      const custs = cRes.data.customers || [];
+      const eqs = eRes.data.equipment || [];
+      setCustomers(custs);
+      setEquipmentList(eqs);
+      if (custs[0]) setCustomerId(custs[0]._id);
+      if (eqs[0]) selectEquipment(eqs[0]);
+    });
+  }, [visible]);
+
+  const selectedCustomer = customers.find((c) => c._id === customerId);
+  const selectedEquipment = equipmentList.find((e) => e._id === equipmentId);
+  const selectedAsset = (selectedEquipment?.assets || []).find((a) => a._id === assetId);
+
+  const selectEquipment = (eq) => {
+    setEquipmentId(eq._id);
+    const unit = eq.defaultUnit || 'day';
+    const ratePaise =
+      unit === 'hour'
+        ? eq.rates?.hourlyPaise || eq.rates?.dailyPaise || 0
+        : eq.rates?.dailyPaise || eq.rates?.quantityPaise || 0;
+    setRateRupees(String(Math.round(ratePaise / 100)));
+    const avail = (eq.assets || []).find((a) => a.status === 'available');
+    setAssetId(avail?._id || '');
+  };
+
+  const currentItemSubtotalPaise =
+    Math.round(Number(rateRupees || 0) * 100) *
+    Math.max(1, Number(duration || 1)) *
+    Math.max(1, Number(quantity || 1));
+
+  const cartSubtotalPaise = cartItems.reduce(
+    (sum, it) => sum + it.unitRatePaise * it.duration * it.quantity,
+    0
+  );
+  const subtotalPaise = cartItems.length > 0 ? cartSubtotalPaise : currentItemSubtotalPaise;
+  const taxPaise = Math.round((subtotalPaise * Math.max(0, Number(gstPercent || 0))) / 100);
+  const totalPaise = subtotalPaise + taxPaise;
+
+  const handleAddItemToCart = () => {
+    const errs = {};
+    if (!equipmentId) errs.equipmentId = 'Please select equipment';
+    if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
+      errs.assetId = 'Please select a physical machine';
+    }
+    if (!duration || Number(duration) < 1) errs.duration = 'Duration must be at least 1';
+    if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
+    if (Object.keys(errs).length > 0) {
+      setErrors((prev) => ({ ...prev, ...errs }));
+      return;
+    }
+
+    if (
+      selectedEquipment?.trackingType === 'serialized' &&
+      cartItems.some((c) => c.assetId && c.assetId === assetId)
+    ) {
+      showAlert({ title: 'Already Added', message: 'This machine is already in the booking list', type: 'info' });
+      return;
+    }
+
+    setCartItems((prev) => [
+      ...prev,
+      {
+        equipmentId,
+        equipmentName: selectedEquipment?.name || 'Equipment',
+        trackingType: selectedEquipment?.trackingType || 'serialized',
+        assetId: selectedEquipment?.trackingType === 'serialized' ? assetId : null,
+        assetCode: selectedAsset?.assetCode || '',
+        quantity: Number(quantity) || 1,
+        rentalUnit: selectedEquipment?.defaultUnit || 'day',
+        duration: Number(duration) || 1,
+        unitRatePaise: Math.round(Number(rateRupees || 0) * 100),
+      },
+    ]);
+    setQuantity('1');
+    setErrors((prev) => ({ ...prev, equipmentId: '', assetId: '' }));
+  };
+
+  const validate = () => {
+    const errs = {};
+    if (useNewCustomer) {
+      if (!newName.trim() || newName.trim().length < 2) errs.newName = 'Customer name is compulsory';
+      if (!newPhone.trim() || newPhone.trim().length < 8) errs.newPhone = 'Valid mobile number is compulsory';
+    } else if (!customerId) {
+      errs.customerId = 'Please select an existing customer';
+    }
+    if (cartItems.length === 0) {
+      if (!equipmentId) errs.equipmentId = 'Please select equipment';
+      if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
+        errs.assetId = 'Please select a physical machine';
+      }
+      if (!duration || Number(duration) < 1) errs.duration = 'Duration must be at least 1';
+      if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
+    }
+    const parsedStart = parseYMD(startDateStr);
+    const parsedEnd = parseYMD(endDateStr);
+    if (!parsedStart) errs.startDate = 'Use YYYY-MM-DD';
+    if (!parsedEnd) errs.endDate = 'Use YYYY-MM-DD';
+    if (parsedStart && parsedEnd && parsedEnd < parsedStart) {
+      errs.endDate = 'End date cannot be before start';
+    }
+    setErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
+
+  const applyDatePreset = (offsetDays, spanDays) => {
+    const base = new Date();
+    base.setDate(base.getDate() + offsetDays);
+    const end = new Date(base);
+    end.setDate(end.getDate() + spanDays);
+    setStartDateStr(toYMD(base));
+    setEndDateStr(toYMD(end));
+    setErrors((prev) => ({ ...prev, startDate: '', endDate: '' }));
+  };
+
+  const handleSubmit = async () => {
+    if (!validate()) return;
+    setSubmitting(true);
+    try {
+      const start = parseYMD(startDateStr) || new Date();
+      start.setHours(9, 0, 0, 0);
+      const end = parseYMD(endDateStr) || new Date(start.getTime() + 86400000);
+      end.setHours(18, 0, 0, 0);
+      const itemsPayload =
+        cartItems.length > 0
+          ? cartItems.map((it) => ({
+              equipmentId: it.equipmentId,
+              assetId: it.assetId || null,
+              quantity: it.quantity,
+              rentalUnit: it.rentalUnit,
+              duration: it.duration,
+              unitRatePaise: it.unitRatePaise,
+            }))
+          : [
+              {
+                equipmentId,
+                assetId: selectedEquipment?.trackingType === 'serialized' ? assetId : null,
+                quantity: Number(quantity) || 1,
+                rentalUnit: selectedEquipment?.defaultUnit || 'day',
+                duration: Number(duration) || 1,
+                unitRatePaise: Math.round(Number(rateRupees || 0) * 100),
+              },
+            ];
+
+      const res = await api.post('/bookings', {
+        ...(useNewCustomer
+          ? { newCustomer: { name: newName.trim(), phone: newPhone.trim() } }
+          : { customerId }),
+        items: itemsPayload,
+        startDate: start.toISOString(),
+        endDate: end.toISOString(),
+        siteLocation,
+        taxPaise,
+        securityDepositPaise: Math.round(Number(depositRupees || 0) * 100),
+        advancePaidPaise: Math.round(Number(advanceRupees || 0) * 100),
+        isQuotation,
+        customAttributes,
+      });
+      await scheduleBookingReminders(res.data?.booking);
+      onCreated?.();
+      onClose();
+    } catch (err) {
+      showAlert({
+        title: 'Booking Error',
+        message: err.response?.data?.error || 'Could not create booking',
+        type: 'error',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openPicker = (type) => {
+    setPickerSearch('');
+    setPickerType(type);
+  };
+
+  const pickerItems = () => {
+    const q = pickerSearch.trim().toLowerCase();
+    if (pickerType === 'customer') {
+      return customers
+        .filter((c) => !q || `${c.name} ${c.phone}`.toLowerCase().includes(q))
+        .map((c) => ({ id: c._id, label: `${c.name} (${c.phone})`, selected: customerId === c._id, raw: c }));
+    }
+    if (pickerType === 'equipment') {
+      return equipmentList
+        .filter((e) => (e.assetSummary?.available ?? e.totalQuantity ?? 0) > 0)
+        .filter((e) => !q || e.name.toLowerCase().includes(q))
+        .map((e) => ({
+          id: e._id,
+          label: `${e.name} (Avail: ${e.assetSummary?.available ?? e.totalQuantity ?? 0})`,
+          selected: equipmentId === e._id,
+          raw: e,
+        }));
+    }
+    if (pickerType === 'asset') {
+      return (selectedEquipment?.assets || [])
+        .filter((a) => a.status !== 'maintenance' && a.status !== 'inactive')
+        .filter((a) => !q || a.assetCode.toLowerCase().includes(q))
+        .map((a) => ({ id: a._id, label: `${a.assetCode} (${a.status})`, selected: assetId === a._id, raw: a }));
+    }
+    return [];
+  };
+
+  const handleSelectPickerItem = (item) => {
+    if (pickerType === 'customer') {
+      setCustomerId(item.id);
+      setErrors({ ...errors, customerId: '' });
+    } else if (pickerType === 'equipment') {
+      selectEquipment(item.raw);
+      setErrors({ ...errors, equipmentId: '', assetId: '' });
+    } else if (pickerType === 'asset') {
+      setAssetId(item.id);
+      setErrors({ ...errors, assetId: '' });
+    }
+    setPickerType(null);
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={() => (pickerType ? setPickerType(null) : onClose?.())}
+    >
+      <View style={[styles.container, { backgroundColor: themeColors.bg }]}>
+        <View
+          style={[
+            styles.header,
+            { backgroundColor: themeColors.card, borderColor: themeColors.border },
+          ]}
+        >
+          <Text style={[styles.title, { color: themeColors.text }]}>Fast Booking</Text>
+          <TouchableOpacity onPress={onClose}>
+            <Ionicons name="close" size={26} color={themeColors.text} />
+          </TouchableOpacity>
+        </View>
+
+        <ScrollView contentContainerStyle={styles.body}>
+          <View style={styles.switchRow}>
+            <Text style={[styles.label, { color: themeColors.text }]}>Walk-in / New Customer</Text>
+            <Switch
+              value={useNewCustomer}
+              onValueChange={(v) => {
+                setErrors({});
+                setUseNewCustomer(v);
+              }}
+            />
+          </View>
+
+          {useNewCustomer ? (
+            <>
+              <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Customer Name *</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: themeColors.card, borderColor: errors.newName ? themeColors.danger : themeColors.border, color: themeColors.text },
+                ]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="Customer Name"
+                value={newName}
+                onChangeText={(v) => {
+                  setErrors({ ...errors, newName: '' });
+                  setNewName(v);
+                }}
+              />
+              {!!errors.newName && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.newName}</Text>}
+
+              <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Mobile Number *</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: themeColors.card, borderColor: errors.newPhone ? themeColors.danger : themeColors.border, color: themeColors.text },
+                ]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="Mobile Number"
+                keyboardType="phone-pad"
+                value={newPhone}
+                onChangeText={(v) => {
+                  setErrors({ ...errors, newPhone: '' });
+                  setNewPhone(v);
+                }}
+              />
+              {!!errors.newPhone && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.newPhone}</Text>}
+            </>
+          ) : (
+            <DropdownField
+              label="Select Customer *"
+              valueLabel={selectedCustomer ? `${selectedCustomer.name} (${selectedCustomer.phone})` : ''}
+              placeholder="Choose customer..."
+              onPress={() => openPicker('customer')}
+              error={errors.customerId}
+              themeColors={themeColors}
+            />
+          )}
+
+          <DropdownField
+            label="Select Equipment *"
+            valueLabel={selectedEquipment?.name || ''}
+            placeholder="Choose equipment..."
+            onPress={() => openPicker('equipment')}
+            error={errors.equipmentId}
+            themeColors={themeColors}
+          />
+
+          {selectedEquipment?.trackingType === 'serialized' ? (
+            <DropdownField
+              label="Select Machine / Asset *"
+              valueLabel={selectedAsset ? `${selectedAsset.assetCode} (${selectedAsset.status})` : ''}
+              placeholder="Choose machine..."
+              onPress={() => openPicker('asset')}
+              error={errors.assetId}
+              themeColors={themeColors}
+            />
+          ) : (
+            <>
+              <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Quantity *</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="Quantity"
+                keyboardType="numeric"
+                value={quantity}
+                onChangeText={setQuantity}
+              />
+            </>
+          )}
+
+          <View style={styles.row}>
+            <View style={{ flex: 1, marginRight: 8 }}>
+              <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
+                Duration ({selectedEquipment?.defaultUnit === 'quantity' ? 'day' : selectedEquipment?.defaultUnit || 'day'}) *
+              </Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.duration ? themeColors.danger : themeColors.border, color: themeColors.text }]}
+                keyboardType="numeric"
+                value={duration}
+                onChangeText={(v) => {
+                  setErrors({ ...errors, duration: '' });
+                  setDuration(v);
+                }}
+              />
+              {!!errors.duration && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.duration}</Text>}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Rate (₹) *</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.rateRupees ? themeColors.danger : themeColors.border, color: themeColors.text }]}
+                keyboardType="numeric"
+                value={rateRupees}
+                onChangeText={(v) => {
+                  setErrors({ ...errors, rateRupees: '' });
+                  setRateRupees(v);
+                }}
+              />
+              {!!errors.rateRupees && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.rateRupees}</Text>}
+            </View>
+          </View>
+
+          <TouchableOpacity
+            onPress={handleAddItemToCart}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingVertical: 11,
+              borderRadius: 12,
+              borderWidth: 1.5,
+              borderColor: themeColors.primary,
+              backgroundColor: themeColors.primaryLight,
+              marginBottom: 14,
+            }}
+          >
+            <Ionicons name="add-circle-outline" size={18} color={themeColors.primary} />
+            <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 13, marginLeft: 6 }}>
+              Add Item to Booking ({cartItems.length} added)
+            </Text>
+          </TouchableOpacity>
+
+          {cartItems.length > 0 && (
+            <View
+              style={{
+                backgroundColor: themeColors.card,
+                borderWidth: 1,
+                borderColor: themeColors.border,
+                borderRadius: 14,
+                padding: 12,
+                marginBottom: 14,
+              }}
+            >
+              <Text style={[styles.sectionLabel, { color: themeColors.text, marginBottom: 8 }]}>
+                Items in This Booking ({cartItems.length})
+              </Text>
+              {cartItems.map((it, idx) => (
+                <View
+                  key={`${it.equipmentId}_${it.assetId || idx}_${idx}`}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    paddingVertical: 8,
+                    borderTopWidth: idx === 0 ? 0 : 1,
+                    borderTopColor: themeColors.border,
+                  }}
+                >
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: themeColors.text }}>
+                      {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                      Qty: {it.quantity} • {it.duration} {it.rentalUnit} • {formatINR(it.unitRatePaise)}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: themeColors.primary, marginRight: 10 }}>
+                    {formatINR(it.unitRatePaise * it.duration * it.quantity)}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setEquipmentId(it.equipmentId);
+                      setAssetId(it.assetId || '');
+                      setQuantity(String(it.quantity || 1));
+                      setDuration(String(it.duration || 1));
+                      setRateRupees(String(Math.round((it.unitRatePaise || 0) / 100)));
+                      setCartItems((prev) => prev.filter((_, i) => i !== idx));
+                    }}
+                    style={{ marginRight: 10 }}
+                  >
+                    <Ionicons name="create-outline" size={18} color={themeColors.primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setCartItems((prev) => prev.filter((_, i) => i !== idx))}>
+                    <Ionicons name="trash-outline" size={18} color={themeColors.danger} />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          )}
+
+          <View style={styles.row}>
+            <DatePickerField
+              style={{ flex: 1, marginRight: 8 }}
+              label="Start Date *"
+              value={startDateStr}
+              onChange={(v) => {
+                setErrors({ ...errors, startDate: '' });
+                setStartDateStr(v);
+              }}
+              error={errors.startDate}
+              themeColors={themeColors}
+            />
+            <DatePickerField
+              style={{ flex: 1 }}
+              label="End Date *"
+              value={endDateStr}
+              onChange={(v) => {
+                setErrors({ ...errors, endDate: '' });
+                setEndDateStr(v);
+              }}
+              error={errors.endDate}
+              themeColors={themeColors}
+            />
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+            {[
+              { label: 'Today (1d)', offset: 0, span: 1 },
+              { label: 'Tomorrow', offset: 1, span: 1 },
+              { label: '+3 Days', offset: 0, span: 3 },
+              { label: '+7 Days', offset: 0, span: 7 },
+            ].map((p) => (
+              <TouchableOpacity
+                key={p.label}
+                onPress={() => applyDatePreset(p.offset, p.span)}
+                style={[
+                  styles.presetChip,
+                  { backgroundColor: themeColors.primaryLight, borderColor: themeColors.primary },
+                ]}
+              >
+                <Text style={[styles.presetText, { color: themeColors.primary }]}>{p.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          <View style={styles.row}>
+            <View style={{ flex: 1, marginRight: 8 }}>
+              <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Security Deposit (₹)</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="0"
+                keyboardType="numeric"
+                value={depositRupees}
+                onChangeText={setDepositRupees}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Advance Paid (₹)</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="0"
+                keyboardType="numeric"
+                value={advanceRupees}
+                onChangeText={setAdvanceRupees}
+              />
+            </View>
+          </View>
+
+          <Text style={[styles.sectionLabel, { color: themeColors.text }]}>GST (%)</Text>
+          <TextInput
+            style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+            placeholder="0, 5, 12, 18"
+            placeholderTextColor={themeColors.textMuted}
+            keyboardType="numeric"
+            value={gstPercent}
+            onChangeText={setGstPercent}
+          />
+
+          <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Site Location (Optional)</Text>
+          <TextInput
+            style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+            placeholderTextColor={themeColors.textMuted}
+            placeholder="e.g. Marthandam Bypass"
+            value={siteLocation}
+            onChangeText={setSiteLocation}
+          />
+
+          {(() => {
+            const catSlug = selectedEquipment?.categorySlug || business?.primaryCategorySlug;
+            const catObj = (categories || []).find((c) => c.slug === catSlug);
+            const catFields = (catObj?.bookingAttributes || []).filter((f) => f.isActive !== false);
+            const ownerFields = [
+              ...(business?.customBookingFields || []).filter((f) => f.enabled !== false),
+              ...extraOwnerFields,
+            ];
+            const ownerKeys = new Set(ownerFields.map((f) => f.key));
+            const merged = [...catFields, ...ownerFields];
+            return (
+              <View style={{ marginBottom: 10 }}>
+                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Additional Booking Fields</Text>
+                {merged.map((f) => (
+                  <View key={f.key} style={{ marginBottom: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: themeColors.textMuted }}>
+                        {f.label}
+                      </Text>
+                      {ownerKeys.has(f.key) && (
+                        <TouchableOpacity
+                          onPress={async () => {
+                            const nextList = ownerFields.filter((x) => x.key !== f.key);
+                            setExtraOwnerFields((prev) => prev.filter((x) => x.key !== f.key));
+                            setCustomAttributes((prev) => {
+                              const copy = { ...prev };
+                              delete copy[f.key];
+                              return copy;
+                            });
+                            try {
+                              await api.patch('/business/settings', { customBookingFields: nextList });
+                            } catch {}
+                          }}
+                        >
+                          <Ionicons name="trash-outline" size={16} color={themeColors.danger} />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    <TextInput
+                      style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                      placeholderTextColor={themeColors.textMuted}
+                      placeholder={`Enter ${f.label}`}
+                      keyboardType={f.type === 'number' ? 'numeric' : 'default'}
+                      value={String(customAttributes[f.key] ?? '')}
+                      onChangeText={(val) => setCustomAttributes((prev) => ({ ...prev, [f.key]: val }))}
+                    />
+                  </View>
+                ))}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                  <TextInput
+                    style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                    placeholderTextColor={themeColors.textMuted}
+                    placeholder="Add custom field (e.g. PO Number)"
+                    value={newCustomLabel}
+                    onChangeText={setNewCustomLabel}
+                  />
+                  <TouchableOpacity
+                    style={{ backgroundColor: themeColors.primary, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 10 }}
+                    onPress={async () => {
+                      const lbl = newCustomLabel.trim();
+                      if (!lbl) return;
+                      const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+                      if (!key || merged.some((m) => m.key === key)) return;
+                      const newField = { key, label: lbl, type: 'text', required: false, enabled: true };
+                      const nextList = [...(business?.customBookingFields || []), ...extraOwnerFields, newField];
+                      setExtraOwnerFields((prev) => [...prev, newField]);
+                      setNewCustomLabel('');
+                      try {
+                        await api.patch('/business/settings', { customBookingFields: nextList });
+                      } catch {}
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>+ Add</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          })()}
+
+          <TouchableOpacity
+            onPress={() => setIsQuotation((v) => !v)}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: 12,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: isQuotation ? themeColors.primary : themeColors.border,
+              backgroundColor: isQuotation ? themeColors.primaryLight : themeColors.card,
+              marginBottom: 12,
+            }}
+          >
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
+                Save as Quotation
+              </Text>
+              <Text style={{ fontSize: 11, color: themeColors.textMuted }}>
+                Estimate only — does not reserve equipment stock
+              </Text>
+            </View>
+            <Ionicons
+              name={isQuotation ? 'checkbox' : 'square-outline'}
+              size={22}
+              color={isQuotation ? themeColors.primary : themeColors.textMuted}
+            />
+          </TouchableOpacity>
+
+          <View style={[styles.totalBox, { backgroundColor: themeColors.primaryLight }]}>
+            <Text style={[styles.totalLabel, { color: themeColors.text }]}>Estimated Total</Text>
+            <Text style={[styles.totalValue, { color: themeColors.primary }]}>{formatINR(totalPaise)}</Text>
+          </View>
+
+          <TouchableOpacity
+            style={[styles.submitBtn, { backgroundColor: themeColors.primary }]}
+            onPress={handleSubmit}
+            disabled={submitting}
+          >
+            <Text style={styles.submitText}>
+              {submitting ? 'Saving...' : isQuotation ? 'Save Quotation' : 'Confirm Booking'}
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
+
+        {/* Searchable Dropdown Picker Overlay (avoids nested Modal closing parent on Android) */}
+        {!!pickerType && (
+          <View style={[StyleSheet.absoluteFillObject, { zIndex: 999, elevation: 20 }]}>
+            <TouchableOpacity
+              style={styles.pickerOverlay}
+              activeOpacity={1}
+              onPress={() => setPickerType(null)}
+            >
+              <View
+                style={[
+                  styles.pickerModal,
+                  shadow,
+                  { backgroundColor: themeColors.card, borderColor: themeColors.border },
+                ]}
+                onStartShouldSetResponder={() => true}
+              >
+                <Text style={[styles.pickerTitle, { color: themeColors.text }]}>
+                  {pickerType === 'customer'
+                    ? 'Select Customer'
+                    : pickerType === 'equipment'
+                    ? 'Select Equipment'
+                    : 'Select Machine'}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.pickerSearch,
+                    { backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text },
+                  ]}
+                  placeholderTextColor={themeColors.textMuted}
+                  placeholder="Search..."
+                  value={pickerSearch}
+                  onChangeText={setPickerSearch}
+                />
+                <ScrollView style={{ maxHeight: 300 }}>
+                  {pickerItems().map((item) => (
+                    <TouchableOpacity
+                      key={item.id}
+                      onPress={() => handleSelectPickerItem(item)}
+                      style={[
+                        styles.pickerItem,
+                        item.selected && { backgroundColor: themeColors.primaryLight },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.pickerItemText,
+                          { color: item.selected ? themeColors.primary : themeColors.text },
+                          item.selected && { fontWeight: '700' },
+                        ]}
+                      >
+                        {item.label}
+                      </Text>
+                      {item.selected && <Ionicons name="checkmark-circle" size={20} color={themeColors.primary} />}
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 18,
+    borderBottomWidth: 1,
+  },
+  title: { fontSize: 18, fontWeight: '800' },
+  body: { padding: 18, paddingBottom: 40 },
+  switchRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  label: { fontSize: 14, fontWeight: '600' },
+  sectionLabel: { fontSize: 12, fontWeight: '700', marginBottom: 6 },
+  input: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 15,
+    marginBottom: 12,
+  },
+  dropdownBtn: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  dropdownText: { fontSize: 15, fontWeight: '600', flex: 1, marginRight: 8 },
+  errorText: { fontSize: 12, fontWeight: '600', marginTop: 4 },
+  row: { flexDirection: 'row' },
+  totalBox: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 16,
+    borderRadius: 14,
+    marginTop: 4,
+    marginBottom: 16,
+  },
+  totalLabel: { fontSize: 15, fontWeight: '700' },
+  totalValue: { fontSize: 20, fontWeight: '800' },
+  submitBtn: {
+    paddingVertical: 15,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+  submitText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  pickerOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    padding: 22,
+  },
+  pickerModal: {
+    borderRadius: 18,
+    padding: 18,
+    borderWidth: 1,
+  },
+  pickerTitle: { fontSize: 16, fontWeight: '800', marginBottom: 10 },
+  pickerSearch: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 14,
+    marginBottom: 10,
+  },
+  pickerItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    marginBottom: 4,
+  },
+  pickerItemText: { fontSize: 14, flex: 1 },
+  presetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginRight: 8,
+  },
+  presetText: { fontSize: 12, fontWeight: '700' },
+});

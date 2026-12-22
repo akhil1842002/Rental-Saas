@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "RentFlow Owner",
+    "slug": "rentflow-owner",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.rentflow.owner"
+    },
+    "android": {
+      "package": "com.rentflow.owner",
+      "permissions": ["POST_NOTIFICATIONS"],
+      "adaptiveIcon": {
+        "backgroundColor": "#4F46E5"
+      }
+    },
+    "plugins": [
+      "expo-asset",
+      "expo-font",
+      "expo-notifications"
+    ]
+  }
+}

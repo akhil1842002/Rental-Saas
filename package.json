@@ -1,0 +1,16 @@
+{
+  "name": "rental-saas-monorepo",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "admin-app"
+  ],
+  "scripts": {
+    "dev:backend": "npm --workspace=backend run dev",
+    "dev:admin": "npm --workspace=admin-app run dev",
+    "dev:mobile": "npm --prefix owner-mobile start",
+    "build:admin": "npm --workspace=admin-app run build",
+    "test:backend": "npm --workspace=backend test",
+    "seed": "npm --workspace=backend run seed"
+  }
+}

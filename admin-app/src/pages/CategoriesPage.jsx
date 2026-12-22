@@ -7,6 +7,7 @@ import {
   CardContent,
   Checkbox,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -83,6 +84,7 @@ export function CategoriesPage() {
     isActive: true,
   });
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [saving, setSaving] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [statusConfirm, setStatusConfirm] = useState(null);
 
@@ -283,7 +285,8 @@ export function CategoriesPage() {
 
   const handleSave = async (e) => {
     e.preventDefault();
-    if (!validate()) return;
+    if (!validate() || saving) return;
+    setSaving(true);
     try {
       if (editingId) {
         await adminApi.patch(`/admin/categories/${editingId}`, form);
@@ -297,6 +300,8 @@ export function CategoriesPage() {
         ...prev,
         submit: err.response?.data?.error || 'Category slug already exists or could not be saved',
       }));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -912,11 +917,17 @@ export function CategoriesPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2.5 }}>
-            <Button onClick={() => setOpenModal(false)} variant="outlined" size="large">
+            <Button onClick={() => setOpenModal(false)} variant="outlined" size="large" disabled={saving}>
               Cancel
             </Button>
-            <Button type="submit" variant="contained" size="large">
-              Save Category
+            <Button
+              type="submit"
+              variant="contained"
+              size="large"
+              disabled={saving}
+              startIcon={saving ? <CircularProgress size={16} color="inherit" /> : null}
+            >
+              {saving ? 'Saving...' : 'Save Category'}
             </Button>
           </DialogActions>
         </form>

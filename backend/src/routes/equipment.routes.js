@@ -27,6 +27,7 @@ const equipmentSchema = z.object({
       monthlyPaise: z.number().int().min(0).default(0),
       acrePaise: z.number().int().min(0).default(0),
       quantityPaise: z.number().int().min(0).default(0),
+      customPaise: z.number().int().min(0).default(0),
     })
     .default({}),
   defaultUnit: z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom']).default('day'),
@@ -107,6 +108,9 @@ function syncRatesFromAttributes(rates = {}, attrs = {}) {
   if (!next.weeklyPaise && attrs.weeklyRate) next.weeklyPaise = toPaise(attrs.weeklyRate);
   if (!next.monthlyPaise && attrs.monthlyRate) next.monthlyPaise = toPaise(attrs.monthlyRate);
   if (!next.acrePaise && attrs.perAcreRate) next.acrePaise = toPaise(attrs.perAcreRate);
+  if (!next.customPaise && (attrs.customRate || attrs.custom_rate || attrs.custom_rental_rate)) {
+    next.customPaise = toPaise(attrs.customRate || attrs.custom_rate || attrs.custom_rental_rate);
+  }
   return next;
 }
 
@@ -151,7 +155,8 @@ export async function equipmentRoutes(app) {
     for (const b of activeBookings) {
       for (const line of b.items || []) {
         const key = String(line.equipmentId);
-        bookedQtyByEquip.set(key, (bookedQtyByEquip.get(key) || 0) + (line.quantity || 1));
+        const unreturned = Math.max(0, (line.quantity || 1) - (line.returnedQuantity || 0));
+        bookedQtyByEquip.set(key, (bookedQtyByEquip.get(key) || 0) + unreturned);
       }
     }
 

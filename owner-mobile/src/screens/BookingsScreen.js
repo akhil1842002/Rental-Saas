@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
+  ActivityIndicator,
   FlatList,
   Modal,
   RefreshControl,
@@ -81,6 +82,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const [dispatchForm, setDispatchForm] = useState({ startMeter: '', fuelLevel: 'Full', notes: '' });
 
   const [returnTarget, setReturnTarget] = useState(null);
+  const [returnQtyMap, setReturnQtyMap] = useState({});
+  const [submitting, setSubmitting] = useState(false);
   const [returnForm, setReturnForm] = useState({
     endMeter: '',
     condition: 'good',
@@ -181,6 +184,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     }
     const [y, m, d] = extendForm.newEndDateStr.trim().split('-').map(Number);
     const nextEnd = new Date(y, m - 1, d, 18, 0, 0, 0);
+    if (submitting) return;
+    setSubmitting(true);
     try {
       await api.post(`/bookings/${bk._id}/extend`, {
         newEndDate: nextEnd.toISOString(),
@@ -192,6 +197,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       load(true);
     } catch (err) {
       showAlert({ title: 'Extend Failed', message: err.response?.data?.error || 'Could not extend booking', type: 'error' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -220,6 +227,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       });
       return;
     }
+    if (submitting) return;
+    setSubmitting(true);
     try {
       if (editingChargeId) {
         await api.patch(`/bookings/${bk._id}/charges/${editingChargeId}`, {
@@ -251,6 +260,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       });
     } catch (err) {
       showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save charge', type: 'error' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -390,6 +401,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   };
 
   const submitDispatch = async () => {
+    if (submitting) return;
+    setSubmitting(true);
     try {
       await api.post(`/bookings/${dispatchTarget._id}/dispatch`, {
         startMeterReading: dispatchForm.startMeter ? Number(dispatchForm.startMeter) : undefined,
@@ -403,34 +416,60 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       load();
     } catch (err) {
       showAlert({ title: 'Dispatch Failed', message: err.response?.data?.error || 'Could not dispatch', type: 'error' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const submitReturn = async () => {
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await api.post(`/bookings/${returnTarget._id}/return`, {
+      const itemReturns = (returnTarget?.items || [])
+        .map((it) => {
+          const eqKey = String(it.equipmentId?._id || it.equipmentId);
+          const remaining = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
+          const val = returnQtyMap[eqKey];
+          const qty = val !== undefined ? Number(val) : remaining;
+          return { equipmentId: eqKey, quantityReturned: Math.max(0, Math.floor(qty || 0)) };
+        })
+        .filter((r) => r.quantityReturned > 0);
+
+      const res = await api.post(`/bookings/${returnTarget._id}/return`, {
         endMeterReading: returnForm.endMeter ? Number(returnForm.endMeter) : undefined,
         condition: returnForm.condition,
         damageChargePaise: Math.round(Number(returnForm.damageRupees || 0) * 100),
         lateFeePaise: Math.round(Number(returnForm.lateRupees || 0) * 100),
         depositDeductedPaise: Math.round(Number(returnForm.depositDeductRupees || 0) * 100),
         checklistPassed: true,
+        ...(itemReturns.length > 0 ? { itemReturns } : {}),
       });
       setReturnTarget(null);
-      showAlert({ title: 'Returned', message: 'Return inspection & final bill updated', type: 'success' });
+      const isCompleted = res.data?.booking?.status === 'completed';
+      showAlert({
+        title: isCompleted ? 'Returned' : 'Partial Return Saved',
+        message: isCompleted
+          ? 'Return inspection & final bill updated'
+          : 'Returned quantities recorded; remaining items stay active',
+        type: 'success',
+      });
       onMutated?.();
       load();
     } catch (err) {
       showAlert({ title: 'Return Failed', message: err.response?.data?.error || 'Could not complete return', type: 'error' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const submitPayment = async () => {
+    if (submitting) return;
     const amountPaise = Math.round(Number(payForm.amountRupees || 0) * 100);
     if (!amountPaise || amountPaise < 100) {
       showAlert({ title: 'Invalid Amount', message: 'Please enter an amount of at least ₹1', type: 'error' });
       return;
     }
+    setSubmitting(true);
     try {
       await api.post('/payments', {
         bookingId: payTarget._id,
@@ -444,6 +483,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       load();
     } catch (err) {
       showAlert({ title: 'Payment Failed', message: err.response?.data?.error || 'Could not record payment', type: 'error' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -651,6 +692,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 <TouchableOpacity
                   style={[styles.actBtn, { backgroundColor: colors.warning }]}
                   onPress={() => {
+                    const initQty = {};
+                    (b.items || []).forEach((it) => {
+                      const rem = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
+                      initQty[String(it.equipmentId?._id || it.equipmentId)] = String(rem);
+                    });
+                    setReturnQtyMap(initQty);
                     setReturnForm({
                       endMeter: '',
                       condition: 'good',
@@ -744,8 +791,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               value={dispatchForm.notes}
               onChangeText={(v) => setDispatchForm({ ...dispatchForm, notes: v })}
             />
-            <TouchableOpacity style={[styles.submitBtn, { backgroundColor: themeColors.primary }]} onPress={submitDispatch}>
-              <Text style={styles.submitText}>Confirm Dispatch</Text>
+            <TouchableOpacity
+              disabled={submitting}
+              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
+              onPress={submitDispatch}
+            >
+              {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.submitText}>Confirm Dispatch</Text>}
             </TouchableOpacity>
           </ScrollView>
         </View>
@@ -780,6 +831,31 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   onChangeText={(v) => setReturnForm({ ...returnForm, endMeter: v })}
                 />
               </>
+            )}
+            {(returnTarget?.items || []).some((it) => (it.quantity || 1) > 1) && (
+              <View style={{ marginBottom: 10 }}>
+                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Return Quantities (Partial Return Supported)</Text>
+                {(returnTarget?.items || []).map((it, idx) => {
+                  const total = it.quantity || 1;
+                  const returned = it.returnedQuantity || 0;
+                  const remaining = Math.max(0, total - returned);
+                  if (remaining === 0) return null;
+                  const eqKey = String(it.equipmentId?._id || it.equipmentId);
+                  return (
+                    <View key={`${eqKey}-${idx}`} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                      <Text style={{ flex: 1, color: themeColors.text, fontSize: 13, fontWeight: '600' }}>
+                        {it.equipmentName} (Remaining: {remaining}/{total})
+                      </Text>
+                      <TextInput
+                        style={[styles.input, { width: 84, marginBottom: 0, textAlign: 'center', backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                        keyboardType="number-pad"
+                        value={returnQtyMap[eqKey] ?? String(remaining)}
+                        onChangeText={(v) => setReturnQtyMap((prev) => ({ ...prev, [eqKey]: v }))}
+                      />
+                    </View>
+                  );
+                })}
+              </View>
             )}
             <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Return Condition</Text>
             <View style={styles.condRow}>
@@ -828,8 +904,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               value={returnForm.depositDeductRupees}
               onChangeText={(v) => setReturnForm({ ...returnForm, depositDeductRupees: v })}
             />
-            <TouchableOpacity style={[styles.submitBtn, { backgroundColor: themeColors.primary }]} onPress={submitReturn}>
-              <Text style={styles.submitText}>Complete Return</Text>
+            <TouchableOpacity
+              disabled={submitting}
+              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
+              onPress={submitReturn}
+            >
+              {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.submitText}>Complete Return</Text>}
             </TouchableOpacity>
           </ScrollView>
         </View>
@@ -883,8 +963,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               value={payForm.ref}
               onChangeText={(v) => setPayForm({ ...payForm, ref: v })}
             />
-            <TouchableOpacity style={[styles.submitBtn, { backgroundColor: themeColors.primary }]} onPress={submitPayment}>
-              <Text style={styles.submitText}>Save Payment</Text>
+            <TouchableOpacity
+              disabled={submitting}
+              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
+              onPress={submitPayment}
+            >
+              {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.submitText}>Save Payment</Text>}
             </TouchableOpacity>
           </ScrollView>
         </View>
@@ -953,6 +1037,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '600' }}>
                             • {item.equipmentName}{item.assetCode ? ` (${item.assetCode})` : ''} × {item.quantity} — {formatINR(item.lineTotalPaise)}
                           </Text>
+                          {(item.returnedQuantity || 0) > 0 && (
+                            <Text style={{ color: (item.returnedQuantity || 0) >= (item.quantity || 1) ? themeColors.success : themeColors.warning, fontSize: 11, fontWeight: '700', marginLeft: 10 }}>
+                              Returned: {item.returnedQuantity} / {item.quantity}
+                            </Text>
+                          )}
                           {(!!catName || !!brName) && (
                             <Text style={{ color: themeColors.textMuted, fontSize: 11, marginLeft: 10 }}>
                               {catName ? `Category: ${catName}` : ''}
@@ -1102,12 +1191,17 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         />
                       )}
                       <TouchableOpacity
-                        style={[styles.submitBtn, { backgroundColor: themeColors.primary, marginTop: 2, paddingVertical: 11 }]}
+                        disabled={submitting}
+                        style={[styles.submitBtn, { backgroundColor: themeColors.primary, marginTop: 2, paddingVertical: 11, opacity: submitting ? 0.6 : 1 }]}
                         onPress={submitExtraCharge}
                       >
-                        <Text style={[styles.submitText, { fontSize: 14 }]}>
-                          {editingChargeId ? 'Update Extra Charge' : 'Save Extra Charge'}
-                        </Text>
+                        {submitting ? (
+                          <ActivityIndicator size="small" color="#fff" />
+                        ) : (
+                          <Text style={[styles.submitText, { fontSize: 14 }]}>
+                            {editingChargeId ? 'Update Extra Charge' : 'Save Extra Charge'}
+                          </Text>
+                        )}
                       </TouchableOpacity>
                     </View>
                   )}
@@ -1134,10 +1228,31 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     ...(ri.depositRefundedPaise > 0 ? [{ label: 'Deposit Refunded', val: formatINR(ri.depositRefundedPaise), color: themeColors.secondary }] : []),
                     { label: 'Balance Due', val: formatINR(p.balancePaise), bold: true, color: p.balancePaise > 0 ? themeColors.danger : themeColors.success },
                   ].map((row, idx) => (
-                    <View key={row.key || `${row.label}-${idx}`} style={[styles.rowBetween, { paddingVertical: 4 }]}>
-                      <Text style={{ color: themeColors.textMuted, fontSize: 13, flex: 1 }}>{row.label}</Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <Text style={{ color: row.color || themeColors.text, fontSize: 13, fontWeight: row.bold ? '800' : '600' }}>
+                    <View
+                      key={row.key || `${row.label}-${idx}`}
+                      style={[
+                        styles.rowBetween,
+                        { paddingVertical: 5, alignItems: 'flex-start' },
+                        row.bold && {
+                          borderTopWidth: 1,
+                          borderTopColor: themeColors.border,
+                          marginTop: 4,
+                          paddingTop: 8,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: themeColors.textMuted, fontSize: 13, flex: 1, flexShrink: 1, marginRight: 10 }}>
+                        {row.label}
+                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                        <Text
+                          style={{
+                            color: row.color || themeColors.text,
+                            fontSize: row.bold ? 14 : 13,
+                            fontWeight: row.bold ? '800' : '600',
+                            textAlign: 'right',
+                          }}
+                        >
                           {row.val}
                         </Text>
                         {row.charge && bk.status !== 'cancelled' && (
@@ -1167,12 +1282,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   ))}
 
                   {p.balancePaise > 0 && bk.status !== 'cancelled' && (
-                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
                       <TouchableOpacity
-                        style={[styles.submitBtn, { flex: 1, backgroundColor: themeColors.success, marginTop: 0, paddingVertical: 11 }]}
+                        style={[styles.submitBtn, { flexGrow: 1, minWidth: 180, backgroundColor: themeColors.success, marginTop: 0, paddingVertical: 11, paddingHorizontal: 12 }]}
                         onPress={() => markFullPaidInDetail(bk)}
                       >
-                        <Text style={[styles.submitText, { fontSize: 13 }]}>
+                        <Text style={[styles.submitText, { fontSize: 13 }]} numberOfLines={1} adjustsFontSizeToFit>
                           Mark Full Paid ({formatINR(p.balancePaise)})
                         </Text>
                       </TouchableOpacity>
@@ -1236,14 +1351,54 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         onChangeText={(v) => setExtendForm((p) => ({ ...p, extraRupees: v }))}
                       />
                       <TouchableOpacity
-                        style={[styles.submitBtn, { backgroundColor: themeColors.secondary, marginTop: 2, paddingVertical: 11 }]}
+                        disabled={submitting}
+                        style={[styles.submitBtn, { backgroundColor: themeColors.secondary, marginTop: 2, paddingVertical: 11, opacity: submitting ? 0.6 : 1 }]}
                         onPress={submitExtend}
                       >
-                        <Text style={[styles.submitText, { fontSize: 14 }]}>Save Extension</Text>
+                        {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Text style={[styles.submitText, { fontSize: 14 }]}>Save Extension</Text>}
                       </TouchableOpacity>
                     </View>
                   )}
                 </View>
+
+                {(bk.partialReturns || []).length > 0 && (
+                  <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+                    <Text style={[styles.bkNum, { color: themeColors.text, marginBottom: 8 }]}>
+                      Return Batches ({bk.partialReturns.length})
+                    </Text>
+                    {bk.partialReturns.map((batch, bIdx) => (
+                      <View
+                        key={batch._id || bIdx}
+                        style={{
+                          paddingVertical: 8,
+                          borderTopWidth: bIdx > 0 ? 1 : 0,
+                          borderTopColor: themeColors.border,
+                        }}
+                      >
+                        <View style={styles.rowBetween}>
+                          <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '700' }}>
+                            Batch #{bIdx + 1} • {String(batch.condition || 'good').replace('_', ' ').toUpperCase()}
+                          </Text>
+                          <Text style={{ color: themeColors.textMuted, fontSize: 11 }}>
+                            {formatDateTime(batch.returnedAt)}
+                          </Text>
+                        </View>
+                        {(batch.items || []).map((bi, biIdx) => (
+                          <Text key={biIdx} style={{ color: themeColors.textMuted, fontSize: 12, marginTop: 2 }}>
+                            • {bi.equipmentName}: {bi.quantityReturned} returned
+                          </Text>
+                        ))}
+                        {((batch.damageChargePaise || 0) > 0 || (batch.lateFeePaise || 0) > 0) && (
+                          <Text style={{ color: themeColors.danger, fontSize: 11, marginTop: 2, fontWeight: '600' }}>
+                            {batch.damageChargePaise > 0 ? `Damage: ${formatINR(batch.damageChargePaise)}` : ''}
+                            {batch.damageChargePaise > 0 && batch.lateFeePaise > 0 ? ' • ' : ''}
+                            {batch.lateFeePaise > 0 ? `Late Fee: ${formatINR(batch.lateFeePaise)}` : ''}
+                          </Text>
+                        )}
+                      </View>
+                    ))}
+                  </View>
+                )}
 
                 {(bk.dispatchInfo?.dispatchedAt || ri.returnedAt) && (
                   <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>

@@ -71,7 +71,8 @@ export async function checkAvailability({
   for (const b of overlappingBookings) {
     for (const item of b.items) {
       if (String(item.equipmentId) === String(equipmentId)) {
-        reservedQty += item.quantity || 1;
+        const unreturnedQty = Math.max(0, (item.quantity || 1) - (item.returnedQuantity || 0));
+        reservedQty += unreturnedQty;
       }
     }
   }

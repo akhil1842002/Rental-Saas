@@ -23,6 +23,7 @@ const equipmentSchema = new mongoose.Schema(
       monthlyPaise: { type: Number, default: 0 },
       acrePaise: { type: Number, default: 0 },
       quantityPaise: { type: Number, default: 0 },
+      customPaise: { type: Number, default: 0 },
     },
     defaultUnit: {
       type: String,

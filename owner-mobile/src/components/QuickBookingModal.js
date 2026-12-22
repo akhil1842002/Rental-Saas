@@ -118,22 +118,30 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
   const selectEquipment = (eq) => {
     setEquipmentId(eq._id);
     const unit = eq.defaultUnit || 'day';
-    const ratePaise =
-      unit === 'hour'
-        ? eq.rates?.hourlyPaise || eq.rates?.dailyPaise || 0
-        : eq.rates?.dailyPaise || eq.rates?.quantityPaise || 0;
+    const unitRateMap = {
+      hour: eq.rates?.hourlyPaise,
+      day: eq.rates?.dailyPaise,
+      week: eq.rates?.weeklyPaise,
+      month: eq.rates?.monthlyPaise,
+      acre: eq.rates?.acrePaise,
+      quantity: eq.rates?.quantityPaise,
+      custom: eq.rates?.customPaise,
+    };
+    const ratePaise = unitRateMap[unit] || eq.rates?.dailyPaise || eq.rates?.quantityPaise || 0;
     setRateRupees(String(Math.round(ratePaise / 100)));
     const avail = (eq.assets || []).find((a) => a.status === 'available');
     setAssetId(avail?._id || '');
   };
 
-  const currentItemSubtotalPaise =
+  const parsedDuration = Number(duration) > 0 ? Number(duration) : 1;
+  const currentItemSubtotalPaise = Math.round(
     Math.round(Number(rateRupees || 0) * 100) *
-    Math.max(1, Number(duration || 1)) *
-    Math.max(1, Number(quantity || 1));
+      parsedDuration *
+      Math.max(1, Number(quantity || 1))
+  );
 
   const cartSubtotalPaise = cartItems.reduce(
-    (sum, it) => sum + it.unitRatePaise * it.duration * it.quantity,
+    (sum, it) => sum + Math.round(it.unitRatePaise * it.duration * it.quantity),
     0
   );
   const subtotalPaise = cartItems.length > 0 ? cartSubtotalPaise : currentItemSubtotalPaise;
@@ -146,7 +154,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
     if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
       errs.assetId = 'Please select a physical machine';
     }
-    if (!duration || Number(duration) < 1) errs.duration = 'Duration must be at least 1';
+    if (!duration || Number(duration) <= 0) errs.duration = 'Duration must be greater than 0';
     if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
     if (Object.keys(errs).length > 0) {
       setErrors((prev) => ({ ...prev, ...errs }));
@@ -192,7 +200,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
       if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
         errs.assetId = 'Please select a physical machine';
       }
-      if (!duration || Number(duration) < 1) errs.duration = 'Duration must be at least 1';
+      if (!duration || Number(duration) <= 0) errs.duration = 'Duration must be greater than 0';
       if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
     }
     const parsedStart = parseYMD(startDateStr);
@@ -422,7 +430,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
                 style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
                 placeholderTextColor={themeColors.textMuted}
                 placeholder="Quantity"
-                keyboardType="numeric"
+                keyboardType="decimal-pad"
                 value={quantity}
                 onChangeText={setQuantity}
               />
@@ -436,7 +444,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
               </Text>
               <TextInput
                 style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.duration ? themeColors.danger : themeColors.border, color: themeColors.text }]}
-                keyboardType="numeric"
+                keyboardType="decimal-pad"
                 value={duration}
                 onChangeText={(v) => {
                   setErrors({ ...errors, duration: '' });
@@ -449,7 +457,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
               <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Rate (₹) *</Text>
               <TextInput
                 style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.rateRupees ? themeColors.danger : themeColors.border, color: themeColors.text }]}
-                keyboardType="numeric"
+                keyboardType="decimal-pad"
                 value={rateRupees}
                 onChangeText={(v) => {
                   setErrors({ ...errors, rateRupees: '' });
@@ -590,7 +598,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
                 style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
                 placeholderTextColor={themeColors.textMuted}
                 placeholder="0"
-                keyboardType="numeric"
+                keyboardType="decimal-pad"
                 value={depositRupees}
                 onChangeText={setDepositRupees}
               />
@@ -601,7 +609,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
                 style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
                 placeholderTextColor={themeColors.textMuted}
                 placeholder="0"
-                keyboardType="numeric"
+                keyboardType="decimal-pad"
                 value={advanceRupees}
                 onChangeText={setAdvanceRupees}
               />

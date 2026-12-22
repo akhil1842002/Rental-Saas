@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Image,
   Modal,
   ScrollView,
   StyleSheet,
@@ -68,11 +70,69 @@ function MainTabs() {
     }
   };
 
-  if (loading) {
+  const [splashDone, setSplashDone] = useState(false);
+  const logoScale = useRef(new Animated.Value(0.82)).current;
+  const logoOpacity = useRef(new Animated.Value(0)).current;
+  const screenOpacity = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.spring(logoScale, {
+        toValue: 1,
+        tension: 55,
+        friction: 7,
+        useNativeDriver: true,
+      }),
+      Animated.timing(logoOpacity, {
+        toValue: 1,
+        duration: 420,
+        useNativeDriver: true,
+      }),
+    ]).start();
+
+    const timer = setTimeout(() => {
+      Animated.timing(screenOpacity, {
+        toValue: 0,
+        duration: 260,
+        useNativeDriver: true,
+      }).start(() => setSplashDone(true));
+    }, 1050);
+    return () => clearTimeout(timer);
+  }, [logoOpacity, logoScale, screenOpacity]);
+
+  if (loading || !splashDone) {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: themeColors.bg }}>
-        <ActivityIndicator size="large" color={themeColors.primary} />
-      </View>
+      <Animated.View
+        style={{
+          flex: 1,
+          justifyContent: 'center',
+          alignItems: 'center',
+          backgroundColor: '#4F46E5',
+          opacity: loading ? 1 : screenOpacity,
+        }}
+      >
+        <StatusBar style="light" />
+        <Animated.View
+          style={{
+            alignItems: 'center',
+            opacity: logoOpacity,
+            transform: [{ scale: logoScale }],
+          }}
+        >
+          <Image
+            source={require('./assets/icon.png')}
+            style={{ width: 116, height: 116, borderRadius: 26, marginBottom: 16 }}
+            resizeMode="contain"
+          />
+          <Text style={{ color: '#FFFFFF', fontSize: 28, fontWeight: '800', letterSpacing: 0.5 }}>
+            RentFlow
+          </Text>
+          <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 13, fontWeight: '600', marginTop: 4 }}>
+            Equipment Rental Manager
+          </Text>
+          <ActivityIndicator size="small" color="#FFFFFF" style={{ marginTop: 28 }} />
+        </Animated.View>
+      </Animated.View>
     );
   }
 

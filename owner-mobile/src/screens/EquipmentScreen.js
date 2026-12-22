@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
+  ActivityIndicator,
   FlatList,
   Linking,
   Modal,
@@ -56,6 +57,8 @@ export function EquipmentScreen({ refreshKey }) {
   const [attrValues, setAttrValues] = useState({});
   const [customFields, setCustomFields] = useState([]);
   const [sessionAdded, setSessionAdded] = useState([]);
+  const [returnToAddAfterEdit, setReturnToAddAfterEdit] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [newCustomLabel, setNewCustomLabel] = useState('');
   const [newCustomValue, setNewCustomValue] = useState('');
   const [errors, setErrors] = useState({});
@@ -162,7 +165,8 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const handleAdd = async (keepOpen = false) => {
-    if (!validate()) return;
+    if (!validate() || saving) return;
+    setSaving(true);
     try {
       const res = await api.post('/equipment', {
         branchId: branchId || null,
@@ -194,6 +198,8 @@ export function EquipmentScreen({ refreshKey }) {
         message: err.response?.data?.error || 'Failed to add equipment',
         type: 'error',
       });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -216,6 +222,9 @@ export function EquipmentScreen({ refreshKey }) {
     }
     if (!prefilled.hourlyRate && eq.rates?.hourlyPaise > 0) {
       prefilled.hourlyRate = String(Math.round(eq.rates.hourlyPaise / 100));
+    }
+    if (!prefilled.customRate && eq.rates?.customPaise > 0) {
+      prefilled.customRate = String(Math.round(eq.rates.customPaise / 100));
     }
     if (!prefilled.weeklyRate && eq.rates?.weeklyPaise > 0) {
       prefilled.weeklyRate = String(Math.round(eq.rates.weeklyPaise / 100));
@@ -240,32 +249,50 @@ export function EquipmentScreen({ refreshKey }) {
     setNewAssetCode('');
   };
 
+  const closeEditModal = () => {
+    setEditTarget(null);
+    if (returnToAddAfterEdit) {
+      setReturnToAddAfterEdit(false);
+      setOpenAdd(true);
+    }
+  };
+
   const handleSaveEdit = async () => {
+    if (saving) return;
     const nextErrors = {};
     validateDynamicAttrs(editCategory, editForm.subcategorySlug, editAttrValues, nextErrors);
     setEditErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
+    setSaving(true);
     try {
-      await api.patch(`/equipment/${editTarget._id}`, {
+      const res = await api.patch(`/equipment/${editTarget._id}`, {
         branchId: editForm.branchId || null,
         subcategorySlug: editForm.subcategorySlug || '',
         attributes: editAttrValues,
         customFields: editCustomFields,
       });
-      setEditTarget(null);
+      const updatedEq = res.data?.equipment;
+      if (updatedEq) {
+        setSessionAdded((prev) => prev.map((x) => (x._id === updatedEq._id ? updatedEq : x)));
+      }
+      closeEditModal();
       showAlert({ title: 'Updated', message: 'Equipment updated successfully', type: 'success' });
       load();
     } catch (err) {
       showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not update equipment', type: 'error' });
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleAddAsset = async () => {
+    if (saving) return;
     if (!newAssetCode.trim()) {
       showAlert({ title: 'Asset Code Required', message: 'Enter a machine / registration code', type: 'error' });
       return;
     }
+    setSaving(true);
     try {
       await api.post(`/equipment/${editTarget._id}/assets`, {
         assetCode: newAssetCode.trim(),
@@ -277,6 +304,8 @@ export function EquipmentScreen({ refreshKey }) {
       load();
     } catch (err) {
       showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not add asset', type: 'error' });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -308,7 +337,6 @@ export function EquipmentScreen({ refreshKey }) {
         try {
           await api.delete(`/equipment/${eq._id}`);
           if (detailTarget?._id === eq._id) setDetailTarget(null);
-          showAlert({ title: 'Deleted', message: `${eq.name} removed`, type: 'success' });
           load();
         } catch (err) {
           showAlert({
@@ -453,7 +481,11 @@ export function EquipmentScreen({ refreshKey }) {
           return (
             <View key={attr.key}>
               <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
-                {attr.label}{attr.unit ? ` (${attr.unit})` : ''}{attr.required ? ' *' : ''}
+                {(attr.unit && attr.unit.includes('₹')
+                  ? attr.label.replace(/\s*\(₹\)/g, '')
+                  : attr.label)}
+                {attr.unit ? ` (${attr.unit})` : ''}
+                {attr.required ? ' *' : ''}
               </Text>
               <TextInput
                 style={[
@@ -940,16 +972,26 @@ export function EquipmentScreen({ refreshKey }) {
 
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <TouchableOpacity
-                style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.card, borderWidth: 1.5, borderColor: themeColors.primary }]}
+                disabled={saving}
+                style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.card, borderWidth: 1.5, borderColor: themeColors.primary, opacity: saving ? 0.6 : 1 }]}
                 onPress={() => handleAdd(true)}
               >
-                <Text style={[styles.saveText, { color: themeColors.primary, fontSize: 14 }]}>Save & Add Another</Text>
+                {saving ? (
+                  <ActivityIndicator size="small" color={themeColors.primary} />
+                ) : (
+                  <Text style={[styles.saveText, { color: themeColors.primary, fontSize: 14 }]}>Save & Add Another</Text>
+                )}
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.primary }]}
+                disabled={saving}
+                style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.primary, opacity: saving ? 0.6 : 1 }]}
                 onPress={() => handleAdd(false)}
               >
-                <Text style={[styles.saveText, { fontSize: 14 }]}>Save Equipment</Text>
+                {saving ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Text style={[styles.saveText, { fontSize: 14 }]}>Save Equipment</Text>
+                )}
               </TouchableOpacity>
             </View>
 
@@ -980,8 +1022,8 @@ export function EquipmentScreen({ refreshKey }) {
                     </View>
                     <TouchableOpacity
                       onPress={() => {
+                        setReturnToAddAfterEdit(true);
                         setOpenAdd(false);
-                        setSessionAdded([]);
                         openEditModal(item);
                       }}
                       style={{ marginRight: 10 }}
@@ -1070,7 +1112,7 @@ export function EquipmentScreen({ refreshKey }) {
         )}
       </Modal>
 
-      <Modal visible={!!editTarget} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setEditTarget(null)}>
+      <Modal visible={!!editTarget} animationType="slide" presentationStyle="pageSheet" onRequestClose={closeEditModal}>
         <View style={[styles.modalContainer, { backgroundColor: themeColors.bg }]}>
           <View
             style={[
@@ -1079,7 +1121,7 @@ export function EquipmentScreen({ refreshKey }) {
             ]}
           >
             <Text style={[styles.modalTitle, { color: themeColors.text }]}>Edit Equipment</Text>
-            <TouchableOpacity onPress={() => setEditTarget(null)}>
+            <TouchableOpacity onPress={closeEditModal}>
               <Ionicons name="close" size={28} color={themeColors.text} />
             </TouchableOpacity>
           </View>
@@ -1147,8 +1189,12 @@ export function EquipmentScreen({ refreshKey }) {
 
             {renderCustomFieldsEditor(editCustomFields, setEditCustomFields)}
 
-            <TouchableOpacity style={[styles.saveBtn, { backgroundColor: themeColors.primary }]} onPress={handleSaveEdit}>
-              <Text style={styles.saveText}>Update Equipment</Text>
+            <TouchableOpacity
+              disabled={saving}
+              style={[styles.saveBtn, { backgroundColor: themeColors.primary, opacity: saving ? 0.6 : 1 }]}
+              onPress={handleSaveEdit}
+            >
+              {saving ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.saveText}>Update Equipment</Text>}
             </TouchableOpacity>
 
             {editTarget?.trackingType === 'serialized' && (
@@ -1161,8 +1207,12 @@ export function EquipmentScreen({ refreshKey }) {
                   value={newAssetCode}
                   onChangeText={setNewAssetCode}
                 />
-                <TouchableOpacity style={[styles.saveBtn, { backgroundColor: themeColors.secondary, marginTop: 4 }]} onPress={handleAddAsset}>
-                  <Text style={styles.saveText}>+ Add Asset Unit</Text>
+                <TouchableOpacity
+                  disabled={saving}
+                  style={[styles.saveBtn, { backgroundColor: themeColors.secondary, marginTop: 4, opacity: saving ? 0.6 : 1 }]}
+                  onPress={handleAddAsset}
+                >
+                  {saving ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.saveText}>+ Add Asset Unit</Text>}
                 </TouchableOpacity>
               </View>
             )}
@@ -1282,6 +1332,7 @@ export function EquipmentScreen({ refreshKey }) {
                     { label: 'Tracking', value: detailTarget.trackingType === 'serialized' ? 'Serialized' : 'Quantity' },
                     { label: 'Daily Rate', value: formatINR(detailTarget.rates?.dailyPaise) },
                     ...(detailTarget.rates?.hourlyPaise ? [{ label: 'Hourly Rate', value: formatINR(detailTarget.rates.hourlyPaise) }] : []),
+                    ...(detailTarget.rates?.customPaise ? [{ label: 'Custom Rate', value: formatINR(detailTarget.rates.customPaise) }] : []),
                   ].map((row, idx, arr) => (
                     <View
                       key={row.label}

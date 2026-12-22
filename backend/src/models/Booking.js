@@ -12,7 +12,8 @@ const bookingItemSchema = new mongoose.Schema(
       enum: ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom'],
       default: 'day',
     },
-    duration: { type: Number, required: true, min: 1 },
+    duration: { type: Number, required: true, min: 0.01 },
+    returnedQuantity: { type: Number, default: 0, min: 0 },
     unitRatePaise: { type: Number, required: true, min: 0 },
     lineTotalPaise: { type: Number, required: true, min: 0 },
   },
@@ -82,6 +83,26 @@ const bookingSchema = new mongoose.Schema(
       checklistPassed: { type: Boolean, default: false },
       notes: { type: String, default: '' },
     customAttributes: { type: mongoose.Schema.Types.Mixed, default: {} },
+    },
+    partialReturns: {
+      type: [
+        {
+          returnedAt: { type: Date, default: Date.now },
+          items: [
+            {
+              equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment' },
+              equipmentName: { type: String, default: '' },
+              quantityReturned: { type: Number, required: true, min: 1 },
+            },
+          ],
+          condition: { type: String, default: 'good' },
+          damageDescription: { type: String, default: '' },
+          damageChargePaise: { type: Number, default: 0 },
+          lateFeePaise: { type: Number, default: 0 },
+          notes: { type: String, default: '' },
+        },
+      ],
+      default: [],
     },
     notes: { type: String, default: '' },
     customAttributes: { type: mongoose.Schema.Types.Mixed, default: {} },

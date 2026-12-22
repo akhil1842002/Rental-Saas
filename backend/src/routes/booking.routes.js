@@ -15,7 +15,7 @@ const bookingItemInput = z.object({
   assetId: z.string().optional().nullable(),
   quantity: z.number().int().min(1).default(1),
   rentalUnit: z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom']).default('day'),
-  duration: z.number().min(1).default(1),
+  duration: z.number().positive().default(1),
   unitRatePaise: z.number().int().min(0),
 });
 
@@ -164,7 +164,7 @@ export async function bookingRoutes(app) {
         endDate: body.endDate,
       });
 
-      const lineTotalPaise = item.unitRatePaise * item.duration * item.quantity;
+      const lineTotalPaise = Math.round(item.unitRatePaise * item.duration * item.quantity);
       rentalSubtotalPaise += lineTotalPaise;
 
       builtItems.push({
@@ -480,6 +480,14 @@ export async function bookingRoutes(app) {
       depositDeductedPaise: z.number().int().min(0).default(0),
       checklistPassed: z.boolean().default(true),
       notes: z.string().optional().default(''),
+      itemReturns: z
+        .array(
+          z.object({
+            equipmentId: z.string(),
+            quantityReturned: z.number().int().min(0),
+          })
+        )
+        .optional(),
     });
     const body = schema.parse(req.body || {});
 
@@ -491,10 +499,63 @@ export async function bookingRoutes(app) {
       throw new AppError('Only active or dispatched bookings can be returned', 400, 'INVALID_STATUS');
     }
 
+    const batchItems = [];
+    if (Array.isArray(body.itemReturns) && body.itemReturns.length > 0) {
+      const requestedByEq = new Map();
+      for (const r of body.itemReturns) {
+        if (r.quantityReturned > 0) {
+          requestedByEq.set(r.equipmentId, (requestedByEq.get(r.equipmentId) || 0) + r.quantityReturned);
+        }
+      }
+
+      for (const item of booking.items) {
+        const eqKey = String(item.equipmentId);
+        const want = requestedByEq.get(eqKey) || 0;
+        if (want <= 0) continue;
+        const remaining = Math.max(0, (item.quantity || 1) - (item.returnedQuantity || 0));
+        if (want > remaining) {
+          throw new AppError(
+            `Cannot return ${want} of ${item.equipmentName}; only ${remaining} remaining`,
+            400,
+            'INVALID_RETURN_QUANTITY'
+          );
+        }
+        item.returnedQuantity = (item.returnedQuantity || 0) + want;
+        requestedByEq.set(eqKey, 0);
+        batchItems.push({
+          equipmentId: item.equipmentId,
+          equipmentName: item.equipmentName,
+          quantityReturned: want,
+        });
+      }
+
+      if (batchItems.length === 0) {
+        throw new AppError('Please enter at least 1 unit to return', 400, 'INVALID_RETURN_QUANTITY');
+      }
+    } else {
+      for (const item of booking.items) {
+        const remaining = Math.max(0, (item.quantity || 1) - (item.returnedQuantity || 0));
+        if (remaining > 0) {
+          item.returnedQuantity = item.quantity || 1;
+          batchItems.push({
+            equipmentId: item.equipmentId,
+            equipmentName: item.equipmentName,
+            quantityReturned: remaining,
+          });
+        }
+      }
+    }
+
+    const allReturned = booking.items.every(
+      (item) => (item.returnedQuantity || 0) >= (item.quantity || 1)
+    );
+
     const extraChargesPaise = body.damageChargePaise + body.lateFeePaise;
     const prevBalance = booking.pricing.balancePaise || 0;
     const heldDepositPaise = booking.pricing.securityDepositPaise || 0;
-    const depositDeductedPaise = Math.min(body.depositDeductedPaise, heldDepositPaise);
+    const depositDeductedPaise = allReturned
+      ? Math.min(body.depositDeductedPaise, heldDepositPaise)
+      : 0;
 
     booking.pricing.extraChargesPaise += extraChargesPaise;
     booking.pricing.totalAmountPaise += extraChargesPaise;
@@ -504,24 +565,43 @@ export async function bookingRoutes(app) {
     );
     booking.pricing.balancePaise = newBalance;
 
-    const depositRefundedPaise = Math.max(0, heldDepositPaise - depositDeductedPaise);
+    const depositRefundedPaise = allReturned
+      ? Math.max(0, heldDepositPaise - depositDeductedPaise)
+      : 0;
 
-    booking.status = 'completed';
-    booking.returnInfo = {
-      returnedAt: new Date(),
-      endMeterReading: body.endMeterReading,
-      condition: body.condition,
-      damageDescription: body.damageDescription,
-      damageChargePaise: body.damageChargePaise,
-      lateFeePaise: body.lateFeePaise,
-      depositRefundedPaise,
-      depositDeductedPaise,
-      checklistPassed: body.checklistPassed,
-      notes: body.notes,
-    };
+    booking.partialReturns = booking.partialReturns || [];
+    if (batchItems.length > 0) {
+      booking.partialReturns.push({
+        returnedAt: new Date(),
+        items: batchItems,
+        condition: body.condition,
+        damageDescription: body.damageDescription,
+        damageChargePaise: body.damageChargePaise,
+        lateFeePaise: body.lateFeePaise,
+        notes: body.notes,
+      });
+    }
+
+    if (allReturned) {
+      booking.status = 'completed';
+      booking.returnInfo = {
+        returnedAt: new Date(),
+        endMeterReading: body.endMeterReading,
+        condition: body.condition,
+        damageDescription: body.damageDescription,
+        damageChargePaise: body.damageChargePaise,
+        lateFeePaise: body.lateFeePaise,
+        depositRefundedPaise,
+        depositDeductedPaise,
+        checklistPassed: body.checklistPassed,
+        notes: body.notes,
+      };
+    } else {
+      booking.status = 'active';
+    }
     await booking.save();
 
-    if (depositRefundedPaise > 0) {
+    if (allReturned && depositRefundedPaise > 0) {
       await Payment.create({
         businessId: req.businessId,
         bookingId: booking._id,
@@ -534,19 +614,21 @@ export async function bookingRoutes(app) {
       });
     }
 
-    const nextAssetStatus = body.condition === 'needs_repair' ? 'maintenance' : 'available';
-    for (const item of booking.items) {
-      if (item.assetId) {
-        await EquipmentAsset.updateOne(
-          { _id: item.assetId, businessId: req.businessId },
-          {
-            $set: {
-              status: nextAssetStatus,
-              condition: body.condition,
-              ...(body.endMeterReading !== undefined ? { meterReading: body.endMeterReading } : {}),
-            },
-          }
-        );
+    if (allReturned) {
+      const nextAssetStatus = body.condition === 'needs_repair' ? 'maintenance' : 'available';
+      for (const item of booking.items) {
+        if (item.assetId) {
+          await EquipmentAsset.updateOne(
+            { _id: item.assetId, businessId: req.businessId },
+            {
+              $set: {
+                status: nextAssetStatus,
+                condition: body.condition,
+                ...(body.endMeterReading !== undefined ? { meterReading: body.endMeterReading } : {}),
+              },
+            }
+          );
+        }
       }
     }
 

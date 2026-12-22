@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   CardContent,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -56,6 +57,8 @@ export function PlansPage() {
   useEffect(() => {
     load();
   }, []);
+
+  const [saving, setSaving] = useState(false);
 
   const openCreate = () => {
     setEditingId(null);
@@ -117,7 +120,7 @@ export function PlansPage() {
     if (!form.name.trim()) errs.name = 'Plan name is compulsory';
     if (!form.slug.trim()) errs.slug = 'Plan slug is compulsory';
     setErrors(errs);
-    if (Object.keys(errs).length) return;
+    if (Object.keys(errs).length || saving) return;
 
     const payload = {
       name: form.name.trim(),
@@ -136,13 +139,18 @@ export function PlansPage() {
         .map((s) => s.trim())
         .filter(Boolean),
     };
-    if (editingId) {
-      await adminApi.patch(`/admin/plans/${editingId}`, payload);
-    } else {
-      await adminApi.post('/admin/plans', payload);
+    setSaving(true);
+    try {
+      if (editingId) {
+        await adminApi.patch(`/admin/plans/${editingId}`, payload);
+      } else {
+        await adminApi.post('/admin/plans', payload);
+      }
+      setOpenModal(false);
+      load();
+    } finally {
+      setSaving(false);
     }
-    setOpenModal(false);
-    load();
   };
 
   const setActive = async (p, isActive) => {
@@ -372,7 +380,15 @@ export function PlansPage() {
           </DialogContent>
           <DialogActions sx={{ p: 2.5 }}>
             <Button onClick={() => setOpenModal(false)} variant="outlined" size="large">Cancel</Button>
-            <Button type="submit" variant="contained" size="large">Save Plan</Button>
+            <Button
+              type="submit"
+              variant="contained"
+              size="large"
+              disabled={saving}
+              startIcon={saving ? <CircularProgress size={16} color="inherit" /> : null}
+            >
+              {saving ? 'Saving...' : 'Save Plan'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>

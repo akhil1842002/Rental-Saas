@@ -14,6 +14,9 @@ export const strings = {
     newBooking: 'New Booking',
     monthlyRev: 'Monthly Revenue',
     pendingBal: 'Pending Balance',
+    netProfit: 'Net Profit',
+    staffPaid: 'Staff Paid',
+    maintCost: 'Maintenance Cost',
     activeRentals: 'Active Rentals',
     availAssets: 'Available Assets',
     recentBookings: 'Recent Bookings',
@@ -39,6 +42,65 @@ export const strings = {
     pickupLabel: 'Pickup',
     returnDueLabel: 'Return Due',
     viewAll: 'View All',
+    noDataFound: 'No data found',
+    loadingDashboard: 'Loading dashboard...',
+    loadingBookings: 'Loading bookings...',
+    loadingEquipment: 'Loading equipment...',
+    loading: 'Loading...',
+    searchBookings: 'Search booking #, customer, phone...',
+    allFilter: 'All',
+    upcomingFilter: 'Upcoming',
+    confirmedFilter: 'Confirmed',
+    activeFilter: 'Active',
+    completedFilter: 'Completed',
+    bookingDetails: 'Booking Details',
+    billBreakdown: 'Bill & Security Deposit Breakdown',
+    paymentHistory: 'Payment History',
+    returnBatches: 'Return Batches',
+    readings: 'Dispatch & Return Readings',
+    addCharge: '+ Add Charge',
+    pdfInvoice: 'PDF Invoice',
+    extend: 'Extend',
+    partialPay: 'Partial',
+    addEquipment: '+ Add Equipment',
+    bulkCsv: 'Bulk CSV',
+    editEquipment: 'Edit Equipment',
+    updateEquipment: 'Update Equipment',
+    saveEquipment: 'Save Equipment',
+    saveAndAddAnother: 'Save & Add Another',
+    deleteLabel: 'Delete',
+    customers: 'Customers',
+    customersSub: 'Add & track dues',
+    calendar: 'Calendar',
+    calendarSub: 'Schedule & timeline',
+    maintenance: 'Maintenance',
+    maintenanceSub: 'Repairs & service',
+    reports: 'Reports',
+    reportsSub: 'Revenue & utilization',
+    subscription: 'Subscription',
+    subscriptionSub: 'Upgrade, cancel & refund',
+    teamStaff: 'Team & Staff',
+    teamStaffSub: 'Operators & staff',
+    branches: 'Branches',
+    branchesSub: 'Yards & locations',
+    support: 'Support',
+    supportSub: 'Help & tickets',
+    mySettings: 'My Settings',
+    mySettingsSub: 'Language, theme & font',
+    languageLabel: 'App Language',
+    themeLabel: 'Theme',
+    fontSizeLabel: 'App Font Size',
+    signOut: 'Sign Out',
+    back: 'Back',
+    addCustomer: '+ Add Customer',
+    logMaintenance: '+ Log Breakdown / Service',
+    addBranch: '+ Add Branch / Yard',
+    raiseTicket: '+ Raise Support Ticket',
+    noCustomers: 'No customers found',
+    noMaintenance: 'No maintenance records found',
+    noStaff: 'No staff members added yet',
+    noBranches: 'No branches added yet',
+    noTickets: 'No support tickets found',
   },
   ta: {
     home: 'முகப்பு',
@@ -48,6 +110,9 @@ export const strings = {
     newBooking: 'புதிய முன்பதிவு',
     monthlyRev: 'மாத வருவாய்',
     pendingBal: 'பாக்கி தொகை',
+    netProfit: 'நிகர லாபம்',
+    staffPaid: 'பணியாளர் சம்பளம்',
+    maintCost: 'பராமரிப்பு செலவு',
     activeRentals: 'நடப்பு வாடகை',
     availAssets: 'தயார் நிலை',
     recentBookings: 'சமீபத்திய முன்பதிவுகள்',
@@ -73,7 +138,169 @@ export const strings = {
     pickupLabel: 'எடுப்பு',
     returnDueLabel: 'திரும்பும் நாள்',
     viewAll: 'அனைத்தும்',
+    noDataFound: 'தகவல் இல்லை',
+    loadingDashboard: 'முகப்பு ஏற்றப்படுகிறது...',
+    loadingBookings: 'முன்பதிவுகள் ஏற்றப்படுகிறது...',
+    loadingEquipment: 'இயந்திரங்கள் ஏற்றப்படுகிறது...',
+    loading: 'ஏற்றப்படுகிறது...',
+    searchBookings: 'முன்பதிவு எண், பெயர், போன் தேடு...',
+    allFilter: 'அனைத்தும்',
+    upcomingFilter: 'வரவிருக்கும்',
+    confirmedFilter: 'உறுதியானது',
+    activeFilter: 'நடப்பு',
+    completedFilter: 'முடிந்தது',
+    bookingDetails: 'முன்பதிவு விவரம்',
+    billBreakdown: 'பில் மற்றும் முன்பணம் விவரம்',
+    paymentHistory: 'பணம் செலுத்திய விவரம்',
+    returnBatches: 'பகுதி திரும்பல் விவரம்',
+    readings: 'அனுப்பு மற்றும் திரும்பல் மீட்டர்',
+    addCharge: '+ கூடுதல் கட்டணம்',
+    pdfInvoice: 'PDF பில்',
+    extend: 'நீட்டிப்பு',
+    partialPay: 'பகுதி பணம்',
+    addEquipment: '+ இயந்திரம் சேர்',
+    bulkCsv: 'மொத்த CSV',
+    editEquipment: 'இயந்திரம் திருத்து',
+    updateEquipment: 'புதுப்பி',
+    saveEquipment: 'சேமி',
+    saveAndAddAnother: 'சேமி & மேலும் சேர்',
+    deleteLabel: 'நீக்கு',
+    customers: 'வாடிக்கையாளர்கள்',
+    customersSub: 'வாடிக்கையாளர் & பாக்கி',
+    calendar: 'நாட்காட்டி',
+    calendarSub: 'முன்பதிவு அட்டவணை',
+    maintenance: 'பராமரிப்பு',
+    maintenanceSub: 'பழுது & சர்வீஸ்',
+    reports: 'அறிக்கைகள்',
+    reportsSub: 'வருவாய் & பயன்பாடு',
+    subscription: 'சந்தா',
+    subscriptionSub: 'திட்டம் மாற்றம் & புதுப்பிப்பு',
+    teamStaff: 'குழு & பணியாளர்கள்',
+    teamStaffSub: 'ஆபரேட்டர் & ஊழியர்கள்',
+    branches: 'கிளைகள்',
+    branchesSub: 'கிடங்கு & இடங்கள்',
+    support: 'உதவி',
+    supportSub: 'உதவி & புகார்கள்',
+    mySettings: 'என் அமைப்புகள்',
+    mySettingsSub: 'மொழி, தீம் & எழுத்து அளவு',
+    languageLabel: 'மொழி (Language)',
+    themeLabel: 'தீம் (Theme)',
+    fontSizeLabel: 'எழுத்து அளவு',
+    signOut: 'வெளியேறு',
+    back: 'பின்',
+    addCustomer: '+ வாடிக்கையாளர் சேர்',
+    logMaintenance: '+ பழுது / சர்வீஸ் பதிவு',
+    addBranch: '+ கிளை சேர்',
+    raiseTicket: '+ உதவி டிக்கெட்',
+    noCustomers: 'வாடிக்கையாளர்கள் இல்லை',
+    noMaintenance: 'பராமரிப்பு பதிவுகள் இல்லை',
+    noStaff: 'பணியாளர்கள் இன்னும் சேர்க்கப்படவில்லை',
+    noBranches: 'கிளைகள் இன்னும் சேர்க்கப்படவில்லை',
+    noTickets: 'உதவி டிக்கெட்டுகள் இல்லை',
   },
+  ml: {
+    home: 'ഹോം',
+    bookings: 'ബുക്കിംഗുകൾ',
+    equipment: 'ഉപകരണങ്ങൾ',
+    more: 'കൂടുതൽ',
+    newBooking: 'പുതിയ ബുക്കിംഗ്',
+    monthlyRev: 'മാസ വരുമാനം',
+    pendingBal: 'ബാക്കി തുക',
+    netProfit: 'ആകെ ലാഭം',
+    staffPaid: 'സ്റ്റാഫ് ശമ്പളം',
+    maintCost: 'അറ്റകുറ്റപ്പണി ചെലവ്',
+    activeRentals: 'നിലവിലെ വാടക',
+    availAssets: 'ലഭ്യമായവ',
+    recentBookings: 'സമീപകാല ബുക്കിംഗുകൾ',
+    dispatch: 'അയയ്ക്കുക',
+    returnItem: 'തിരികെ വാങ്ങുക',
+    pay: 'പണം വാങ്ങുക',
+    whatsapp: 'വാട്ട്സ്ആപ്പ്',
+    todayRev: 'ഇന്ന്',
+    todayBookings: 'ഇന്നത്തെ ബുക്കിംഗ്',
+    dueToday: 'ഇന്ന് തിരികെ',
+    overdue: 'വൈകിയവ',
+    quotations: 'ക്വട്ടേഷൻ',
+    equipmentStock: 'ഉപകരണ സ്റ്റോക്ക്',
+    availShort: 'ലഭ്യം',
+    rentedShort: 'വാടക',
+    maintShort: 'റിപ്പയർ',
+    showAll: 'എല്ലാം കാണുക',
+    showLess: 'ചുരുക്കുക',
+    noEquipmentYet: 'ഉപകരണങ്ങൾ ഇതുവരെ ചേർത്തിട്ടില്ല',
+    noBookingsYet: 'ബുക്കിംഗുകൾ ഇതുവരെ ഇല്ല',
+    dueAlerts: 'തിരികെ ലഭിക്കാനുള്ളവ',
+    upcomingPickups: 'വരാനിരിക്കുന്ന ബുക്കിംഗുകൾ (7 ദിവസം)',
+    pickupLabel: 'പിക്കപ്പ്',
+    returnDueLabel: 'തിരികെ നൽകേണ്ടത്',
+    viewAll: 'എല്ലാം കാണുക',
+    noDataFound: 'വിവരങ്ങളൊന്നുമില്ല',
+    loadingDashboard: 'ഡാഷ്‌ബോർഡ് ലോഡ് ചെയ്യുന്നു...',
+    loadingBookings: 'ബുക്കിംഗുകൾ ലോഡ് ചെയ്യുന്നു...',
+    loadingEquipment: 'ഉപകരണങ്ങൾ ലോഡ് ചെയ്യുന്നു...',
+    loading: 'ലോഡ് ചെയ്യുന്നു...',
+    searchBookings: 'ബുക്കിംഗ് നമ്പർ, പേര്, ഫോൺ തിരയുക...',
+    allFilter: 'എല്ലാം',
+    upcomingFilter: 'വരാനിരിക്കുന്നവ',
+    confirmedFilter: 'സ്ഥിരീകരിച്ചവ',
+    activeFilter: 'സജീവം',
+    completedFilter: 'പൂർത്തിയായത്',
+    bookingDetails: 'ബുക്കിംഗ് വിവരങ്ങൾ',
+    billBreakdown: 'ബിൽ & ഡെപ്പോസിറ്റ് വിവരങ്ങൾ',
+    paymentHistory: 'പേയ്‌മെന്റ് ചരിത്രം',
+    returnBatches: 'ഭാഗിക റിട്ടേൺ ബാച്ചുകൾ',
+    readings: 'ഡിസ്പാച്ച് & റിട്ടേൺ റീഡിംഗ്',
+    addCharge: '+ അധിക ചാർജ്',
+    pdfInvoice: 'PDF ബിൽ',
+    extend: 'നീട്ടുക',
+    partialPay: 'ഭാഗിക തുക',
+    addEquipment: '+ ഉപകരണം ചേർക്കുക',
+    bulkCsv: 'ബൾക്ക് CSV',
+    editEquipment: 'ഉപകരണം തിരുത്തുക',
+    updateEquipment: 'അപ്‌ഡേറ്റ് ചെയ്യുക',
+    saveEquipment: 'സേവ് ചെയ്യുക',
+    saveAndAddAnother: 'സേവ് & മറ്റൊന്ന് ചേർക്കുക',
+    deleteLabel: 'നീക്കം ചെയ്യുക',
+    customers: 'ഉപഭോക്താക്കൾ',
+    customersSub: 'ഉപഭോക്താക്കളും ബാക്കിയും',
+    calendar: 'കലണ്ടർ',
+    calendarSub: 'ഷെഡ്യൂൾ & ടൈംലൈൻ',
+    maintenance: 'അറ്റകുറ്റപ്പണി',
+    maintenanceSub: 'റിപ്പയർ & സർവീസ്',
+    reports: 'റിപ്പോർട്ടുകൾ',
+    reportsSub: 'വരുമാനവും ഉപയോഗവും',
+    subscription: 'സബ്‌സ്‌ക്രിപ്ഷൻ',
+    subscriptionSub: 'പ്ലാൻ മാറ്റം & പുതുക്കൽ',
+    teamStaff: 'ടീം & സ്റ്റാഫ്',
+    teamStaffSub: 'ഓപ്പറേറ്റർമാരും സ്റ്റാഫും',
+    branches: 'ശാഖകൾ',
+    branchesSub: 'യാർഡുകളും സ്ഥലങ്ങളും',
+    support: 'സഹായം',
+    supportSub: 'സഹായവും ടിക്കറ്റുകളും',
+    mySettings: 'എന്റെ സെറ്റിംഗ്സ്',
+    mySettingsSub: 'ഭാഷ, തീം & ഫോണ്ട് വലുപ്പം',
+    languageLabel: 'ഭാഷ (Language)',
+    themeLabel: 'തീം (Theme)',
+    fontSizeLabel: 'ഫോണ്ട് വലുപ്പം',
+    signOut: 'ലോഗ് ഔട്ട്',
+    back: 'തിരികെ',
+    addCustomer: '+ ഉപഭോക്താവിനെ ചേർക്കുക',
+    logMaintenance: '+ സർവീസ് ചേർക്കുക',
+    addBranch: '+ ശാഖ ചേർക്കുക',
+    raiseTicket: '+ സപ്പോർട്ട് ടിക്കറ്റ്',
+    noCustomers: 'ഉപഭോക്താക്കളെ കണ്ടെത്തിയില്ല',
+    noMaintenance: 'അറ്റകുറ്റപ്പണി രേഖകളില്ല',
+    noStaff: 'സ്റ്റാഫുകളെ ഇതുവരെ ചേർത്തിട്ടില്ല',
+    noBranches: 'ശാഖകൾ ഇതുവരെ ചേർത്തിട്ടില്ല',
+    noTickets: 'സപ്പോർട്ട് ടിക്കറ്റുകളില്ല',
+  },
+};
+
+const FONT_SCALES = {
+  small: 0.9,
+  normal: 1,
+  large: 1.15,
+  xl: 1.28,
 };
 
 export function AuthProvider({ children }) {
@@ -82,9 +309,12 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [lang, setLang] = useState('en');
   const [themeMode, setThemeMode] = useState('light');
+  const [fontPreset, setFontPresetState] = useState('normal');
 
   const t = strings[lang] || strings.en;
   const themeColors = themeMode === 'dark' ? darkColors : lightColors;
+  const fontScale = FONT_SCALES[fontPreset] || 1;
+  const fs = (size) => Math.round(size * fontScale);
 
   useEffect(() => {
     (async () => {
@@ -93,6 +323,8 @@ export function AuthProvider({ children }) {
         if (savedLang) setLang(savedLang);
         const savedTheme = await AsyncStorage.getItem('owner_theme');
         if (savedTheme) setThemeMode(savedTheme);
+        const savedFont = await AsyncStorage.getItem('owner_font_preset');
+        if (savedFont && FONT_SCALES[savedFont]) setFontPresetState(savedFont);
         const token = await AsyncStorage.getItem('owner_token');
         if (!token) {
           setLoading(false);
@@ -155,7 +387,14 @@ export function AuthProvider({ children }) {
   };
 
   const toggleLanguage = async () => {
-    const next = lang === 'en' ? 'ta' : 'en';
+    const order = ['en', 'ta', 'ml'];
+    const next = order[(order.indexOf(lang) + 1) % order.length];
+    setLang(next);
+    await AsyncStorage.setItem('owner_lang', next);
+  };
+
+  const setLanguage = async (nextLang) => {
+    const next = strings[nextLang] ? nextLang : 'en';
     setLang(next);
     await AsyncStorage.setItem('owner_lang', next);
   };
@@ -164,6 +403,12 @@ export function AuthProvider({ children }) {
     const next = themeMode === 'light' ? 'dark' : 'light';
     setThemeMode(next);
     await AsyncStorage.setItem('owner_theme', next);
+  };
+
+  const setFontPreset = async (preset) => {
+    const next = FONT_SCALES[preset] ? preset : 'normal';
+    setFontPresetState(next);
+    await AsyncStorage.setItem('owner_font_preset', next);
   };
 
   return (
@@ -176,11 +421,16 @@ export function AuthProvider({ children }) {
         t,
         themeMode,
         themeColors,
+        fontPreset,
+        fontScale,
+        fs,
+        setFontPreset,
         login,
         loginWithOtp,
         register,
         logout,
         toggleLanguage,
+        setLanguage,
         toggleTheme,
       }}
     >

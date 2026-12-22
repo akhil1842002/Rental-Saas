@@ -18,7 +18,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { colors, shadow } from '../theme';
 import { formatDate, formatDateTime, formatINR, shareBookingOnWhatsApp } from '../utils/format';
-import { shareBookingPdf } from '../utils/invoicePdf';
+import { printBookingPdf, shareBookingPdf } from '../utils/invoicePdf';
 import { DatePickerField, toYMD } from '../components/DatePickerField';
 
 const METER_FUEL_CATEGORIES = new Set([
@@ -59,7 +59,7 @@ function getBookingStatusStyle(status, themeColors) {
 }
 
 export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, onMutated }) {
-  const { business, t, themeColors } = useAuth();
+  const { business, t, themeColors, fs } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const [bookings, setBookings] = useState([]);
   const [categoryMap, setCategoryMap] = useState({});
@@ -77,6 +77,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     }
   }, [filterRequest]);
   const [refreshing, setRefreshing] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const [dispatchTarget, setDispatchTarget] = useState(null);
   const [dispatchForm, setDispatchForm] = useState({ startMeter: '', fuelLevel: 'Full', notes: '' });
@@ -84,6 +85,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const [returnTarget, setReturnTarget] = useState(null);
   const [returnQtyMap, setReturnQtyMap] = useState({});
   const [submitting, setSubmitting] = useState(false);
+  const [invoicePreviewBk, setInvoicePreviewBk] = useState(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [returnForm, setReturnForm] = useState({
     endMeter: '',
     condition: 'good',
@@ -149,6 +152,14 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   const submitEditBooking = async () => {
     if (!editBookingTarget) return;
+    if (
+      editBookingForm.startDateStr &&
+      editBookingForm.endDateStr &&
+      editBookingForm.endDateStr < editBookingForm.startDateStr
+    ) {
+      showAlert({ title: 'Invalid Dates', message: 'End date cannot be before start date', type: 'error' });
+      return;
+    }
     try {
       const payload = {
         siteLocation: editBookingForm.siteLocation,
@@ -180,6 +191,15 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     if (!bk) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(extendForm.newEndDateStr.trim())) {
       showAlert({ title: 'Invalid Date', message: 'Use YYYY-MM-DD format', type: 'error' });
+      return;
+    }
+    const currentEndYmd = bk.endDate ? new Date(bk.endDate).toISOString().slice(0, 10) : '';
+    if (currentEndYmd && extendForm.newEndDateStr.trim() < currentEndYmd) {
+      showAlert({
+        title: 'Invalid Date',
+        message: 'New return date cannot be before current return date',
+        type: 'error',
+      });
       return;
     }
     const [y, m, d] = extendForm.newEndDateStr.trim().split('-').map(Number);
@@ -347,6 +367,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     } catch {
       // ignore silent poll errors
     } finally {
+      setInitialLoading(false);
       if (!silent) setRefreshing(false);
     }
   }, [status, fromDate, toDate, search]);
@@ -536,7 +557,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text },
           ]}
           placeholderTextColor={themeColors.textMuted}
-          placeholder="Search customer, phone, BK..."
+          placeholder={t.searchBookings}
           value={search}
           onChangeText={setSearch}
         />
@@ -562,7 +583,14 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             ]}
           >
             <Text style={[styles.chipText, { color: themeColors.textMuted }, status === st && styles.chipTextActive]}>
-              {st.toUpperCase()}
+              {({
+                all: t.allFilter,
+                upcoming: t.upcomingFilter,
+                confirmed: t.confirmedFilter,
+                active: t.activeFilter,
+                completed: t.completedFilter,
+                quotation: t.quotations,
+              }[st] || st).toUpperCase()}
             </Text>
           </TouchableOpacity>
         ))}
@@ -571,13 +599,22 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 6, gap: 8 }}>
         <DatePickerField
           value={fromDate}
-          onChange={setFromDate}
+          onChange={(v) => {
+            setFromDate(v);
+            if (toDate && v > toDate) setToDate(v);
+          }}
           themeColors={themeColors}
           style={{ flex: 1 }}
         />
         <DatePickerField
           value={toDate}
-          onChange={setToDate}
+          onChange={(v) => {
+            if (fromDate && v < fromDate) {
+              showAlert({ title: 'Invalid Date Range', message: 'To date cannot be before From date', type: 'error' });
+              return;
+            }
+            setToDate(v);
+          }}
           themeColors={themeColors}
           style={{ flex: 1 }}
         />
@@ -619,12 +656,21 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         contentContainerStyle={{ padding: 16, paddingBottom: 32, flexGrow: 1 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(false)} />}
         ListEmptyComponent={
-          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 60 }}>
-            <Ionicons name="calendar-outline" size={40} color={themeColors.textMuted} />
-            <Text style={{ color: themeColors.textMuted, fontSize: 15, fontWeight: '700', marginTop: 10 }}>
-              No data found
-            </Text>
-          </View>
+          initialLoading ? (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 60 }}>
+              <ActivityIndicator size="large" color={themeColors.primary} />
+              <Text style={{ color: themeColors.textMuted, fontSize: 14, fontWeight: '600', marginTop: 10 }}>
+                {t.loadingBookings}
+              </Text>
+            </View>
+          ) : (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 60 }}>
+              <Ionicons name="calendar-outline" size={40} color={themeColors.textMuted} />
+              <Text style={{ color: themeColors.textMuted, fontSize: 15, fontWeight: '700', marginTop: 10 }}>
+                {t.noDataFound}
+              </Text>
+            </View>
+          )
         }
         renderItem={({ item: b }) => {
           const stStyle = getBookingStatusStyle(b.status, themeColors);
@@ -639,33 +685,33 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               ]}
             >
               <View style={styles.rowBetween}>
-                <Text style={[styles.bkNum, { color: themeColors.text }]}>{b.bookingNumber}</Text>
+                <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(15) }]}>{b.bookingNumber}</Text>
                 <View style={[styles.statusPill, { backgroundColor: stStyle.bg }]}>
-                  <Text style={[styles.statusText, { color: stStyle.text }]}>{b.status.toUpperCase()}</Text>
+                  <Text style={[styles.statusText, { color: stStyle.text, fontSize: fs(11) }]}>{b.status.toUpperCase()}</Text>
                 </View>
               </View>
-            <Text style={[styles.custName, { color: themeColors.text }]}>
+            <Text style={[styles.custName, { color: themeColors.text, fontSize: fs(16) }]}>
               {b.customerName} • {b.customerPhone}
             </Text>
-            <Text style={[styles.itemsText, { color: themeColors.textMuted }]} numberOfLines={2}>
+            <Text style={[styles.itemsText, { color: themeColors.textMuted, fontSize: fs(13) }]} numberOfLines={2}>
               {(b.items || [])
                 .map((i) => `${i.equipmentName}${i.assetCode ? ` (${i.assetCode})` : ''} × ${i.quantity}`)
                 .join(', ')}
             </Text>
             <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
               <View>
-                <Text style={[styles.meta, { color: themeColors.textMuted }]}>
+                <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(12) }]}>
                   {formatDate(b.startDate)} → {formatDate(b.endDate)}
                 </Text>
-                <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: 11, marginTop: 2 }]}>
+                <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
                   Created: {formatDateTime(b.createdAt)}
                 </Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
-                <Text style={[styles.total, { color: themeColors.text }]}>
+                <Text style={[styles.total, { color: themeColors.text, fontSize: fs(17) }]}>
                   {formatINR(b.pricing?.totalAmountPaise)}
                 </Text>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
+                <Text style={{ fontSize: fs(12), fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
                   Bal {formatINR(b.pricing?.balancePaise)}
                 </Text>
               </View>
@@ -983,7 +1029,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               { backgroundColor: themeColors.card, borderColor: themeColors.border },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: themeColors.text }]}>
+            <Text style={[styles.modalTitle, { color: themeColors.text, fontSize: fs(18) }]}>
               {detailData?.booking?.bookingNumber || 'Booking Details'}
             </Text>
             <TouchableOpacity onPress={() => setDetailData(null)}>
@@ -999,16 +1045,16 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
                 <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                   <View style={styles.rowBetween}>
-                    <Text style={[styles.bkNum, { color: themeColors.text }]}>{bk.customerName}</Text>
+                    <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(16) }]}>{bk.customerName}</Text>
                     <View style={[styles.statusPill, { backgroundColor: stStyle.bg }]}>
-                      <Text style={[styles.statusText, { color: stStyle.text }]}>{bk.status.toUpperCase()}</Text>
+                      <Text style={[styles.statusText, { color: stStyle.text, fontSize: fs(11) }]}>{bk.status.toUpperCase()}</Text>
                     </View>
                   </View>
-                  <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 4 }]}>
+                  <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 4, fontSize: fs(13) }]}>
                     {bk.customerPhone}
                   </Text>
                   {!!bk.siteLocation && (
-                    <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 2 }]}>
+                    <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 2, fontSize: fs(13) }]}>
                       Site Location: {bk.siteLocation}
                     </Text>
                   )}
@@ -1056,24 +1102,26 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 </View>
 
                 <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-                  <View style={[styles.rowBetween, { marginBottom: 8 }]}>
-                    <Text style={[styles.bkNum, { color: themeColors.text }]}>Bill & Security Deposit Breakdown</Text>
+                  <View style={[styles.rowBetween, { marginBottom: 10, alignItems: 'center', gap: 8 }]}>
+                    <Text style={[styles.bkNum, { color: themeColors.text, flex: 1 }]}>{t.billBreakdown}</Text>
                     {bk.status !== 'cancelled' && (
                       <TouchableOpacity
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                         onPress={() => {
                           setEditingChargeId(null);
-                          setChargeForm({ label: '', amountRupees: '' });
+                          setChargeForm({ label: '', amountRupees: '', staffPayoutRupees: '', staffId: '', staffName: '' });
                           setShowAddCharge((prev) => !prev);
                         }}
                         style={{
-                          backgroundColor: themeColors.primaryLight,
-                          paddingHorizontal: 10,
-                          paddingVertical: 5,
-                          borderRadius: 8,
+                          backgroundColor: showAddCharge ? themeColors.dangerLight : themeColors.primaryLight,
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          flexShrink: 0,
                         }}
                       >
-                        <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '800' }}>
-                          {showAddCharge ? 'Close' : '+ Add Charge'}
+                        <Text style={{ color: showAddCharge ? themeColors.danger : themeColors.primary, fontSize: 12, fontWeight: '800' }}>
+                          {showAddCharge ? 'Close' : t.addCharge}
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -1241,14 +1289,14 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         },
                       ]}
                     >
-                      <Text style={{ color: themeColors.textMuted, fontSize: 13, flex: 1, flexShrink: 1, marginRight: 10 }}>
+                      <Text style={{ color: themeColors.textMuted, fontSize: fs(13), flex: 1, flexShrink: 1, marginRight: 10 }}>
                         {row.label}
                       </Text>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                         <Text
                           style={{
                             color: row.color || themeColors.text,
-                            fontSize: row.bold ? 14 : 13,
+                            fontSize: row.bold ? fs(14) : fs(13),
                             fontWeight: row.bold ? '800' : '600',
                             textAlign: 'right',
                           }}
@@ -1329,9 +1377,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     )}
                     <TouchableOpacity
                       style={[styles.submitBtn, { flex: 1, backgroundColor: '#0F172A', marginTop: 0, paddingVertical: 11 }]}
-                      onPress={() => shareBookingPdf(bk, business?.name)}
+                      onPress={() => setInvoicePreviewBk(bk)}
                     >
-                      <Text style={[styles.submitText, { fontSize: 13 }]}>PDF Invoice</Text>
+                      <Text style={[styles.submitText, { fontSize: 13 }]}>{t.pdfInvoice}</Text>
                     </TouchableOpacity>
                   </View>
 
@@ -1363,8 +1411,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
                 {(bk.partialReturns || []).length > 0 && (
                   <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-                    <Text style={[styles.bkNum, { color: themeColors.text, marginBottom: 8 }]}>
-                      Return Batches ({bk.partialReturns.length})
+                    <Text style={[styles.bkNum, { color: themeColors.text, marginBottom: 8, fontSize: fs(15) }]}>
+                      {t.returnBatches} ({bk.partialReturns.length})
                     </Text>
                     {bk.partialReturns.map((batch, bIdx) => (
                       <View
@@ -1375,21 +1423,21 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           borderTopColor: themeColors.border,
                         }}
                       >
-                        <View style={styles.rowBetween}>
-                          <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '700' }}>
+                        <View style={[styles.rowBetween, { alignItems: 'flex-start', gap: 8 }]}>
+                          <Text style={{ color: themeColors.text, fontSize: fs(13), fontWeight: '700', flex: 1 }}>
                             Batch #{bIdx + 1} • {String(batch.condition || 'good').replace('_', ' ').toUpperCase()}
                           </Text>
-                          <Text style={{ color: themeColors.textMuted, fontSize: 11 }}>
+                          <Text style={{ color: themeColors.textMuted, fontSize: fs(11), flexShrink: 0 }}>
                             {formatDateTime(batch.returnedAt)}
                           </Text>
                         </View>
                         {(batch.items || []).map((bi, biIdx) => (
-                          <Text key={biIdx} style={{ color: themeColors.textMuted, fontSize: 12, marginTop: 2 }}>
+                          <Text key={biIdx} style={{ color: themeColors.textMuted, fontSize: fs(12), marginTop: 2 }}>
                             • {bi.equipmentName}: {bi.quantityReturned} returned
                           </Text>
                         ))}
                         {((batch.damageChargePaise || 0) > 0 || (batch.lateFeePaise || 0) > 0) && (
-                          <Text style={{ color: themeColors.danger, fontSize: 11, marginTop: 2, fontWeight: '600' }}>
+                          <Text style={{ color: themeColors.danger, fontSize: fs(11), marginTop: 2, fontWeight: '600' }}>
                             {batch.damageChargePaise > 0 ? `Damage: ${formatINR(batch.damageChargePaise)}` : ''}
                             {batch.damageChargePaise > 0 && batch.lateFeePaise > 0 ? ' • ' : ''}
                             {batch.lateFeePaise > 0 ? `Late Fee: ${formatINR(batch.lateFeePaise)}` : ''}
@@ -1402,7 +1450,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
                 {(bk.dispatchInfo?.dispatchedAt || ri.returnedAt) && (
                   <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-                    <Text style={[styles.bkNum, { color: themeColors.text, marginBottom: 8 }]}>Dispatch & Return Readings</Text>
+                    <Text style={[styles.bkNum, { color: themeColors.text, marginBottom: 8, fontSize: fs(15) }]}>
+                      {t.readings}
+                    </Text>
                     {[
                       ...(bk.dispatchInfo?.dispatchedAt ? [{ label: 'Dispatched At', val: formatDateTime(bk.dispatchInfo.dispatchedAt) }] : []),
                       ...(bk.dispatchInfo?.startMeterReading !== undefined && bk.dispatchInfo?.startMeterReading !== null
@@ -1418,9 +1468,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       ...(ri.damageDescription ? [{ label: 'Damage Note', val: ri.damageDescription, color: themeColors.danger }] : []),
                       ...(ri.notes ? [{ label: 'Return Notes', val: ri.notes }] : []),
                     ].map((row, idx) => (
-                      <View key={`${row.label}-${idx}`} style={[styles.rowBetween, { paddingVertical: 4 }]}>
-                        <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>{row.label}</Text>
-                        <Text style={{ color: row.color || themeColors.text, fontSize: 13, fontWeight: '700', textAlign: 'right', flex: 1, marginLeft: 12 }}>
+                      <View key={`${row.label}-${idx}`} style={[styles.rowBetween, { paddingVertical: 4, alignItems: 'flex-start' }]}>
+                        <Text style={{ color: themeColors.textMuted, fontSize: fs(13), flexShrink: 0 }}>{row.label}</Text>
+                        <Text style={{ color: row.color || themeColors.text, fontSize: fs(13), fontWeight: '700', textAlign: 'right', flex: 1, marginLeft: 12 }}>
                           {row.val}
                         </Text>
                       </View>
@@ -1429,27 +1479,41 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 )}
 
                 <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-                  <Text style={[styles.bkNum, { color: themeColors.text, marginBottom: 8 }]}>
-                    Payment History ({(detailData.payments || []).length})
+                  <Text style={[styles.bkNum, { color: themeColors.text, marginBottom: 8, fontSize: fs(15) }]}>
+                    {t.paymentHistory} ({(detailData.payments || []).length})
                   </Text>
                   {(detailData.payments || []).length === 0 ? (
-                    <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>No payments recorded yet.</Text>
+                    <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>No payments recorded yet.</Text>
                   ) : (
                     detailData.payments.map((pay) => (
-                      <View key={pay._id} style={[styles.rowBetween, { paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: themeColors.border }]}>
-                        <View>
-                          <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '700' }}>
+                      <View
+                        key={pay._id}
+                        style={[
+                          styles.rowBetween,
+                          {
+                            paddingVertical: 8,
+                            alignItems: 'flex-start',
+                            borderBottomWidth: 1,
+                            borderBottomColor: themeColors.border,
+                          },
+                        ]}
+                      >
+                        <View style={{ flex: 1, flexShrink: 1, marginRight: 12 }}>
+                          <Text style={{ color: themeColors.text, fontSize: fs(13), fontWeight: '700' }}>
                             {String(pay.paymentType || 'rental').replace('_', ' ').toUpperCase()} ({pay.method})
                           </Text>
-                          <Text style={{ color: themeColors.textMuted, fontSize: 11 }}>
-                            {formatDateTime(pay.paidAt || pay.createdAt)} {pay.notes ? `• ${pay.notes}` : ''}
+                          <Text style={{ color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }}>
+                            {formatDateTime(pay.paidAt || pay.createdAt)}
+                            {pay.notes ? ` • ${pay.notes}` : ''}
                           </Text>
                         </View>
                         <Text
                           style={{
                             color: pay.paymentType === 'deposit_refund' ? themeColors.danger : themeColors.success,
-                            fontSize: 13,
+                            fontSize: fs(14),
                             fontWeight: '800',
+                            flexShrink: 0,
+                            textAlign: 'right',
                           }}
                         >
                           {pay.paymentType === 'deposit_refund' ? '-' : '+'}{formatINR(pay.amountPaise)}
@@ -1457,6 +1521,175 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       </View>
                     ))
                   )}
+                </View>
+              </ScrollView>
+            );
+          })()}
+        </View>
+      </Modal>
+      {/* Invoice Preview Modal */}
+      <Modal
+        visible={!!invoicePreviewBk}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setInvoicePreviewBk(null)}
+      >
+        <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
+          <View
+            style={[
+              styles.modalHeader,
+              { backgroundColor: themeColors.card, borderColor: themeColors.border },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: themeColors.text }]}>
+              Invoice Preview • {invoicePreviewBk?.bookingNumber}
+            </Text>
+            <TouchableOpacity onPress={() => setInvoicePreviewBk(null)}>
+              <Ionicons name="close" size={26} color={themeColors.text} />
+            </TouchableOpacity>
+          </View>
+          {invoicePreviewBk && (() => {
+            const invBk = invoicePreviewBk;
+            const ip = invBk.pricing || {};
+            const iri = invBk.returnInfo || {};
+            return (
+              <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+                <View
+                  style={[
+                    shadow,
+                    {
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 14,
+                      padding: 18,
+                      borderWidth: 1,
+                      borderColor: '#E2E8F0',
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 20, fontWeight: '800', color: '#4F46E5' }}>
+                    {business?.name || 'RentFlow Rental'}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2, marginBottom: 14 }}>
+                    Rental Invoice • {invBk.bookingNumber}
+                  </Text>
+
+                  <Text style={{ fontSize: 13, color: '#0F172A', marginBottom: 4 }}>
+                    <Text style={{ fontWeight: '700' }}>Customer: </Text>
+                    {invBk.customerName} ({invBk.customerPhone})
+                  </Text>
+                  <Text style={{ fontSize: 13, color: '#0F172A', marginBottom: 14 }}>
+                    <Text style={{ fontWeight: '700' }}>Period: </Text>
+                    {formatDate(invBk.startDate)} → {formatDate(invBk.endDate)}
+                  </Text>
+
+                  <View style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, overflow: 'hidden' }}>
+                    <View style={{ flexDirection: 'row', backgroundColor: '#EEF2FF', padding: 8, borderBottomWidth: 1, borderColor: '#CBD5E1' }}>
+                      <Text style={{ flex: 2, fontSize: 12, fontWeight: '800', color: '#0F172A' }}>Item</Text>
+                      <Text style={{ width: 42, fontSize: 12, fontWeight: '800', color: '#0F172A', textAlign: 'center' }}>Qty</Text>
+                      <Text style={{ flex: 1, fontSize: 12, fontWeight: '800', color: '#0F172A', textAlign: 'center' }}>Dur</Text>
+                      <Text style={{ flex: 1.2, fontSize: 12, fontWeight: '800', color: '#0F172A', textAlign: 'right' }}>Amount</Text>
+                    </View>
+                    {(invBk.items || []).map((it, idx) => (
+                      <View key={idx} style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                        <Text style={{ flex: 2, fontSize: 12, color: '#0F172A' }}>
+                          {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
+                        </Text>
+                        <Text style={{ width: 42, fontSize: 12, color: '#0F172A', textAlign: 'center' }}>{it.quantity}</Text>
+                        <Text style={{ flex: 1, fontSize: 12, color: '#0F172A', textAlign: 'center' }}>
+                          {it.duration} {it.rentalUnit}
+                        </Text>
+                        <Text style={{ flex: 1.2, fontSize: 12, color: '#0F172A', textAlign: 'right', fontWeight: '600' }}>
+                          {formatINR(it.lineTotalPaise)}
+                        </Text>
+                      </View>
+                    ))}
+                    {(invBk.additionalCharges || []).map((c, idx) => (
+                      <View key={`ex-${idx}`} style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                        <Text style={{ flex: 3, fontSize: 12, color: '#0F172A' }}>+ {c.label}</Text>
+                        <Text style={{ flex: 1.2, fontSize: 12, color: '#0F172A', textAlign: 'right', fontWeight: '600' }}>
+                          {formatINR(c.amountPaise)}
+                        </Text>
+                      </View>
+                    ))}
+                    {ip.taxPaise > 0 && (
+                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                        <Text style={{ flex: 3, fontSize: 12, color: '#0F172A' }}>GST / Tax</Text>
+                        <Text style={{ flex: 1.2, fontSize: 12, color: '#0F172A', textAlign: 'right' }}>{formatINR(ip.taxPaise)}</Text>
+                      </View>
+                    )}
+                    {iri.damageChargePaise > 0 && (
+                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                        <Text style={{ flex: 3, fontSize: 12, color: '#DC2626' }}>Damage Charge</Text>
+                        <Text style={{ flex: 1.2, fontSize: 12, color: '#DC2626', textAlign: 'right' }}>{formatINR(iri.damageChargePaise)}</Text>
+                      </View>
+                    )}
+                    {iri.lateFeePaise > 0 && (
+                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                        <Text style={{ flex: 3, fontSize: 12, color: '#DC2626' }}>Late Fee</Text>
+                        <Text style={{ flex: 1.2, fontSize: 12, color: '#DC2626', textAlign: 'right' }}>{formatINR(iri.lateFeePaise)}</Text>
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={{ marginTop: 14, alignItems: 'flex-end', gap: 4 }}>
+                    <Text style={{ fontSize: 13, color: '#0F172A' }}>
+                      <Text style={{ fontWeight: '700' }}>Total Bill: </Text>{formatINR(ip.totalAmountPaise)}
+                    </Text>
+                    <Text style={{ fontSize: 13, color: '#16A34A' }}>
+                      <Text style={{ fontWeight: '700' }}>Paid: </Text>{formatINR(ip.paidAmountPaise)}
+                    </Text>
+                    <Text style={{ fontSize: 13, color: '#0F172A' }}>
+                      <Text style={{ fontWeight: '700' }}>Security Deposit Held: </Text>{formatINR(ip.securityDepositPaise)}
+                    </Text>
+                    {iri.depositDeductedPaise > 0 && (
+                      <Text style={{ fontSize: 13, color: '#D97706' }}>
+                        <Text style={{ fontWeight: '700' }}>Deposit Deducted: </Text>{formatINR(iri.depositDeductedPaise)}
+                      </Text>
+                    )}
+                    {iri.depositRefundedPaise > 0 && (
+                      <Text style={{ fontSize: 13, color: '#0D9488' }}>
+                        <Text style={{ fontWeight: '700' }}>Deposit Refunded: </Text>{formatINR(iri.depositRefundedPaise)}
+                      </Text>
+                    )}
+                    <Text style={{ fontSize: 16, fontWeight: '800', color: '#DC2626', marginTop: 4 }}>
+                      Balance Due: {formatINR(ip.balancePaise)}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                  <TouchableOpacity
+                    disabled={pdfBusy}
+                    style={[styles.submitBtn, { flex: 1, backgroundColor: themeColors.card, borderWidth: 1.5, borderColor: themeColors.primary, marginTop: 0, opacity: pdfBusy ? 0.6 : 1 }]}
+                    onPress={async () => {
+                      setPdfBusy(true);
+                      try {
+                        await printBookingPdf(invBk, business?.name);
+                      } finally {
+                        setPdfBusy(false);
+                      }
+                    }}
+                  >
+                    <Text style={[styles.submitText, { color: themeColors.primary }]}>Print / Save</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={pdfBusy}
+                    style={[styles.submitBtn, { flex: 1, backgroundColor: themeColors.primary, marginTop: 0, opacity: pdfBusy ? 0.6 : 1 }]}
+                    onPress={async () => {
+                      setPdfBusy(true);
+                      try {
+                        await shareBookingPdf(invBk, business?.name);
+                      } finally {
+                        setPdfBusy(false);
+                      }
+                    }}
+                  >
+                    {pdfBusy ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Text style={styles.submitText}>Share / Download PDF</Text>
+                    )}
+                  </TouchableOpacity>
                 </View>
               </ScrollView>
             );

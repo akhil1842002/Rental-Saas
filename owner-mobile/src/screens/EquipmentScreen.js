@@ -27,7 +27,7 @@ import { formatINR } from '../utils/format';
 import { DatePickerField } from '../components/DatePickerField';
 
 export function EquipmentScreen({ refreshKey }) {
-  const { themeColors } = useAuth();
+  const { themeColors, fs, t } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const [items, setItems] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -35,6 +35,8 @@ export function EquipmentScreen({ refreshKey }) {
   const [branchFilter, setBranchFilter] = useState('all');
   const [branchId, setBranchId] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [search, setSearch] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
   const [openBulk, setOpenBulk] = useState(false);
   const [bulkCsvText, setBulkCsvText] = useState('');
@@ -85,6 +87,7 @@ export function EquipmentScreen({ refreshKey }) {
     } catch {
       // ignore silent poll errors
     } finally {
+      setInitialLoading(false);
       if (!silent) setRefreshing(false);
     }
   }, [branchFilter]);
@@ -708,6 +711,35 @@ export function EquipmentScreen({ refreshKey }) {
         </View>
       </View>
 
+      <View style={{ paddingHorizontal: 16, marginTop: 10 }}>
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            backgroundColor: themeColors.card,
+            borderColor: themeColors.border,
+            borderWidth: 1,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            height: 44,
+          }}
+        >
+          <Ionicons name="search" size={18} color={themeColors.textMuted} style={{ marginRight: 8 }} />
+          <TextInput
+            style={{ flex: 1, color: themeColors.text, fontSize: fs(14) }}
+            placeholder="Search equipment, brand, asset code..."
+            placeholderTextColor={themeColors.textMuted}
+            value={search}
+            onChangeText={setSearch}
+          />
+          {!!search && (
+            <TouchableOpacity onPress={() => setSearch('')}>
+              <Ionicons name="close-circle" size={18} color={themeColors.textMuted} />
+            </TouchableOpacity>
+          )}
+        </View>
+      </View>
+
       {branches.length > 0 && (
         <ScrollView
           horizontal
@@ -741,17 +773,36 @@ export function EquipmentScreen({ refreshKey }) {
       )}
 
       <FlatList
-        data={items}
+        data={items.filter((eq) => {
+          const q = search.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            (eq.name || '').toLowerCase().includes(q) ||
+            (eq.brand || '').toLowerCase().includes(q) ||
+            (eq.model || '').toLowerCase().includes(q) ||
+            (eq.categorySlug || '').toLowerCase().includes(q) ||
+            (eq.assets || []).some((a) => (a.assetCode || '').toLowerCase().includes(q))
+          );
+        })}
         keyExtractor={(item) => item._id}
         contentContainerStyle={{ padding: 16, paddingBottom: 32, flexGrow: 1 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(false)} />}
         ListEmptyComponent={
-          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 60 }}>
-            <Ionicons name="construct-outline" size={40} color={themeColors.textMuted} />
-            <Text style={{ color: themeColors.textMuted, fontSize: 15, fontWeight: '700', marginTop: 10 }}>
-              No data found
-            </Text>
-          </View>
+          initialLoading ? (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 60 }}>
+              <ActivityIndicator size="large" color={themeColors.primary} />
+              <Text style={{ color: themeColors.textMuted, fontSize: 14, fontWeight: '600', marginTop: 10 }}>
+                {t.loadingEquipment}
+              </Text>
+            </View>
+          ) : (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 60 }}>
+              <Ionicons name="construct-outline" size={40} color={themeColors.textMuted} />
+              <Text style={{ color: themeColors.textMuted, fontSize: 15, fontWeight: '700', marginTop: 10 }}>
+                {t.noDataFound}
+              </Text>
+            </View>
+          )
         }
         renderItem={({ item: eq }) => {
           const eqCategory = categories.find((c) => c.slug === eq.categorySlug);
@@ -772,12 +823,12 @@ export function EquipmentScreen({ refreshKey }) {
               ]}
             >
               <View style={styles.rowBetween}>
-                <Text style={[styles.name, { color: themeColors.text, flex: 1, paddingRight: 8 }]} numberOfLines={1}>
+                <Text style={[styles.name, { color: themeColors.text, flex: 1, paddingRight: 8, fontSize: fs(16) }]} numberOfLines={1}>
                   {eq.name}
                 </Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <View style={[styles.availPill, { backgroundColor: themeColors.secondaryLight }]}>
-                    <Text style={[styles.availText, { color: themeColors.secondary }]}>
+                    <Text style={[styles.availText, { color: themeColors.secondary, fontSize: fs(12) }]}>
                       {eq.assetSummary?.available ?? 0} / {eq.assetSummary?.total ?? 0} Avail
                     </Text>
                   </View>
@@ -801,7 +852,7 @@ export function EquipmentScreen({ refreshKey }) {
                   </TouchableOpacity>
                 </View>
               </View>
-              <Text style={[styles.meta, { color: themeColors.textMuted }]}>
+              <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(13) }]}>
                 {eqCategory?.name || eq.categorySlug}{subcatName ? ` (${subcatName})` : ''} • {eq.trackingType} • Daily: {formatINR(eq.rates?.dailyPaise)}
                 {eq.branchId?.name ? ` • ${eq.branchId.name}` : ''}
               </Text>
@@ -979,7 +1030,7 @@ export function EquipmentScreen({ refreshKey }) {
                 {saving ? (
                   <ActivityIndicator size="small" color={themeColors.primary} />
                 ) : (
-                  <Text style={[styles.saveText, { color: themeColors.primary, fontSize: 14 }]}>Save & Add Another</Text>
+                  <Text style={[styles.saveText, { color: themeColors.primary, fontSize: 14 }]}>{t.saveAndAddAnother}</Text>
                 )}
               </TouchableOpacity>
               <TouchableOpacity
@@ -990,7 +1041,7 @@ export function EquipmentScreen({ refreshKey }) {
                 {saving ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
-                  <Text style={[styles.saveText, { fontSize: 14 }]}>Save Equipment</Text>
+                  <Text style={[styles.saveText, { fontSize: 14 }]}>{t.saveEquipment}</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -1194,7 +1245,7 @@ export function EquipmentScreen({ refreshKey }) {
               style={[styles.saveBtn, { backgroundColor: themeColors.primary, opacity: saving ? 0.6 : 1 }]}
               onPress={handleSaveEdit}
             >
-              {saving ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.saveText}>Update Equipment</Text>}
+              {saving ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.saveText}>{t.updateEquipment}</Text>}
             </TouchableOpacity>
 
             {editTarget?.trackingType === 'serialized' && (
@@ -1302,7 +1353,7 @@ export function EquipmentScreen({ refreshKey }) {
                       openEditModal(eq);
                     }}
                   >
-                    <Text style={[styles.saveText, { fontSize: 14 }]}>Edit Equipment</Text>
+                    <Text style={[styles.saveText, { fontSize: 14 }]}>{t.editEquipment}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.saveBtn, { flex: 1, backgroundColor: colors.danger, marginTop: 0 }]}
@@ -1312,16 +1363,16 @@ export function EquipmentScreen({ refreshKey }) {
                       handleDeleteEquipment(eq);
                     }}
                   >
-                    <Text style={[styles.saveText, { fontSize: 14 }]}>Delete</Text>
+                    <Text style={[styles.saveText, { fontSize: 14 }]}>{t.deleteLabel}</Text>
                   </TouchableOpacity>
                 </View>
                 <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                   <View style={[styles.rowBetween, { marginBottom: 10 }]}>
-                    <Text style={[styles.name, { color: themeColors.text, fontSize: 18, flex: 1, paddingRight: 8 }]}>
+                    <Text style={[styles.name, { color: themeColors.text, fontSize: fs(18), flex: 1, paddingRight: 8 }]}>
                       {detailTarget.name}
                     </Text>
                     <View style={[styles.availPill, { backgroundColor: themeColors.secondaryLight }]}>
-                      <Text style={[styles.availText, { color: themeColors.secondary }]}>
+                      <Text style={[styles.availText, { color: themeColors.secondary, fontSize: fs(12) }]}>
                         {detailTarget.assetSummary?.available ?? 0} / {detailTarget.assetSummary?.total ?? 0} Avail
                       </Text>
                     </View>

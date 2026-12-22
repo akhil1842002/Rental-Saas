@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import {
+  ActivityIndicator,
   Modal,
   RefreshControl,
   ScrollView,
@@ -34,10 +35,12 @@ function getBookingStatusStyle(status, themeColors) {
 
 export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcomingBookings, onViewAllEquipment, refreshKey }) {
   const navigation = useNavigation();
-  const { business, lang, t, themeColors, toggleLanguage } = useAuth();
+  const { business, lang, t, themeColors, fs, setLanguage } = useAuth();
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [data, setData] = useState(null);
   const [period, setPeriod] = useState('today');
   const [refreshing, setRefreshing] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [showAllEquip, setShowAllEquip] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -61,6 +64,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
     } catch {
       // ignore silent poll errors
     } finally {
+      setInitialLoading(false);
       if (!silent) setRefreshing(false);
     }
   }, [period]);
@@ -98,6 +102,17 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
+  if (initialLoading && !data) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: themeColors.bg }}>
+        <ActivityIndicator size="large" color={themeColors.primary} />
+        <Text style={{ color: themeColors.textMuted, fontSize: 13, fontWeight: '600', marginTop: 10 }}>
+          {t.loadingDashboard}
+        </Text>
+      </View>
+    );
+  }
+
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: themeColors.bg }]}
@@ -122,14 +137,79 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
         </View>
         <TouchableOpacity
           style={[styles.langBtn, { backgroundColor: themeColors.primaryLight }]}
-          onPress={toggleLanguage}
+          onPress={() => setLangMenuOpen(true)}
         >
           <Ionicons name="language" size={16} color={themeColors.primary} />
           <Text style={[styles.langText, { color: themeColors.primary }]}>
-            {lang === 'en' ? 'தமிழ்' : 'EN'}
+            {lang === 'en' ? 'EN' : lang === 'ta' ? 'தமிழ்' : 'മലയാളം'}
           </Text>
+          <Ionicons name="chevron-down" size={14} color={themeColors.primary} />
         </TouchableOpacity>
       </View>
+
+      <Modal visible={langMenuOpen} transparent animationType="fade" onRequestClose={() => setLangMenuOpen(false)}>
+        <TouchableOpacity
+          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', justifyContent: 'center', alignItems: 'center', padding: 24 }}
+          activeOpacity={1}
+          onPress={() => setLangMenuOpen(false)}
+        >
+          <View
+            style={[
+              shadow,
+              {
+                width: '100%',
+                maxWidth: 300,
+                backgroundColor: themeColors.card,
+                borderColor: themeColors.border,
+                borderWidth: 1,
+                borderRadius: 16,
+                padding: 14,
+              },
+            ]}
+          >
+            <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
+              {t.languageLabel}
+            </Text>
+            {[
+              { key: 'en', label: 'English' },
+              { key: 'ta', label: 'தமிழ் (Tamil)' },
+              { key: 'ml', label: 'മലയാളം (Malayalam)' },
+            ].map((opt) => {
+              const active = lang === opt.key;
+              return (
+                <TouchableOpacity
+                  key={opt.key}
+                  onPress={() => {
+                    setLanguage(opt.key);
+                    setLangMenuOpen(false);
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    paddingVertical: 11,
+                    paddingHorizontal: 12,
+                    borderRadius: 10,
+                    marginBottom: 4,
+                    backgroundColor: active ? themeColors.primaryLight : 'transparent',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: active ? '800' : '600',
+                      color: active ? themeColors.primary : themeColors.text,
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                  {active && <Ionicons name="checkmark" size={18} color={themeColors.primary} />}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       {(() => {
         const sub = data?.subscription;
@@ -222,21 +302,21 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
           },
           { label: t.pendingBal, value: formatINR(stats.outstandingPaise), color: themeColors.warning, bg: themeColors.warningLight, icon: 'time-outline' },
           {
-            label: 'Net Profit',
+            label: t.netProfit,
             value: formatINR(stats.netProfitPaise ?? 0),
             color: (stats.netProfitPaise ?? 0) >= 0 ? themeColors.success : themeColors.danger,
             bg: (stats.netProfitPaise ?? 0) >= 0 ? themeColors.successLight : themeColors.dangerLight,
             icon: 'trending-up-outline',
           },
           {
-            label: 'Staff Paid',
+            label: t.staffPaid,
             value: formatINR(stats.staffTotalPaidPaise ?? 0),
             color: themeColors.primary,
             bg: themeColors.primaryLight,
             icon: 'people-outline',
           },
           {
-            label: 'Maintenance Cost',
+            label: t.maintCost,
             value: formatINR(stats.maintenanceCostPaise ?? 0),
             color: themeColors.danger,
             bg: themeColors.dangerLight,
@@ -256,8 +336,8 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
             <View style={[styles.kpiIcon, { backgroundColor: kpi.bg }]}>
               <Ionicons name={kpi.icon} size={18} color={kpi.color} />
             </View>
-            <Text style={[styles.kpiLabel, { color: themeColors.textMuted }]}>{kpi.label}</Text>
-            <Text style={[styles.kpiValue, { color: kpi.color }]}>{kpi.value}</Text>
+            <Text style={[styles.kpiLabel, { color: themeColors.textMuted, fontSize: fs(12) }]}>{kpi.label}</Text>
+            <Text style={[styles.kpiValue, { color: kpi.color, fontSize: fs(19) }]}>{kpi.value}</Text>
           </View>
         ))}
       </View>
@@ -351,7 +431,9 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
       ) : (
         visibleEquipment.map((eq) => {
           const total = eq.total || 0;
-          const usedRatio = total > 0 ? Math.min(1, (eq.rented + eq.reserved + eq.maintenance) / total) : 0;
+          const usedCount = (eq.rented || 0) + (eq.reserved || 0) + (eq.maintenance || 0);
+          const availPct = total > 0 ? Math.round((Math.max(0, eq.available || 0) / total) * 100) : 0;
+          const usedPct = total > 0 ? Math.max(0, 100 - availPct) : (usedCount > 0 ? 100 : 0);
           const availColor = eq.available > 0 ? themeColors.success : themeColors.danger;
           return (
             <View
@@ -369,7 +451,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
             >
               <View style={styles.rowBetween}>
                 <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={[styles.equipName, { color: themeColors.text }]} numberOfLines={1}>
+                  <Text style={[styles.equipName, { color: themeColors.text, fontSize: fs(15) }]} numberOfLines={1}>
                     {eq.name}
                   </Text>
                   <Text style={[styles.equipMeta, { color: themeColors.textMuted }]}>
@@ -384,16 +466,34 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                 </View>
               </View>
 
-              <View style={[styles.progressTrack, { backgroundColor: themeColors.border }]}>
-                <View
-                  style={[
-                    styles.progressFill,
-                    {
-                      width: `${Math.round(usedRatio * 100)}%`,
-                      backgroundColor: usedRatio >= 1 ? themeColors.danger : themeColors.primary,
-                    },
-                  ]}
-                />
+              <View
+                style={[
+                  styles.progressTrack,
+                  {
+                    backgroundColor: themeColors.border,
+                    flexDirection: 'row',
+                    overflow: 'hidden',
+                  },
+                ]}
+              >
+                {availPct > 0 && (
+                  <View
+                    style={{
+                      width: `${availPct}%`,
+                      height: '100%',
+                      backgroundColor: '#16A34A',
+                    }}
+                  />
+                )}
+                {usedPct > 0 && (
+                  <View
+                    style={{
+                      width: `${usedPct}%`,
+                      height: '100%',
+                      backgroundColor: '#2563EB',
+                    }}
+                  />
+                )}
               </View>
 
               <View style={styles.equipPills}>

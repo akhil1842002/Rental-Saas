@@ -2,7 +2,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { formatDate, formatINR } from './format';
 
-export async function shareBookingPdf(booking, businessName = 'RentFlow Rental') {
+export function buildBookingInvoiceHtml(booking, businessName = 'RentFlow Rental') {
   const p = booking.pricing || {};
   const ri = booking.returnInfo || {};
   const itemsRows = (booking.items || [])
@@ -54,7 +54,16 @@ export async function shareBookingPdf(booking, businessName = 'RentFlow Rental')
       </body>
     </html>
   `;
+  return html;
+}
 
+export async function printBookingPdf(booking, businessName = 'RentFlow Rental') {
+  const html = buildBookingInvoiceHtml(booking, businessName);
+  await Print.printAsync({ html });
+}
+
+export async function shareBookingPdf(booking, businessName = 'RentFlow Rental') {
+  const html = buildBookingInvoiceHtml(booking, businessName);
   const { uri } = await Print.printToFileAsync({ html });
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: `${booking.bookingNumber} Invoice` });

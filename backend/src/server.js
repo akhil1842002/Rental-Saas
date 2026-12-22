@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { env } from './config/env.js';
 import { connectDB } from './config/db.js';
 import { buildApp } from './app.js';
@@ -25,6 +26,8 @@ async function ensureFreeTrialPlanOnce() {
   await SubscriptionPlan.updateMany({ monthlyPricePaise: { $gt: 0 } }, { $set: { trialDays: 0 } });
   await AuditLog.create({
     scope: 'platform',
+    actorId: new mongoose.Types.ObjectId('000000000000000000000000'),
+    actorName: 'System',
     action: 'system.seed_free_trial',
     targetType: 'SubscriptionPlan',
     details: { seeded: true },

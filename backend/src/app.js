@@ -30,6 +30,7 @@ export async function buildApp() {
     timeWindow: '1 minute',
   });
 
+  app.get('/', async () => ({ status: 'ok', service: 'rental-saas-api' }));
   app.get('/health', async () => ({ status: 'ok', service: 'rental-saas-api' }));
 
   app.register(

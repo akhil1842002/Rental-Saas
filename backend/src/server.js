@@ -47,6 +47,13 @@ async function start() {
   setInterval(() => {
     runBookingRemindersJob().catch((err) => console.error('Reminder job error:', err.message));
   }, 15 * 60 * 1000);
+
+  const keepAliveBase = (process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+  if (keepAliveBase) {
+    setInterval(() => {
+      fetch(`${keepAliveBase}/health`).catch(() => {});
+    }, 10 * 60 * 1000);
+  }
 }
 
 start().catch((err) => {

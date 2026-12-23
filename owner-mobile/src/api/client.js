@@ -23,7 +23,7 @@ export const API_URL =
 
 export const api = axios.create({
   baseURL: API_URL,
-  timeout: 15000,
+  timeout: 45000,
 });
 
 api.interceptors.request.use(async (config) => {

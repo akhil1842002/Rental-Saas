@@ -56,7 +56,6 @@ export function EquipmentScreen({ refreshKey }) {
   const [editCustomFields, setEditCustomFields] = useState([]);
   const [editErrors, setEditErrors] = useState({});
   const [newAssetCode, setNewAssetCode] = useState('');
-  const [newAssetRateRupees, setNewAssetRateRupees] = useState('');
   const [editingAssetId, setEditingAssetId] = useState(null);
 
   const [categorySlug, setCategorySlug] = useState('');
@@ -235,7 +234,6 @@ export function EquipmentScreen({ refreshKey }) {
     setEditTarget(eq);
     setEditingAssetId(focusAsset?._id || null);
     setNewAssetCode(focusAsset?.assetCode || '');
-    setNewAssetRateRupees(focusAsset?.dailyPaise > 0 ? String(Math.round(focusAsset.dailyPaise / 100)) : '');
     setEditForm({
       branchId: eq.branchId?._id || eq.branchId || '',
       subcategorySlug: eq.subcategorySlug || '',
@@ -370,14 +368,10 @@ export function EquipmentScreen({ refreshKey }) {
       return;
     }
     setSaving(true);
-    const unitDailyPaise = newAssetRateRupees.trim() && Number(newAssetRateRupees) > 0
-      ? Math.round(Number(newAssetRateRupees) * 100)
-      : null;
     try {
       if (editingAssetId) {
         const res = await api.patch(`/assets/${editingAssetId}`, {
           assetCode: newAssetCode.trim(),
-          dailyPaise: unitDailyPaise,
         });
         const updatedAsset = res.data?.asset;
         if (updatedAsset) {
@@ -392,12 +386,10 @@ export function EquipmentScreen({ refreshKey }) {
         }
         setEditingAssetId(null);
         setNewAssetCode('');
-        setNewAssetRateRupees('');
         load();
       } else {
         const res = await api.post(`/equipment/${editTarget._id}/assets`, {
           assetCode: newAssetCode.trim(),
-          dailyPaise: unitDailyPaise,
           status: 'available',
         });
         const created = res.data?.asset;
@@ -407,7 +399,6 @@ export function EquipmentScreen({ refreshKey }) {
           );
         }
         setNewAssetCode('');
-        setNewAssetRateRupees('');
         load();
       }
     } catch (err) {
@@ -1591,7 +1582,7 @@ export function EquipmentScreen({ refreshKey }) {
                         )}
                       </View>
                       <Text style={{ fontSize: fs(11), color: themeColors.textMuted }}>
-                        {String(a.status || 'available').toUpperCase()} • {a.dailyPaise > 0 ? `${formatINR(a.dailyPaise)}/day` : `Default (${formatINR(editTarget.rates?.dailyPaise)}/day)`}
+                        {String(a.status || 'available').toUpperCase()}
                       </Text>
                     </View>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -1599,7 +1590,6 @@ export function EquipmentScreen({ refreshKey }) {
                         onPress={() => {
                           setEditingAssetId(a._id);
                           setNewAssetCode(a.assetCode || '');
-                          setNewAssetRateRupees(a.dailyPaise > 0 ? String(Math.round(a.dailyPaise / 100)) : '');
                         }}
                       >
                         <Ionicons name="create-outline" size={18} color={themeColors.primary} />
@@ -1612,7 +1602,7 @@ export function EquipmentScreen({ refreshKey }) {
                   );
                 })}
                 <Text style={[styles.sectionLabel, { color: themeColors.text, marginTop: 8 }]}>
-                  {editingAssetId ? 'Edit Selected Unit' : 'Add New Serialized Unit'}
+                  {editingAssetId ? 'Rename Selected Unit' : 'Add New Serialized Unit'}
                 </Text>
                 <TextInput
                   style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
@@ -1621,14 +1611,6 @@ export function EquipmentScreen({ refreshKey }) {
                   value={newAssetCode}
                   onChangeText={setNewAssetCode}
                 />
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  placeholder="Unit Daily Rate (₹) — blank = default rate"
-                  keyboardType="numeric"
-                  value={newAssetRateRupees}
-                  onChangeText={setNewAssetRateRupees}
-                />
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                   {editingAssetId && (
                     <TouchableOpacity
@@ -1636,7 +1618,6 @@ export function EquipmentScreen({ refreshKey }) {
                       onPress={() => {
                         setEditingAssetId(null);
                         setNewAssetCode('');
-                        setNewAssetRateRupees('');
                       }}
                     >
                       <Text style={[styles.saveText, { color: themeColors.text }]}>Cancel</Text>
@@ -1899,14 +1880,9 @@ export function EquipmentScreen({ refreshKey }) {
                                 size={18}
                                 color={pillFg}
                               />
-                              <View style={{ flex: 1 }}>
-                                <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
-                                  {a.assetCode}
-                                </Text>
-                                <Text style={{ fontSize: fs(11), color: themeColors.textMuted }}>
-                                  {a.dailyPaise > 0 ? `${formatINR(a.dailyPaise)}/day` : `Default (${formatINR(detailTarget.rates?.dailyPaise)}/day)`}
-                                </Text>
-                              </View>
+                              <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
+                                {a.assetCode}
+                              </Text>
                             </TouchableOpacity>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                               <Text style={{ fontSize: fs(12), fontWeight: '800', color: pillFg }}>

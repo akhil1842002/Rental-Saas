@@ -56,6 +56,7 @@ export function EquipmentScreen({ refreshKey }) {
   const [editCustomFields, setEditCustomFields] = useState([]);
   const [editErrors, setEditErrors] = useState({});
   const [newAssetCode, setNewAssetCode] = useState('');
+  const [newAssetRateRupees, setNewAssetRateRupees] = useState('');
   const [editingAssetId, setEditingAssetId] = useState(null);
 
   const [categorySlug, setCategorySlug] = useState('');
@@ -230,8 +231,11 @@ export function EquipmentScreen({ refreshKey }) {
     }
   };
 
-  const openEditModal = (eq) => {
+  const openEditModal = (eq, focusAsset = null) => {
     setEditTarget(eq);
+    setEditingAssetId(focusAsset?._id || null);
+    setNewAssetCode(focusAsset?.assetCode || '');
+    setNewAssetRateRupees(focusAsset?.dailyPaise > 0 ? String(Math.round(focusAsset.dailyPaise / 100)) : '');
     setEditForm({
       branchId: eq.branchId?._id || eq.branchId || '',
       subcategorySlug: eq.subcategorySlug || '',
@@ -315,10 +319,28 @@ export function EquipmentScreen({ refreshKey }) {
 
     setSaving(true);
     try {
+      const toPaise = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
+      };
+      const nextRates = { ...(editTarget.rates || {}) };
+      if (editAttrValues.dailyRate !== undefined) {
+        nextRates.dailyPaise = toPaise(editAttrValues.dailyRate);
+        nextRates.quantityPaise = nextRates.dailyPaise;
+      }
+      if (editAttrValues.hourlyRate !== undefined) nextRates.hourlyPaise = toPaise(editAttrValues.hourlyRate);
+      if (editAttrValues.weeklyRate !== undefined) nextRates.weeklyPaise = toPaise(editAttrValues.weeklyRate);
+      if (editAttrValues.monthlyRate !== undefined) nextRates.monthlyPaise = toPaise(editAttrValues.monthlyRate);
+      if (editAttrValues.perAcreRate !== undefined) nextRates.acrePaise = toPaise(editAttrValues.perAcreRate);
+      const customVal = editAttrValues.customRate ?? editAttrValues.custom_rate ?? editAttrValues.custom_rental_rate;
+      if (customVal !== undefined) nextRates.customPaise = toPaise(customVal);
+      if (editAttrValues.quantityRate !== undefined) nextRates.quantityPaise = toPaise(editAttrValues.quantityRate);
+
       const finalEditCustomFields = mergePendingCustomField(editCustomFields);
       const res = await api.patch(`/equipment/${editTarget._id}`, {
         branchId: editForm.branchId || null,
         subcategorySlug: editForm.subcategorySlug || '',
+        rates: nextRates,
         attributes: editAttrValues,
         customFields: finalEditCustomFields,
       });
@@ -348,10 +370,14 @@ export function EquipmentScreen({ refreshKey }) {
       return;
     }
     setSaving(true);
+    const unitDailyPaise = newAssetRateRupees.trim() && Number(newAssetRateRupees) > 0
+      ? Math.round(Number(newAssetRateRupees) * 100)
+      : null;
     try {
       if (editingAssetId) {
         const res = await api.patch(`/assets/${editingAssetId}`, {
           assetCode: newAssetCode.trim(),
+          dailyPaise: unitDailyPaise,
         });
         const updatedAsset = res.data?.asset;
         if (updatedAsset) {
@@ -366,10 +392,12 @@ export function EquipmentScreen({ refreshKey }) {
         }
         setEditingAssetId(null);
         setNewAssetCode('');
+        setNewAssetRateRupees('');
         load();
       } else {
         const res = await api.post(`/equipment/${editTarget._id}/assets`, {
           assetCode: newAssetCode.trim(),
+          dailyPaise: unitDailyPaise,
           status: 'available',
         });
         const created = res.data?.asset;
@@ -379,6 +407,7 @@ export function EquipmentScreen({ refreshKey }) {
           );
         }
         setNewAssetCode('');
+        setNewAssetRateRupees('');
         load();
       }
     } catch (err) {
@@ -1140,6 +1169,56 @@ export function EquipmentScreen({ refreshKey }) {
                 {eq.branchId?.name ? ` • ${eq.branchId.name}` : ''}
               </Text>
 
+              {(() => {
+                const total = eq.assetSummary?.total ?? 0;
+                const availCount = eq.assetSummary?.available ?? 0;
+                const rentedCount = (eq.assetSummary?.rented || 0) + (eq.assetSummary?.reserved || 0);
+                const maintCount = eq.assetSummary?.maintenance ?? 0;
+                const availPct = total > 0 ? Math.round((Math.max(0, availCount) / total) * 100) : 0;
+                const maintPct = total > 0 ? Math.round((Math.max(0, maintCount) / total) * 100) : 0;
+                const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct) : (rentedCount > 0 ? 100 : 0);
+                return (
+                  <View style={{ marginTop: 8, marginBottom: 4 }}>
+                    <View
+                      style={{
+                        height: 8,
+                        borderRadius: 6,
+                        backgroundColor: themeColors.border,
+                        overflow: 'hidden',
+                        flexDirection: 'row',
+                      }}
+                    >
+                      {availPct > 0 && (
+                        <View style={{ width: `${availPct}%`, height: '100%', backgroundColor: '#16A34A' }} />
+                      )}
+                      {rentedPct > 0 && (
+                        <View style={{ width: `${rentedPct}%`, height: '100%', backgroundColor: '#2563EB' }} />
+                      )}
+                      {maintPct > 0 && (
+                        <View style={{ width: `${maintPct}%`, height: '100%', backgroundColor: '#F59E0B' }} />
+                      )}
+                    </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: themeColors.successLight }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#16A34A' }}>
+                          ● {t.availShort}: {availCount}
+                        </Text>
+                      </View>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: '#DBEAFE' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#2563EB' }}>
+                          ● {t.rentedShort}: {rentedCount}
+                        </Text>
+                      </View>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: themeColors.warningLight }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#D97706' }}>
+                          ● {t.maintShort}: {maintCount}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                );
+              })()}
+
               {(attrs.length > 0 || (eq.customFields || []).length > 0) && (
                 <View style={styles.assetWrap}>
                   {attrs.map(([k, v]) => {
@@ -1472,7 +1551,9 @@ export function EquipmentScreen({ refreshKey }) {
                 <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
                   Serialized Units ({(editTarget.assets || []).length})
                 </Text>
-                {(editTarget.assets || []).map((a) => (
+                {(editTarget.assets || []).map((a) => {
+                  const isEditingUnit = editingAssetId === a._id;
+                  return (
                   <View
                     key={a._id}
                     style={{
@@ -1482,16 +1563,35 @@ export function EquipmentScreen({ refreshKey }) {
                       paddingVertical: 9,
                       paddingHorizontal: 12,
                       borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: editingAssetId === a._id ? themeColors.primary : themeColors.border,
-                      backgroundColor: themeColors.card,
+                      borderWidth: isEditingUnit ? 2 : 1,
+                      borderColor: isEditingUnit ? themeColors.primary : themeColors.border,
+                      backgroundColor: isEditingUnit ? themeColors.primaryLight : themeColors.card,
                       marginBottom: 8,
                     }}
                   >
                     <View style={{ flex: 1, marginRight: 8 }}>
-                      <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>{a.assetCode}</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={{ fontSize: fs(14), fontWeight: '700', color: isEditingUnit ? themeColors.primary : themeColors.text }}>
+                          {a.assetCode}
+                        </Text>
+                        {isEditingUnit && (
+                          <Text
+                            style={{
+                              fontSize: 10,
+                              fontWeight: '800',
+                              color: '#fff',
+                              backgroundColor: themeColors.primary,
+                              paddingHorizontal: 6,
+                              paddingVertical: 1,
+                              borderRadius: 6,
+                            }}
+                          >
+                            EDITING
+                          </Text>
+                        )}
+                      </View>
                       <Text style={{ fontSize: fs(11), color: themeColors.textMuted }}>
-                        {String(a.status || 'available').toUpperCase()}
+                        {String(a.status || 'available').toUpperCase()} • {a.dailyPaise > 0 ? `${formatINR(a.dailyPaise)}/day` : `Default (${formatINR(editTarget.rates?.dailyPaise)}/day)`}
                       </Text>
                     </View>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -1499,6 +1599,7 @@ export function EquipmentScreen({ refreshKey }) {
                         onPress={() => {
                           setEditingAssetId(a._id);
                           setNewAssetCode(a.assetCode || '');
+                          setNewAssetRateRupees(a.dailyPaise > 0 ? String(Math.round(a.dailyPaise / 100)) : '');
                         }}
                       >
                         <Ionicons name="create-outline" size={18} color={themeColors.primary} />
@@ -1508,9 +1609,10 @@ export function EquipmentScreen({ refreshKey }) {
                       </TouchableOpacity>
                     </View>
                   </View>
-                ))}
+                  );
+                })}
                 <Text style={[styles.sectionLabel, { color: themeColors.text, marginTop: 8 }]}>
-                  {editingAssetId ? 'Rename Selected Unit' : 'Add New Serialized Unit'}
+                  {editingAssetId ? 'Edit Selected Unit' : 'Add New Serialized Unit'}
                 </Text>
                 <TextInput
                   style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
@@ -1519,6 +1621,14 @@ export function EquipmentScreen({ refreshKey }) {
                   value={newAssetCode}
                   onChangeText={setNewAssetCode}
                 />
+                <TextInput
+                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                  placeholderTextColor={themeColors.textMuted}
+                  placeholder="Unit Daily Rate (₹) — blank = default rate"
+                  keyboardType="numeric"
+                  value={newAssetRateRupees}
+                  onChangeText={setNewAssetRateRupees}
+                />
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                   {editingAssetId && (
                     <TouchableOpacity
@@ -1526,6 +1636,7 @@ export function EquipmentScreen({ refreshKey }) {
                       onPress={() => {
                         setEditingAssetId(null);
                         setNewAssetCode('');
+                        setNewAssetRateRupees('');
                       }}
                     >
                       <Text style={[styles.saveText, { color: themeColors.text }]}>Cancel</Text>
@@ -1765,10 +1876,8 @@ export function EquipmentScreen({ refreshKey }) {
                           ? themeColors.warning
                           : themeColors.primary;
                         return (
-                          <TouchableOpacity
+                          <View
                             key={a._id}
-                            onPress={() => handleToggleAssetStatus(a)}
-                            disabled={!canToggle}
                             style={{
                               flexDirection: 'row',
                               alignItems: 'center',
@@ -1780,20 +1889,41 @@ export function EquipmentScreen({ refreshKey }) {
                               opacity: canToggle ? 1 : 0.8,
                             }}
                           >
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <TouchableOpacity
+                              onPress={() => handleToggleAssetStatus(a)}
+                              disabled={!canToggle}
+                              style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                            >
                               <Ionicons
                                 name={isAvail ? 'checkmark-circle' : isMaint ? 'build' : 'lock-closed'}
                                 size={18}
                                 color={pillFg}
                               />
-                              <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
-                                {a.assetCode}
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
+                                  {a.assetCode}
+                                </Text>
+                                <Text style={{ fontSize: fs(11), color: themeColors.textMuted }}>
+                                  {a.dailyPaise > 0 ? `${formatINR(a.dailyPaise)}/day` : `Default (${formatINR(detailTarget.rates?.dailyPaise)}/day)`}
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                              <Text style={{ fontSize: fs(12), fontWeight: '800', color: pillFg }}>
+                                {String(a.status || '').toUpperCase()}
                               </Text>
+                              <TouchableOpacity
+                                onPress={() => {
+                                  const targetEq = detailTarget;
+                                  setDetailTarget(null);
+                                  openEditModal(targetEq, a);
+                                }}
+                                style={{ padding: 4 }}
+                              >
+                                <Ionicons name="create-outline" size={18} color={themeColors.primary} />
+                              </TouchableOpacity>
                             </View>
-                            <Text style={{ fontSize: fs(12), fontWeight: '800', color: pillFg }}>
-                              {String(a.status || '').toUpperCase()}
-                            </Text>
-                          </TouchableOpacity>
+                          </View>
                         );
                       })}
                     </View>

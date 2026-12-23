@@ -13,6 +13,7 @@ const equipmentAssetSchema = new mongoose.Schema(
       default: 'good',
     },
     meterReading: { type: Number, default: 0 },
+    dailyPaise: { type: Number, default: null },
     status: {
       type: String,
       enum: ['available', 'reserved', 'dispatched', 'rented', 'maintenance', 'inactive'],

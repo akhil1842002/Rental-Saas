@@ -146,9 +146,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       custom: eq.rates?.customPaise,
     };
     const ratePaise = unitRateMap[unit] || eq.rates?.dailyPaise || eq.rates?.quantityPaise || 0;
-    setRateRupees(String(Math.round(ratePaise / 100)));
     const avail = (eq.assets || []).find((a) => a.status === 'available');
     setAssetId(avail?._id || '');
+    const effectivePaise = avail?.dailyPaise > 0 ? avail.dailyPaise : ratePaise;
+    setRateRupees(String(Math.round(effectivePaise / 100)));
   };
 
   const parsedDuration = Number(duration) > 0 ? Number(duration) : 1;
@@ -326,7 +327,12 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       return (selectedEquipment?.assets || [])
         .filter((a) => a.status !== 'maintenance' && a.status !== 'inactive')
         .filter((a) => !q || a.assetCode.toLowerCase().includes(q))
-        .map((a) => ({ id: a._id, label: `${a.assetCode} (${a.status})`, selected: assetId === a._id, raw: a }));
+        .map((a) => ({
+          id: a._id,
+          label: `${a.assetCode} (${a.status})${a.dailyPaise > 0 ? ` • ₹${Math.round(a.dailyPaise / 100)}/day` : ''}`,
+          selected: assetId === a._id,
+          raw: a,
+        }));
     }
     return [];
   };
@@ -340,6 +346,22 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       setErrors({ ...errors, equipmentId: '', assetId: '' });
     } else if (pickerType === 'asset') {
       setAssetId(item.id);
+      if (item.raw?.dailyPaise > 0) {
+        setRateRupees(String(Math.round(item.raw.dailyPaise / 100)));
+      } else if (selectedEquipment) {
+        const unit = selectedEquipment.defaultUnit || 'day';
+        const unitRateMap = {
+          hour: selectedEquipment.rates?.hourlyPaise,
+          day: selectedEquipment.rates?.dailyPaise,
+          week: selectedEquipment.rates?.weeklyPaise,
+          month: selectedEquipment.rates?.monthlyPaise,
+          acre: selectedEquipment.rates?.acrePaise,
+          quantity: selectedEquipment.rates?.quantityPaise,
+          custom: selectedEquipment.rates?.customPaise,
+        };
+        const basePaise = unitRateMap[unit] || selectedEquipment.rates?.dailyPaise || selectedEquipment.rates?.quantityPaise || 0;
+        setRateRupees(String(Math.round(basePaise / 100)));
+      }
       setErrors({ ...errors, assetId: '' });
     }
     setPickerType(null);

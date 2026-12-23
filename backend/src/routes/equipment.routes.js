@@ -56,6 +56,7 @@ const assetSchema = z.object({
   registrationNumber: z.string().optional().default(''),
   condition: z.enum(['excellent', 'good', 'fair', 'needs_repair']).default('good'),
   meterReading: z.number().min(0).default(0),
+  dailyPaise: z.number().int().min(0).nullable().optional(),
   status: z
     .enum(['available', 'reserved', 'dispatched', 'rented', 'maintenance', 'inactive'])
     .default('available'),
@@ -108,22 +109,34 @@ async function validateAndFilterAttributes(categorySlug, rawAttributes, subcateg
   return filteredAttributes;
 }
 
-function syncRatesFromAttributes(rates = {}, attrs = {}) {
-  const next = { ...rates };
+function syncRatesFromAttributes(rates = {}, attrs = {}, overwrite = false) {
+  const next = { ...(typeof rates?.toObject === 'function' ? rates.toObject() : rates) };
   const toPaise = (val) => {
     const n = Number(val);
     return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
   };
-  if (!next.dailyPaise && attrs.dailyRate) {
+  if ((overwrite || !next.dailyPaise) && attrs.dailyRate !== undefined) {
     next.dailyPaise = toPaise(attrs.dailyRate);
-    next.quantityPaise = next.quantityPaise || next.dailyPaise;
+    if (overwrite || !next.quantityPaise) next.quantityPaise = next.dailyPaise;
   }
-  if (!next.hourlyPaise && attrs.hourlyRate) next.hourlyPaise = toPaise(attrs.hourlyRate);
-  if (!next.weeklyPaise && attrs.weeklyRate) next.weeklyPaise = toPaise(attrs.weeklyRate);
-  if (!next.monthlyPaise && attrs.monthlyRate) next.monthlyPaise = toPaise(attrs.monthlyRate);
-  if (!next.acrePaise && attrs.perAcreRate) next.acrePaise = toPaise(attrs.perAcreRate);
-  if (!next.customPaise && (attrs.customRate || attrs.custom_rate || attrs.custom_rental_rate)) {
-    next.customPaise = toPaise(attrs.customRate || attrs.custom_rate || attrs.custom_rental_rate);
+  if ((overwrite || !next.hourlyPaise) && attrs.hourlyRate !== undefined) {
+    next.hourlyPaise = toPaise(attrs.hourlyRate);
+  }
+  if ((overwrite || !next.weeklyPaise) && attrs.weeklyRate !== undefined) {
+    next.weeklyPaise = toPaise(attrs.weeklyRate);
+  }
+  if ((overwrite || !next.monthlyPaise) && attrs.monthlyRate !== undefined) {
+    next.monthlyPaise = toPaise(attrs.monthlyRate);
+  }
+  if ((overwrite || !next.acrePaise) && attrs.perAcreRate !== undefined) {
+    next.acrePaise = toPaise(attrs.perAcreRate);
+  }
+  const customVal = attrs.customRate ?? attrs.custom_rate ?? attrs.custom_rental_rate;
+  if ((overwrite || !next.customPaise) && customVal !== undefined) {
+    next.customPaise = toPaise(customVal);
+  }
+  if ((overwrite || !next.quantityPaise) && attrs.quantityRate !== undefined) {
+    next.quantityPaise = toPaise(attrs.quantityRate);
   }
   return next;
 }
@@ -336,7 +349,7 @@ export async function equipmentRoutes(app) {
       const catSlug = body.categorySlug || existing.categorySlug;
       const subSlug = body.subcategorySlug !== undefined ? body.subcategorySlug : existing.subcategorySlug;
       body.attributes = await validateAndFilterAttributes(catSlug, body.attributes, subSlug);
-      body.rates = syncRatesFromAttributes(body.rates || existing.rates || {}, body.attributes);
+      body.rates = syncRatesFromAttributes(body.rates || existing.rates || {}, body.attributes, !req.body?.rates);
       if (!body.name && (body.attributes.equipmentName || body.attributes.name)) {
         body.name = String(body.attributes.equipmentName || body.attributes.name).trim();
       }

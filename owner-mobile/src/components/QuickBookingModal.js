@@ -63,7 +63,7 @@ function DropdownField({ label, valueLabel, placeholder, onPress, error, themeCo
   );
 }
 
-export function QuickBookingModal({ visible, onClose, onCreated }) {
+export function QuickBookingModal({ visible, onClose, onCreated, initialStartDate }) {
   const { themeColors, business, categories } = useAuth();
   const { showAlert } = usePopup();
 
@@ -71,6 +71,8 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
   const [isQuotation, setIsQuotation] = useState(false);
   const [customAttributes, setCustomAttributes] = useState({});
   const [newCustomLabel, setNewCustomLabel] = useState('');
+  const [editingCustomKey, setEditingCustomKey] = useState(null);
+  const [editedLabels, setEditedLabels] = useState({});
   const [extraOwnerFields, setExtraOwnerFields] = useState([]);
   const [equipmentList, setEquipmentList] = useState([]);
   const [cartItems, setCartItems] = useState([]);
@@ -99,8 +101,24 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
     if (!visible) return;
     setErrors({});
     setCartItems([]);
-    setStartDateStr(toYMD(new Date()));
-    setEndDateStr(toYMD(new Date(Date.now() + 86400000)));
+    setCustomAttributes({});
+    setNewCustomLabel('');
+    setEditingCustomKey(null);
+    setSiteLocation('');
+    setDepositRupees('');
+    setAdvanceRupees('');
+    setIsQuotation(false);
+    setQuantity('1');
+    setDuration('1');
+    const todayYmd = toYMD(new Date());
+    const defaultStart =
+      initialStartDate && /^\d{4}-\d{2}-\d{2}$/.test(initialStartDate) && initialStartDate >= todayYmd
+        ? initialStartDate
+        : todayYmd;
+    const [sy, sm, sd] = defaultStart.split('-').map(Number);
+    const defaultEnd = toYMD(new Date(sy, sm - 1, sd + 1));
+    setStartDateStr(defaultStart);
+    setEndDateStr(defaultEnd);
     Promise.all([api.get('/customers'), api.get('/equipment')]).then(([cRes, eRes]) => {
       const custs = cRes.data.customers || [];
       const eqs = eRes.data.equipment || [];
@@ -551,9 +569,11 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
               style={{ flex: 1, marginRight: 8 }}
               label="Start Date *"
               value={startDateStr}
+              minDate={toYMD(new Date())}
               onChange={(v) => {
                 setErrors({ ...errors, startDate: '' });
                 setStartDateStr(v);
+                if (endDateStr && v > endDateStr) setEndDateStr(v);
               }}
               error={errors.startDate}
               themeColors={themeColors}
@@ -562,6 +582,7 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
               style={{ flex: 1 }}
               label="End Date *"
               value={endDateStr}
+              minDate={startDateStr || toYMD(new Date())}
               onChange={(v) => {
                 setErrors({ ...errors, endDate: '' });
                 setEndDateStr(v);
@@ -652,25 +673,39 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
                   <View key={f.key} style={{ marginBottom: 8 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                       <Text style={{ fontSize: 12, fontWeight: '600', color: themeColors.textMuted }}>
-                        {f.label}
+                        {editedLabels[f.key] || f.label}
                       </Text>
                       {ownerKeys.has(f.key) && (
-                        <TouchableOpacity
-                          onPress={async () => {
-                            const nextList = ownerFields.filter((x) => x.key !== f.key);
-                            setExtraOwnerFields((prev) => prev.filter((x) => x.key !== f.key));
-                            setCustomAttributes((prev) => {
-                              const copy = { ...prev };
-                              delete copy[f.key];
-                              return copy;
-                            });
-                            try {
-                              await api.patch('/business/settings', { customBookingFields: nextList });
-                            } catch {}
-                          }}
-                        >
-                          <Ionicons name="trash-outline" size={16} color={themeColors.danger} />
-                        </TouchableOpacity>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setEditingCustomKey(f.key);
+                              setNewCustomLabel(editedLabels[f.key] || f.label);
+                            }}
+                          >
+                            <Ionicons name="create-outline" size={16} color={themeColors.primary} />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={async () => {
+                              const nextList = ownerFields.filter((x) => x.key !== f.key);
+                              setExtraOwnerFields((prev) => prev.filter((x) => x.key !== f.key));
+                              if (editingCustomKey === f.key) {
+                                setEditingCustomKey(null);
+                                setNewCustomLabel('');
+                              }
+                              setCustomAttributes((prev) => {
+                                const copy = { ...prev };
+                                delete copy[f.key];
+                                return copy;
+                              });
+                              try {
+                                await api.patch('/business/settings', { customBookingFields: nextList });
+                              } catch {}
+                            }}
+                          >
+                            <Ionicons name="trash-outline" size={16} color={themeColors.danger} />
+                          </TouchableOpacity>
+                        </View>
                       )}
                     </View>
                     <TextInput
@@ -687,15 +722,41 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
                   <TextInput
                     style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
                     placeholderTextColor={themeColors.textMuted}
-                    placeholder="Add custom field (e.g. PO Number)"
+                    placeholder={editingCustomKey ? 'Edit field label...' : 'Add custom field (e.g. PO Number)'}
                     value={newCustomLabel}
                     onChangeText={setNewCustomLabel}
                   />
+                  {editingCustomKey && (
+                    <TouchableOpacity
+                      style={{ paddingHorizontal: 10, paddingVertical: 12 }}
+                      onPress={() => {
+                        setEditingCustomKey(null);
+                        setNewCustomLabel('');
+                      }}
+                    >
+                      <Ionicons name="close" size={18} color={themeColors.textMuted} />
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     style={{ backgroundColor: themeColors.primary, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 10 }}
                     onPress={async () => {
                       const lbl = newCustomLabel.trim();
                       if (!lbl) return;
+                      if (editingCustomKey) {
+                        const updatedList = ownerFields.map((x) =>
+                          x.key === editingCustomKey ? { ...x, label: lbl } : x
+                        );
+                        setExtraOwnerFields((prev) =>
+                          prev.map((x) => (x.key === editingCustomKey ? { ...x, label: lbl } : x))
+                        );
+                        setEditedLabels((prev) => ({ ...prev, [editingCustomKey]: lbl }));
+                        setEditingCustomKey(null);
+                        setNewCustomLabel('');
+                        try {
+                          await api.patch('/business/settings', { customBookingFields: updatedList });
+                        } catch {}
+                        return;
+                      }
                       const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
                       if (!key || merged.some((m) => m.key === key)) return;
                       const newField = { key, label: lbl, type: 'text', required: false, enabled: true };
@@ -707,7 +768,9 @@ export function QuickBookingModal({ visible, onClose, onCreated }) {
                       } catch {}
                     }}
                   >
-                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>+ Add</Text>
+                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
+                      {editingCustomKey ? 'Update' : '+ Add'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               </View>

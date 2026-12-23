@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
+import { Expense } from '../models/Expense.js';
 import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { requirePermission } from '../middleware/auth.js';
@@ -81,6 +82,7 @@ export async function maintenanceRoutes(app) {
     const schema = z.object({
       title: z.string().min(2).optional(),
       quantity: z.number().int().min(1).optional(),
+      returnQuantity: z.number().int().min(1).optional(),
       customFields: z.record(z.string(), z.any()).optional(),
       scheduledDate: z.string().optional(),
       expectedReturnDate: z.string().optional().nullable(),
@@ -90,38 +92,68 @@ export async function maintenanceRoutes(app) {
       serviceProvider: z.string().optional(),
     });
     const body = schema.parse(req.body);
-    const update = { ...body };
-    if (body.scheduledDate) update.scheduledDate = new Date(body.scheduledDate);
-    if (body.expectedReturnDate !== undefined) {
-      update.expectedReturnDate = body.expectedReturnDate ? new Date(body.expectedReturnDate) : null;
-    }
-    if (body.status === 'completed') {
-      update.completedDate = new Date();
-    }
-
     const existing = assertFound(
       await MaintenanceRecord.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Maintenance record not found'
     );
+
+    const { returnQuantity, ...restBody } = body;
+    const update = { ...restBody };
+    if (body.scheduledDate) update.scheduledDate = new Date(body.scheduledDate);
+    if (body.expectedReturnDate !== undefined) {
+      update.expectedReturnDate = body.expectedReturnDate ? new Date(body.expectedReturnDate) : null;
+    }
+
+    let returnedNow = 0;
+    const totalQty = Math.max(1, Number(body.quantity ?? existing.quantity ?? 1));
+    const alreadyReturned = Math.max(0, Number(existing.returnedQuantity || 0));
+    const remaining = Math.max(0, totalQty - alreadyReturned);
+
+    if (existing.status !== 'completed' && (body.status === 'completed' || returnQuantity !== undefined)) {
+      returnedNow = returnQuantity !== undefined ? Math.min(returnQuantity, remaining) : remaining;
+      const nextReturned = alreadyReturned + returnedNow;
+      update.returnedQuantity = nextReturned;
+      if (nextReturned >= totalQty) {
+        update.status = 'completed';
+        update.completedDate = new Date();
+      } else {
+        update.status = 'in_progress';
+      }
+    } else if (body.status === 'completed') {
+      update.completedDate = new Date();
+    }
+
     const record = await MaintenanceRecord.findOneAndUpdate(
       { _id: req.params.id, businessId: req.businessId },
       { $set: update },
       { new: true }
     );
-    if (body.status === 'completed' && existing.status !== 'completed' && !record.assetId && record.equipmentId) {
-      const eq = await Equipment.findOne({ _id: record.equipmentId, businessId: req.businessId });
-      if (eq && eq.trackingType === 'quantity') {
-        const qty = Math.max(1, Number(record.quantity || 1));
-        eq.totalQuantity = (eq.totalQuantity || 0) + qty;
-        await eq.save();
-      }
-    }
 
-    if (body.status === 'completed' && record.assetId) {
-      await EquipmentAsset.updateOne(
-        { _id: record.assetId, businessId: req.businessId, status: 'maintenance' },
-        { $set: { status: 'available', condition: 'good' } }
-      );
+    if (returnedNow > 0 && record.equipmentId) {
+      if (record.assetId) {
+        await EquipmentAsset.updateOne(
+          { _id: record.assetId, businessId: req.businessId, status: 'maintenance' },
+          { $set: { status: 'available', condition: 'good' } }
+        );
+      } else {
+        const eq = await Equipment.findOne({ _id: record.equipmentId, businessId: req.businessId });
+        if (eq && eq.trackingType === 'quantity') {
+          eq.totalQuantity = (eq.totalQuantity || 0) + returnedNow;
+          await eq.save();
+        } else if (eq && eq.trackingType === 'serialized') {
+          const maintAssets = await EquipmentAsset.find({
+            equipmentId: eq._id,
+            businessId: req.businessId,
+            status: 'maintenance',
+          }).limit(returnedNow);
+          if (maintAssets.length > 0) {
+            await EquipmentAsset.updateMany(
+              { _id: { $in: maintAssets.map((a) => a._id) }, businessId: req.businessId },
+              { $set: { status: 'available', condition: 'good' } }
+            );
+          }
+        }
+      }
     }
 
     return { record };
@@ -141,12 +173,81 @@ export async function maintenanceRoutes(app) {
       } else if (record.equipmentId) {
         const eq = await Equipment.findOne({ _id: record.equipmentId, businessId: req.businessId });
         if (eq && eq.trackingType === 'quantity') {
-          eq.totalQuantity = (eq.totalQuantity || 0) + Math.max(1, Number(record.quantity || 1));
+          const rem = Math.max(0, Number(record.quantity || 1) - Number(record.returnedQuantity || 0));
+          eq.totalQuantity = (eq.totalQuantity || 0) + rem;
           await eq.save();
         }
       }
     }
     await MaintenanceRecord.deleteOne({ _id: record._id, businessId: req.businessId });
+    return { deleted: true };
+  });
+
+  app.get('/expenses', { preHandler: requirePermission('maintenance.view') }, async (req) => {
+    const filter = { businessId: req.businessId };
+    if (req.query?.bookingId) filter.bookingId = req.query.bookingId;
+    const expenses = await Expense.find(filter)
+      .populate('bookingId', 'bookingNumber customerName')
+      .sort({ expenseDate: -1, createdAt: -1 });
+    return { expenses };
+  });
+
+  app.post('/expenses', { preHandler: requirePermission('maintenance.manage') }, async (req, reply) => {
+    const schema = z.object({
+      category: z.enum(['fuel', 'spares', 'transport', 'shop', 'other']).default('fuel'),
+      title: z.string().min(2),
+      amountPaise: z.number().int().min(1),
+      expenseDate: z.string().optional(),
+      notes: z.string().optional().default(''),
+      bookingId: z.string().optional().nullable(),
+    });
+    const body = schema.parse(req.body || {});
+    const expense = await Expense.create({
+      businessId: req.businessId,
+      bookingId: body.bookingId || null,
+      category: body.category,
+      title: body.title.trim(),
+      amountPaise: body.amountPaise,
+      expenseDate: body.expenseDate ? new Date(body.expenseDate) : new Date(),
+      notes: body.notes.trim(),
+      createdBy: req.user._id,
+    });
+    return reply.code(201).send({ expense });
+  });
+
+  app.patch('/expenses/:id', { preHandler: requirePermission('maintenance.manage') }, async (req) => {
+    const schema = z.object({
+      category: z.enum(['fuel', 'spares', 'transport', 'shop', 'other']).optional(),
+      title: z.string().min(2).optional(),
+      amountPaise: z.number().int().min(1).optional(),
+      expenseDate: z.string().optional(),
+      notes: z.string().optional(),
+    });
+    const body = schema.parse(req.body || {});
+    const update = {};
+    if (body.category !== undefined) update.category = body.category;
+    if (body.title !== undefined) update.title = body.title.trim();
+    if (body.amountPaise !== undefined) update.amountPaise = body.amountPaise;
+    if (body.expenseDate !== undefined) update.expenseDate = new Date(body.expenseDate);
+    if (body.notes !== undefined) update.notes = body.notes.trim();
+
+    const expense = assertFound(
+      await Expense.findOneAndUpdate(
+        { _id: req.params.id, businessId: req.businessId },
+        { $set: update },
+        { new: true }
+      ).populate('bookingId', 'bookingNumber customerName'),
+      'Expense not found'
+    );
+    return { expense };
+  });
+
+  app.delete('/expenses/:id', { preHandler: requirePermission('maintenance.manage') }, async (req) => {
+    const expense = assertFound(
+      await Expense.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Expense not found'
+    );
+    await Expense.deleteOne({ _id: expense._id, businessId: req.businessId });
     return { deleted: true };
   });
 }

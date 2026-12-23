@@ -6,6 +6,7 @@ const maintenanceRecordSchema = new mongoose.Schema(
     equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment', required: true },
     assetId: { type: mongoose.Schema.Types.ObjectId, ref: 'EquipmentAsset' },
     quantity: { type: Number, default: 1, min: 1 },
+    returnedQuantity: { type: Number, default: 0, min: 0 },
     customFields: { type: mongoose.Schema.Types.Mixed, default: {} },
     recordType: { type: String, enum: ['scheduled', 'breakdown'], default: 'scheduled' },
     title: { type: String, required: true, trim: true },

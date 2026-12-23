@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import {
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   ScrollView,
@@ -11,7 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { api } from '../api/client';
+import { api, API_URL } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { colors, shadow } from '../theme';
@@ -744,6 +745,24 @@ export function LoginScreen() {
             </>
           )}
         </View>
+
+        <Text style={{ textAlign: 'center', fontSize: 12, color: colors.textMuted, marginTop: 14, paddingHorizontal: 12, lineHeight: 18 }}>
+          By continuing, you agree to our{' '}
+          <Text
+            style={{ color: colors.primary, fontWeight: '700', textDecorationLine: 'underline' }}
+            onPress={() => Linking.openURL(`${API_URL.replace(/\/api\/v1\/?$/, '')}/terms`).catch(() => {})}
+          >
+            Terms &amp; Conditions
+          </Text>
+          {' '}and{' '}
+          <Text
+            style={{ color: colors.primary, fontWeight: '700', textDecorationLine: 'underline' }}
+            onPress={() => Linking.openURL(`${API_URL.replace(/\/api\/v1\/?$/, '')}/privacy-policy`).catch(() => {})}
+          >
+            Privacy Policy
+          </Text>
+          .
+        </Text>
       </ScrollView>
 
       <Modal visible={!!regRzpOrder} transparent animationType="fade" onRequestClose={() => setRegRzpOrder(null)}>

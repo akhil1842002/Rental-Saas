@@ -6,6 +6,7 @@ const businessMemberSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     isOwner: { type: Boolean, default: false },
     canLogin: { type: Boolean, default: true },
+    excludeFromBookingStaff: { type: Boolean, default: false },
     roleIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'TenantRole' }],
     branchIds: [{ type: mongoose.Schema.Types.ObjectId }],
     status: {

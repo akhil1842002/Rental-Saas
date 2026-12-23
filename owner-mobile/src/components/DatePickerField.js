@@ -29,7 +29,7 @@ function parseDateParts(value) {
   return { day: now.getDate(), month: now.getMonth() + 1, year: now.getFullYear() };
 }
 
-export function DatePickerField({ label, value, onChange, error, themeColors, style }) {
+export function DatePickerField({ label, value, onChange, error, themeColors, style, minDate }) {
   const [open, setOpen] = useState(false);
   const initial = parseDateParts(value);
   const [day, setDay] = useState(initial.day);
@@ -50,18 +50,20 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
   const daysInMonth = new Date(year, month, 0).getDate();
   const safeDay = Math.min(day, daysInMonth);
 
+  const selectedYmd = `${year}-${String(month).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+  const isBeforeMin = Boolean(minDate && selectedYmd < minDate);
+
   const confirm = () => {
-    const y = String(year);
-    const m = String(month).padStart(2, '0');
-    const d = String(safeDay).padStart(2, '0');
-    onChange(`${y}-${m}-${d}`);
+    if (isBeforeMin) return;
+    onChange(selectedYmd);
     setOpen(false);
   };
 
   const pickOffset = (offsetDays) => {
     const dt = new Date();
     dt.setDate(dt.getDate() + offsetDays);
-    onChange(toYMD(dt));
+    const ymd = toYMD(dt);
+    onChange(minDate && ymd < minDate ? minDate : ymd);
     setOpen(false);
   };
 
@@ -116,11 +118,14 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
                 <ScrollView style={styles.list}>
                   {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
                     const active = d === safeDay;
+                    const candidateYmd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    const disabled = Boolean(minDate && candidateYmd < minDate);
                     return (
                       <TouchableOpacity
                         key={d}
+                        disabled={disabled}
                         onPress={() => setDay(d)}
-                        style={[styles.item, active && { backgroundColor: themeColors.primary }]}
+                        style={[styles.item, active && { backgroundColor: themeColors.primary }, disabled && { opacity: 0.3 }]}
                       >
                         <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13 }}>
                           {String(d).padStart(2, '0')}
@@ -173,7 +178,16 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
               </View>
             </View>
 
-            <TouchableOpacity style={[styles.confirmBtn, { backgroundColor: themeColors.primary }]} onPress={confirm}>
+            {isBeforeMin && (
+              <Text style={{ color: themeColors.danger, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 8 }}>
+                Select {formatDMY(minDate)} or a future date
+              </Text>
+            )}
+            <TouchableOpacity
+              disabled={isBeforeMin}
+              style={[styles.confirmBtn, { backgroundColor: themeColors.primary, opacity: isBeforeMin ? 0.5 : 1 }]}
+              onPress={confirm}
+            >
               <Text style={styles.confirmText}>
                 Confirm ({String(safeDay).padStart(2, '0')}-{String(month).padStart(2, '0')}-{year})
               </Text>

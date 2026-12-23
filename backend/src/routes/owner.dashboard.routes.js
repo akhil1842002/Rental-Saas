@@ -1,6 +1,7 @@
 import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
+import { Expense } from '../models/Expense.js';
 import { Booking } from '../models/Booking.js';
 import { Customer } from '../models/Customer.js';
 import { Category } from '../models/Category.js';
@@ -98,6 +99,7 @@ export async function ownerDashboardRoutes(app) {
         periodMaintenanceRecords,
         periodChargeBookings,
         periodSalaries,
+        periodExpenses,
       ] = await Promise.all([
         Equipment.find({ businessId, status: 'active' }).select('name categorySlug trackingType totalQuantity'),
         EquipmentAsset.find({ businessId }).select('equipmentId status'),
@@ -160,7 +162,7 @@ export async function ownerDashboardRoutes(app) {
           businessId,
           status: { $ne: 'completed' },
           assetId: { $exists: false },
-        }).select('equipmentId quantity'),
+        }).select('equipmentId quantity returnedQuantity'),
         Subscription.findOne({ businessId }).populate('planId', 'name'),
         MaintenanceRecord.find({
           businessId,
@@ -182,6 +184,10 @@ export async function ownerDashboardRoutes(app) {
         StaffSalary.find({
           businessId,
           ...(since ? { paidDate: { $gte: since } } : {}),
+        }).select('amountPaise'),
+        Expense.find({
+          businessId,
+          ...(since ? { expenseDate: { $gte: since } } : {}),
         }).select('amountPaise'),
       ]);
 
@@ -231,7 +237,7 @@ export async function ownerDashboardRoutes(app) {
         for (const line of b.items || []) {
           const eqKey = String(line.equipmentId);
           if (qtyEquipIds.has(eqKey)) {
-            const q = line.quantity || 1;
+            const q = Math.max(0, (line.quantity || 1) - (line.returnedQuantity || 0));
             qtyBooked += q;
             qtyBookedByEquip.set(eqKey, (qtyBookedByEquip.get(eqKey) || 0) + q);
           }
@@ -242,7 +248,7 @@ export async function ownerDashboardRoutes(app) {
       let totalQtyMaint = 0;
       for (const m of openMaintenance || []) {
         const k = String(m.equipmentId);
-        const q = Math.max(1, Number(m.quantity || 1));
+        const q = Math.max(0, Number(m.quantity || 1) - Number(m.returnedQuantity || 0));
         qtyMaintByEquip.set(k, (qtyMaintByEquip.get(k) || 0) + q);
         totalQtyMaint += q;
       }
@@ -312,7 +318,8 @@ export async function ownerDashboardRoutes(app) {
       }
       const staffSalaryPaise = periodSalaries.reduce((acc, s) => acc + (s.amountPaise || 0), 0);
       const staffTotalPaidPaise = staffBookingPayoutPaise + staffSalaryPaise;
-      const netProfitPaise = periodRevenuePaise - maintenanceCostPaise - staffTotalPaidPaise;
+      const expensesCostPaise = periodExpenses.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
+      const netProfitPaise = periodRevenuePaise - maintenanceCostPaise - staffTotalPaidPaise - expensesCostPaise;
 
       let subscriptionSummary = null;
       if (subDoc) {
@@ -378,6 +385,7 @@ export async function ownerDashboardRoutes(app) {
           monthlyRevenuePaise: periodRevenuePaise,
           todayRevenuePaise,
           maintenanceCostPaise,
+          expensesCostPaise,
           staffBookingPayoutPaise,
           staffSalaryPaise,
           staffTotalPaidPaise,

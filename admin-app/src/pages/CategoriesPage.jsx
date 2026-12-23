@@ -69,10 +69,7 @@ export function CategoriesPage() {
     bookingAttributes: [],
   });
   const [newBookingAttr, setNewBookingAttr] = useState({ label: '', type: 'text', required: false });
-  const [editingSubcatIdx, setEditingSubcatIdx] = useState(null);
-  const [newSubcat, setNewSubcat] = useState({ name: '', nameTa: '', isActive: true });
   const [fieldTab, setFieldTab] = useState('equipment');
-  const [fieldScope, setFieldScope] = useState('category'); // 'category' or subcategory slug
   const [editingAttrIdx, setEditingAttrIdx] = useState(null);
   const [newAttr, setNewAttr] = useState({
     label: '',
@@ -106,10 +103,7 @@ export function CategoriesPage() {
   const openCreate = () => {
     setEditingId(null);
     setErrors({});
-    setFieldScope('category');
     setEditingAttrIdx(null);
-    setEditingSubcatIdx(null);
-    setNewSubcat({ name: '', nameTa: '', isActive: true });
     setNewAttr({ label: '', type: 'text', unit: '', optionsText: '', required: false, errorMessage: '', isActive: true });
     setForm({
       name: '',
@@ -120,7 +114,6 @@ export function CategoriesPage() {
       isActive: true,
       requiresMeterFuel: false,
       enabledRentalUnits: ['day', 'hour'],
-      subcategories: [],
       attributes: [],
     });
     setOpenModal(true);
@@ -129,10 +122,7 @@ export function CategoriesPage() {
   const openEdit = (cat) => {
     setEditingId(cat._id);
     setErrors({});
-    setFieldScope('category');
     setEditingAttrIdx(null);
-    setEditingSubcatIdx(null);
-    setNewSubcat({ name: '', nameTa: '', isActive: true });
     setNewAttr({ label: '', type: 'text', unit: '', optionsText: '', required: false, errorMessage: '', isActive: true });
     setForm({
       name: cat.name,
@@ -143,7 +133,6 @@ export function CategoriesPage() {
       isActive: cat.isActive !== false,
       requiresMeterFuel: !!cat.requiresMeterFuel,
       enabledRentalUnits: cat.enabledRentalUnits || ['day', 'hour'],
-      subcategories: cat.subcategories || [],
       attributes: cat.attributes || [],
       bookingAttributes: cat.bookingAttributes || [],
     });
@@ -158,55 +147,10 @@ export function CategoriesPage() {
     });
   };
 
-  const addSubcategory = () => {
-    if (!newSubcat.name.trim()) {
-      setErrors((prev) => ({ ...prev, subcatName: 'Please enter a subcategory name' }));
-      return;
-    }
-    const existing = editingSubcatIdx !== null ? form.subcategories?.[editingSubcatIdx] : null;
-    const slug = existing?.slug || newSubcat.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const built = {
-      name: newSubcat.name.trim(),
-      nameTa: (newSubcat.nameTa || '').trim(),
-      slug,
-      isActive: newSubcat.isActive !== false,
-      attributes: existing?.attributes || [],
-    };
-    if (editingSubcatIdx !== null) {
-      const next = [...(form.subcategories || [])];
-      next[editingSubcatIdx] = built;
-      setForm({ ...form, subcategories: next });
-      setEditingSubcatIdx(null);
-    } else {
-      setForm({ ...form, subcategories: [...(form.subcategories || []), built] });
-    }
-    setErrors((prev) => ({ ...prev, subcatName: '' }));
-    setNewSubcat({ name: '', nameTa: '', isActive: true });
-  };
-
-  const getScopedAttributes = () => {
-    if (fieldScope === 'category') return form.attributes || [];
-    const sub = (form.subcategories || []).find((s) => s.slug === fieldScope);
-    return sub?.attributes || [];
-  };
+  const getScopedAttributes = () => form.attributes || [];
 
   const setScopedAttributes = (nextAttrs) => {
-    if (fieldScope === 'category') {
-      setForm({ ...form, attributes: nextAttrs });
-    } else {
-      setForm({
-        ...form,
-        subcategories: (form.subcategories || []).map((s) =>
-          s.slug === fieldScope ? { ...s, attributes: nextAttrs } : s
-        ),
-      });
-    }
-  };
-
-  const copyCategoryFieldsToSub = () => {
-    if (fieldScope === 'category') return;
-    const copied = (form.attributes || []).map((a, idx) => ({ ...a, displayOrder: idx }));
-    setScopedAttributes(copied);
+    setForm({ ...form, attributes: nextAttrs });
   };
 
   const addAttribute = () => {
@@ -619,117 +563,9 @@ export function CategoriesPage() {
               <Divider />
 
               <Box>
-                <Typography variant="subtitle1" fontWeight={700} mb={1}>
-                  Subcategories ({form.subcategories?.length || 0})
+                <Typography variant="subtitle1" fontWeight={700} mb={1.5}>
+                  Dynamic Fields ({getScopedAttributes().filter((a) => a.isActive !== false).length} active / {getScopedAttributes().length} total)
                 </Typography>
-                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap mb={1.5}>
-                  {(form.subcategories || []).map((sub, sIdx) => (
-                    <Chip
-                      key={sub.slug + sIdx}
-                      label={`${sub.name}${sub.attributes?.length ? ` (${sub.attributes.length})` : ''}${sub.isActive === false ? ' (Off)' : ''}`}
-                      variant={sub.isActive === false ? 'outlined' : 'filled'}
-                      color={fieldScope === sub.slug ? 'primary' : sub.isActive === false ? 'default' : 'secondary'}
-                      onClick={() => {
-                        setEditingSubcatIdx(sIdx);
-                        setFieldScope(sub.slug);
-                        setEditingAttrIdx(null);
-                        setNewSubcat({
-                          name: sub.name || '',
-                          nameTa: sub.nameTa || '',
-                          isActive: sub.isActive !== false,
-                        });
-                      }}
-                      onDelete={() => {
-                        if (fieldScope === sub.slug) setFieldScope('category');
-                        setForm({ ...form, subcategories: form.subcategories.filter((_, i) => i !== sIdx) });
-                      }}
-                    />
-                  ))}
-                </Stack>
-                <Grid container spacing={1.5} alignItems="center" mb={1}>
-                  <Grid size={{ xs: 12, sm: 5 }}>
-                    <TextField
-                      fullWidth
-                      size="small"
-                      label="Subcategory Name"
-                      placeholder="e.g. Excavators, SUV"
-                      error={!!errors.subcatName}
-                      helperText={errors.subcatName}
-                      value={newSubcat.name}
-                      onChange={(e) => {
-                        setErrors({ ...errors, subcatName: '' });
-                        setNewSubcat({ ...newSubcat, name: e.target.value });
-                      }}
-                    />
-                  </Grid>
-                  <Grid size={{ xs: 12, sm: 4 }}>
-                    <TextField
-                      fullWidth
-                      size="small"
-                      label="Tamil Name (optional)"
-                      value={newSubcat.nameTa}
-                      onChange={(e) => setNewSubcat({ ...newSubcat, nameTa: e.target.value })}
-                    />
-                  </Grid>
-                  <Grid size={{ xs: 12, sm: 3 }}>
-                    <Stack direction="row" spacing={1}>
-                      <Button variant="outlined" size="small" onClick={addSubcategory}>
-                        {editingSubcatIdx !== null ? 'Update' : '+ Add'}
-                      </Button>
-                      {editingSubcatIdx !== null && (
-                        <Button
-                          size="small"
-                          onClick={() => {
-                            setEditingSubcatIdx(null);
-                            setNewSubcat({ name: '', nameTa: '', isActive: true });
-                          }}
-                        >
-                          Cancel
-                        </Button>
-                      )}
-                    </Stack>
-                  </Grid>
-                </Grid>
-              </Box>
-
-              <Divider />
-
-              <Box>
-                <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={1.5} mb={1.5}>
-                  <Typography variant="subtitle1" fontWeight={700}>
-                    Dynamic Fields ({getScopedAttributes().filter((a) => a.isActive !== false).length} active / {getScopedAttributes().length} total)
-                  </Typography>
-                  <Stack direction="row" spacing={1} alignItems="center">
-                    <TextField
-                      select
-                      size="small"
-                      label="Configure Fields For"
-                      value={fieldScope}
-                      onChange={(e) => {
-                        setFieldScope(e.target.value);
-                        setEditingAttrIdx(null);
-                      }}
-                      sx={{ minWidth: 220 }}
-                    >
-                      <MenuItem value="category">Category Default Fields</MenuItem>
-                      {(form.subcategories || []).map((sub) => (
-                        <MenuItem key={sub.slug} value={sub.slug}>
-                          Product: {sub.name} ({sub.attributes?.length || 0} fields)
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                    {fieldScope !== 'category' && (
-                      <Button size="small" variant="outlined" onClick={copyCategoryFieldsToSub}>
-                        Copy Category Fields
-                      </Button>
-                    )}
-                  </Stack>
-                </Stack>
-                {fieldScope !== 'category' && getScopedAttributes().length === 0 && (
-                  <Alert severity="info" sx={{ mb: 1.5 }}>
-                    No product-specific fields set yet for this product — it currently inherits the Category Default Fields. Add fields below or click &quot;Copy Category Fields&quot; to customize!
-                  </Alert>
-                )}
                 <Stack spacing={1} mb={2}>
                   {getScopedAttributes().map((a, idx) => {
                     const attrEnabled = a.isActive !== false;

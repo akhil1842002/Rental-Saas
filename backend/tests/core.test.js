@@ -35,6 +35,19 @@ test('Equipment supports customPaise rate for custom rental units', () => {
   assert.equal(eq.rates.customPaise, 450000);
 });
 
+test('Equipment toObject with flattenMaps preserves dynamic attributes in JSON', () => {
+  const eq = new Equipment({
+    businessId: new mongoose.Types.ObjectId(),
+    name: 'JCB 3DX',
+    categorySlug: 'construction-equipment',
+    attributes: { fuelType: 'Diesel', enginePowerHp: '76', operatorIncluded: true },
+  });
+  const serialized = JSON.parse(JSON.stringify(eq.toObject({ flattenMaps: true })));
+  assert.equal(serialized.attributes.fuelType, 'Diesel');
+  assert.equal(serialized.attributes.enginePowerHp, '76');
+  assert.equal(serialized.attributes.operatorIncluded, true);
+});
+
 test('Booking supports fractional duration and partial-quantity returns', () => {
   const bizId = new mongoose.Types.ObjectId();
   const custId = new mongoose.Types.ObjectId();

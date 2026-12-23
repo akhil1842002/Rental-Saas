@@ -101,6 +101,16 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const [showAddCharge, setShowAddCharge] = useState(false);
   const [editingChargeId, setEditingChargeId] = useState(null);
   const [chargeForm, setChargeForm] = useState({ label: '', amountRupees: '', staffPayoutRupees: '', staffId: '', staffName: '' });
+  const [showAddExpense, setShowAddExpense] = useState(false);
+  const [bkExpSaving, setBkExpSaving] = useState(false);
+  const [bkExpForm, setBkExpForm] = useState({
+    _editId: null,
+    category: 'fuel',
+    title: '',
+    amountRupees: '',
+    expenseDate: toYMD(new Date()),
+    notes: '',
+  });
   const [staffList, setStaffList] = useState([]);
   const [chargeStaffPickerOpen, setChargeStaffPickerOpen] = useState(false);
   const [showExtend, setShowExtend] = useState(false);
@@ -115,6 +125,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   const openBookingDetail = async (b) => {
     setShowAddCharge(false);
+    setShowAddExpense(false);
     setShowExtend(false);
     setEditingChargeId(null);
     setChargeForm({ label: '', amountRupees: '', staffPayoutRupees: '', staffId: '', staffName: '' });
@@ -411,7 +422,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             checklistPassed: true,
             notes: '',
           });
-          showAlert({ title: 'Dispatched', message: 'Booking marked as active rental', type: 'success' });
           onMutated?.();
           load(true);
         } catch (err) {
@@ -465,6 +475,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         checklistPassed: true,
         ...(itemReturns.length > 0 ? { itemReturns } : {}),
       });
+      const returnedId = returnTarget._id;
       setReturnTarget(null);
       const isCompleted = res.data?.booking?.status === 'completed';
       showAlert({
@@ -474,6 +485,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           : 'Returned quantities recorded; remaining items stay active',
         type: 'success',
       });
+      if (detailData?.booking?._id === returnedId) {
+        openBookingDetail({ _id: returnedId });
+      }
       onMutated?.();
       load();
     } catch (err) {
@@ -517,7 +531,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       onConfirm: async () => {
         try {
           await api.post(`/bookings/${b._id}/confirm`);
-          showAlert({ title: 'Confirmed', message: `${b.bookingNumber} is now confirmed`, type: 'success' });
           onMutated?.();
           load();
         } catch (err) {
@@ -536,7 +549,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       onConfirm: async () => {
         try {
           await api.post(`/bookings/${b._id}/cancel`);
-          showAlert({ title: 'Cancelled', message: `${b.bookingNumber} has been cancelled`, type: 'success' });
           onMutated?.();
           load();
         } catch (err) {
@@ -978,7 +990,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             </TouchableOpacity>
           </View>
           <ScrollView contentContainerStyle={{ padding: 18 }}>
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Amount (₹)</Text>
+            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Amount (₹) *</Text>
             <TextInput
               style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
               keyboardType="numeric"
@@ -1185,13 +1197,16 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                               >
                                 <Text style={{ color: themeColors.textMuted, fontWeight: '600' }}>None (General Charge)</Text>
                               </TouchableOpacity>
-                              {staffList.map((m) => {
+                              {staffList.filter((m) => !m.excludeFromBookingStaff).map((m) => {
                                 const sName = m.userId?.name || 'Staff';
                                 const rNames = (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ');
+                                const isInactive = m.status === 'inactive' || m.status === 'suspended';
                                 return (
                                   <TouchableOpacity
                                     key={m._id}
+                                    disabled={isInactive}
                                     onPress={() => {
+                                      if (isInactive) return;
                                       setChargeForm((p) => ({
                                         ...p,
                                         staffId: m._id,
@@ -1200,12 +1215,37 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                       }));
                                       setChargeStaffPickerOpen(false);
                                     }}
-                                    style={{ paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: themeColors.border, flexDirection: 'row', justifyContent: 'space-between' }}
+                                    style={{
+                                      paddingVertical: 11,
+                                      borderBottomWidth: 1,
+                                      borderBottomColor: themeColors.border,
+                                      flexDirection: 'row',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      opacity: isInactive ? 0.5 : 1,
+                                    }}
                                   >
                                     <Text style={{ color: themeColors.text, fontWeight: '700' }}>{sName}</Text>
-                                    <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
-                                      {m.isOwner ? 'Owner' : rNames || 'Staff'}
-                                    </Text>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                      {isInactive && (
+                                        <Text
+                                          style={{
+                                            color: themeColors.danger,
+                                            fontSize: 11,
+                                            fontWeight: '800',
+                                            backgroundColor: themeColors.dangerLight,
+                                            paddingHorizontal: 6,
+                                            paddingVertical: 2,
+                                            borderRadius: 6,
+                                          }}
+                                        >
+                                          Inactive
+                                        </Text>
+                                      )}
+                                      <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
+                                        {m.isOwner ? 'Owner' : rNames || 'Staff'}
+                                      </Text>
+                                    </View>
                                   </TouchableOpacity>
                                 );
                               })}
@@ -1222,7 +1262,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       />
                       <TextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
-                        placeholder="Customer Charge Amount (₹)"
+                        placeholder="Customer Charge Amount (₹) *"
                         placeholderTextColor={themeColors.textMuted}
                         keyboardType="numeric"
                         value={chargeForm.amountRupees}
@@ -1356,18 +1396,42 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     </View>
                   )}
 
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
                     {['quotation', 'confirmed'].includes(bk.status) && (
                       <TouchableOpacity
-                        style={[styles.submitBtn, { flex: 1, backgroundColor: themeColors.primary, marginTop: 0, paddingVertical: 11 }]}
+                        style={[styles.submitBtn, { flexGrow: 1, minWidth: 120, backgroundColor: themeColors.primary, marginTop: 0, paddingVertical: 11 }]}
                         onPress={() => openEditBooking(bk)}
                       >
                         <Text style={[styles.submitText, { fontSize: 13 }]}>Edit Booking</Text>
                       </TouchableOpacity>
                     )}
+                    {['active', 'dispatched'].includes(bk.status) && (
+                      <TouchableOpacity
+                        style={[styles.submitBtn, { flexGrow: 1, minWidth: 110, backgroundColor: colors.warning, marginTop: 0, paddingVertical: 11 }]}
+                        onPress={() => {
+                          const initQty = {};
+                          (bk.items || []).forEach((it) => {
+                            const rem = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
+                            initQty[String(it.equipmentId?._id || it.equipmentId)] = String(rem);
+                          });
+                          setReturnQtyMap(initQty);
+                          setReturnForm({
+                            endMeter: '',
+                            condition: 'good',
+                            damageRupees: '',
+                            lateRupees: '',
+                            depositDeductRupees: '',
+                          });
+                          setDetailData(null);
+                          setReturnTarget(bk);
+                        }}
+                      >
+                        <Text style={[styles.submitText, { fontSize: 13 }]}>{t.returnItem}</Text>
+                      </TouchableOpacity>
+                    )}
                     {['confirmed', 'dispatched', 'active'].includes(bk.status) && (
                       <TouchableOpacity
-                        style={[styles.submitBtn, { flex: 1, backgroundColor: themeColors.secondary, marginTop: 0, paddingVertical: 11 }]}
+                        style={[styles.submitBtn, { flexGrow: 1, minWidth: 120, backgroundColor: themeColors.secondary, marginTop: 0, paddingVertical: 11 }]}
                         onPress={() => setShowExtend((prev) => !prev)}
                       >
                         <Text style={[styles.submitText, { fontSize: 13 }]}>
@@ -1376,7 +1440,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       </TouchableOpacity>
                     )}
                     <TouchableOpacity
-                      style={[styles.submitBtn, { flex: 1, backgroundColor: '#0F172A', marginTop: 0, paddingVertical: 11 }]}
+                      style={[styles.submitBtn, { flexGrow: 1, minWidth: 110, backgroundColor: '#0F172A', marginTop: 0, paddingVertical: 11 }]}
                       onPress={() => setInvoicePreviewBk(bk)}
                     >
                       <Text style={[styles.submitText, { fontSize: 13 }]}>{t.pdfInvoice}</Text>
@@ -1388,6 +1452,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       <DatePickerField
                         label="New Return Date *"
                         value={extendForm.newEndDateStr}
+                        minDate={toYMD(new Date())}
                         onChange={(v) => setExtendForm((p) => ({ ...p, newEndDateStr: v }))}
                         themeColors={themeColors}
                       />
@@ -1447,6 +1512,212 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     ))}
                   </View>
                 )}
+
+                <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+                  <View style={[styles.rowBetween, { marginBottom: 8 }]}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(15) }]}>
+                        Booking Expenses (Owner Cost)
+                      </Text>
+                      <Text style={{ color: themeColors.textMuted, fontSize: fs(11) }}>
+                        Your petrol/delivery cost — does not bill the customer
+                      </Text>
+                    </View>
+                    {bk.status !== 'cancelled' && (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setBkExpForm({
+                            _editId: null,
+                            category: 'fuel',
+                            title: '',
+                            amountRupees: '',
+                            expenseDate: toYMD(new Date()),
+                            notes: '',
+                          });
+                          setShowAddExpense((v) => !v);
+                        }}
+                      >
+                        <Text style={{ color: '#EA580C', fontWeight: '700', fontSize: 13 }}>
+                          {showAddExpense ? 'Cancel' : '+ Add Expense'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  {showAddExpense && (
+                    <View style={{ backgroundColor: themeColors.bg, padding: 10, borderRadius: 10, marginBottom: 10 }}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                        {[
+                          { key: 'fuel', label: 'Fuel' },
+                          { key: 'spares', label: 'Spares' },
+                          { key: 'transport', label: 'Transport' },
+                          { key: 'shop', label: 'Shop' },
+                          { key: 'other', label: 'Other' },
+                        ].map((c) => {
+                          const active = bkExpForm.category === c.key;
+                          return (
+                            <TouchableOpacity
+                              key={c.key}
+                              onPress={() => setBkExpForm((p) => ({ ...p, category: c.key }))}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 14,
+                                borderWidth: 1,
+                                backgroundColor: active ? '#EA580C' : themeColors.card,
+                                borderColor: active ? '#EA580C' : themeColors.border,
+                              }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#fff' : themeColors.text }}>
+                                {c.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
+                        placeholder="Expense Title * (e.g. Delivery Petrol)"
+                        placeholderTextColor={themeColors.textMuted}
+                        value={bkExpForm.title}
+                        onChangeText={(v) => setBkExpForm((p) => ({ ...p, title: v }))}
+                      />
+                      <TextInput
+                        style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
+                        placeholder="Amount (₹) *"
+                        placeholderTextColor={themeColors.textMuted}
+                        keyboardType="numeric"
+                        value={bkExpForm.amountRupees}
+                        onChangeText={(v) => setBkExpForm((p) => ({ ...p, amountRupees: v }))}
+                      />
+                      <DatePickerField
+                        label="Expense Date *"
+                        value={bkExpForm.expenseDate}
+                        onChange={(v) => setBkExpForm((p) => ({ ...p, expenseDate: v }))}
+                        themeColors={themeColors}
+                      />
+                      <TextInput
+                        style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginTop: 8, marginBottom: 8 }]}
+                        placeholder="Notes (optional)"
+                        placeholderTextColor={themeColors.textMuted}
+                        value={bkExpForm.notes}
+                        onChangeText={(v) => setBkExpForm((p) => ({ ...p, notes: v }))}
+                      />
+                      <TouchableOpacity
+                        disabled={bkExpSaving}
+                        style={[styles.submitBtn, { backgroundColor: '#EA580C', marginTop: 2, paddingVertical: 11, opacity: bkExpSaving ? 0.6 : 1 }]}
+                        onPress={async () => {
+                          const title = bkExpForm.title.trim();
+                          const amt = Number(bkExpForm.amountRupees || 0);
+                          if (title.length < 2) {
+                            showAlert({ title: 'Title Required', message: 'Enter an expense title (at least 2 characters).', type: 'error' });
+                            return;
+                          }
+                          if (!amt || amt <= 0) {
+                            showAlert({ title: 'Amount Required', message: 'Enter a valid expense amount greater than 0.', type: 'error' });
+                            return;
+                          }
+                          setBkExpSaving(true);
+                          try {
+                            const payload = {
+                              category: bkExpForm.category,
+                              title,
+                              amountPaise: Math.round(amt * 100),
+                              expenseDate: bkExpForm.expenseDate ? new Date(`${bkExpForm.expenseDate}T12:00:00`).toISOString() : new Date().toISOString(),
+                              notes: bkExpForm.notes.trim(),
+                            };
+                            if (bkExpForm._editId) {
+                              await api.patch(`/expenses/${bkExpForm._editId}`, payload);
+                            } else {
+                              await api.post('/expenses', { ...payload, bookingId: bk._id });
+                            }
+                            setShowAddExpense(false);
+                            await openBookingDetail(bk);
+                            onMutated?.();
+                          } catch (err) {
+                            showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save expense', type: 'error' });
+                          } finally {
+                            setBkExpSaving(false);
+                          }
+                        }}
+                      >
+                        <Text style={[styles.submitText, { fontSize: 14 }]}>
+                          {bkExpSaving ? 'Saving...' : bkExpForm._editId ? 'Update Expense' : 'Save Expense'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {(detailData.expenses || []).length === 0 ? (
+                    <Text style={{ color: themeColors.textMuted, fontSize: fs(12) }}>No booking expenses added yet.</Text>
+                  ) : (
+                    <>
+                      {(detailData.expenses || []).map((ex) => (
+                        <View
+                          key={ex._id}
+                          style={[
+                            styles.rowBetween,
+                            { paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: themeColors.border },
+                          ]}
+                        >
+                          <View style={{ flex: 1, paddingRight: 8 }}>
+                            <Text style={{ color: themeColors.text, fontWeight: '700', fontSize: fs(13) }}>{ex.title}</Text>
+                            <Text style={{ color: themeColors.textMuted, fontSize: fs(11) }}>
+                              {ex.category} • {formatDate(ex.expenseDate)}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <Text style={{ color: '#EA580C', fontWeight: '800', fontSize: fs(13) }}>
+                              {formatINR(ex.amountPaise)}
+                            </Text>
+                            <TouchableOpacity
+                              onPress={() => {
+                                const d = ex.expenseDate ? new Date(ex.expenseDate) : new Date();
+                                const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                                setBkExpForm({
+                                  _editId: ex._id,
+                                  category: ex.category || 'fuel',
+                                  title: ex.title || '',
+                                  amountRupees: String(Math.round((ex.amountPaise || 0) / 100)),
+                                  expenseDate: ymd,
+                                  notes: ex.notes || '',
+                                });
+                                setShowAddExpense(true);
+                              }}
+                            >
+                              <Ionicons name="create-outline" size={16} color={themeColors.primary} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() =>
+                                showConfirm({
+                                  title: 'Delete Expense?',
+                                  message: `Remove "${ex.title}" (${formatINR(ex.amountPaise)})?`,
+                                  confirmText: 'Delete',
+                                  danger: true,
+                                  onConfirm: async () => {
+                                    await api.delete(`/expenses/${ex._id}`);
+                                    await openBookingDetail(bk);
+                                    onMutated?.();
+                                  },
+                                })
+                              }
+                            >
+                              <Ionicons name="trash-outline" size={16} color={themeColors.danger} />
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ))}
+                      <View style={[styles.rowBetween, { marginTop: 8 }]}>
+                        <Text style={{ color: themeColors.textMuted, fontWeight: '700', fontSize: fs(12) }}>
+                          Total Booking Expenses
+                        </Text>
+                        <Text style={{ color: '#EA580C', fontWeight: '800', fontSize: fs(13) }}>
+                          {formatINR((detailData.expenses || []).reduce((acc, e) => acc + (e.amountPaise || 0), 0))}
+                        </Text>
+                      </View>
+                    </>
+                  )}
+                </View>
 
                 {(bk.dispatchInfo?.dispatchedAt || ri.returnedAt) && (
                   <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>

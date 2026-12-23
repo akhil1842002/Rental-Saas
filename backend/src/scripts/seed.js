@@ -918,169 +918,26 @@ async function seed() {
       createdBy: owner1._id,
     });
 
-    const jcb = await Equipment.create({
-      businessId: biz1._id,
-      name: 'JCB 3DX Backhoe Loader',
-      categorySlug: 'construction-equipment',
-      subcategorySlug: 'jcb',
-      brand: 'JCB',
-      model: '3DX EcoXcellence',
-      trackingType: 'serialized',
-      rates: { hourlyPaise: 120000, dailyPaise: 900000 },
-      defaultUnit: 'hour',
-      securityDepositPaise: 500000,
-      operatorRequired: true,
-    });
-
-    const jcb1 = await EquipmentAsset.create({
-      businessId: biz1._id,
-      equipmentId: jcb._id,
-      assetCode: 'JCB-001',
-      registrationNumber: 'TN 74 AB 4521',
-      meterReading: 1420,
-      status: 'available',
-    });
-
-    await EquipmentAsset.create({
-      businessId: biz1._id,
-      equipmentId: jcb._id,
-      assetCode: 'JCB-002',
-      registrationNumber: 'TN 74 AC 8812',
-      meterReading: 980,
-      status: 'available',
-    });
-
-    const chairs = await Equipment.create({
-      businessId: biz1._id,
-      name: 'Plastic Event Chairs',
-      categorySlug: 'event-function',
-      subcategorySlug: 'chairs-tables',
-      brand: 'Supreme',
-      trackingType: 'quantity',
-      totalQuantity: 250,
-      rates: { dailyPaise: 1500, quantityPaise: 1500 },
-      defaultUnit: 'quantity',
-      securityDepositPaise: 100000,
-    });
-
-    const cust1 = await Customer.create({
-      businessId: biz1._id,
-      name: 'Rajan Contractors',
-      phone: '9443112233',
-      customerType: 'contractor',
-      town: 'Kaliakkavilai',
-      outstandingPaise: 460000,
-      totalBookings: 1,
-    });
-
-    const cust2 = await Customer.create({
-      businessId: biz1._id,
-      name: 'Selvam Events',
-      phone: '9442233445',
-      customerType: 'business',
-      town: 'Kuzhithurai',
-      outstandingPaise: 0,
-      totalBookings: 1,
-    });
-
-    const start1 = new Date();
-    const end1 = new Date(start1.getTime() + 8 * 3600 * 1000);
-    const bk1 = await Booking.create({
-      businessId: biz1._id,
-      bookingNumber: 'BK-1001',
-      customerId: cust1._id,
-      customerName: cust1.name,
-      customerPhone: cust1.phone,
-      items: [
-        {
-          equipmentId: jcb._id,
-          equipmentName: jcb.name,
-          assetId: jcb1._id,
-          assetCode: jcb1.assetCode,
-          quantity: 1,
-          rentalUnit: 'hour',
-          duration: 8,
-          unitRatePaise: 120000,
-          lineTotalPaise: 960000,
-        },
-      ],
-      startDate: start1,
-      endDate: end1,
-      deliveryMode: 'delivery',
-      siteLocation: 'Kaliakkavilai Bypass Site',
-      operatorRequired: true,
-      assignedOperator: 'Mani',
-      pricing: {
-        rentalSubtotalPaise: 960000,
-        totalAmountPaise: 960000,
-        securityDepositPaise: 500000,
-        advancePaidPaise: 500000,
-        paidAmountPaise: 500000,
-        balancePaise: 460000,
+    await Customer.create([
+      {
+        businessId: biz1._id,
+        name: 'Rajan Contractors',
+        phone: '9443112233',
+        customerType: 'contractor',
+        town: 'Kaliakkavilai',
+        outstandingPaise: 0,
+        totalBookings: 0,
       },
-      status: 'confirmed',
-      createdBy: owner1._id,
-    });
-
-    const inv1 = await Invoice.create({
-      businessId: biz1._id,
-      invoiceNumber: 'INV-1001',
-      bookingId: bk1._id,
-      customerId: cust1._id,
-      customerName: cust1.name,
-      customerPhone: cust1.phone,
-      subtotalPaise: 960000,
-      totalPaise: 960000,
-      paidPaise: 500000,
-      balancePaise: 460000,
-      status: 'partial',
-    });
-
-    await Payment.create({
-      businessId: biz1._id,
-      bookingId: bk1._id,
-      invoiceId: inv1._id,
-      customerId: cust1._id,
-      amountPaise: 500000,
-      paymentType: 'advance',
-      method: 'upi',
-      referenceNumber: 'UPI-452189',
-      receivedBy: owner1._id,
-    });
-
-    // Second booking for chairs
-    const start2 = new Date(Date.now() + 86400000);
-    const end2 = new Date(Date.now() + 2 * 86400000);
-    await Booking.create({
-      businessId: biz1._id,
-      bookingNumber: 'BK-1002',
-      customerId: cust2._id,
-      customerName: cust2.name,
-      customerPhone: cust2.phone,
-      items: [
-        {
-          equipmentId: chairs._id,
-          equipmentName: chairs.name,
-          quantity: 100,
-          rentalUnit: 'quantity',
-          duration: 1,
-          unitRatePaise: 1500,
-          lineTotalPaise: 150000,
-        },
-      ],
-      startDate: start2,
-      endDate: end2,
-      pricing: {
-        rentalSubtotalPaise: 150000,
-        totalAmountPaise: 150000,
-        securityDepositPaise: 100000,
-        advancePaidPaise: 150000,
-        paidAmountPaise: 150000,
-        balancePaise: 0,
+      {
+        businessId: biz1._id,
+        name: 'Selvam Events',
+        phone: '9442233445',
+        customerType: 'business',
+        town: 'Kuzhithurai',
+        outstandingPaise: 0,
+        totalBookings: 0,
       },
-      status: 'confirmed',
-      createdBy: owner1._id,
-    });
+    ]);
 
     await Branch.create([
       {
@@ -1102,21 +959,6 @@ async function seed() {
         isMain: false,
       },
     ]);
-
-    await MaintenanceRecord.create({
-      businessId: biz1._id,
-      equipmentId: jcb._id,
-      assetId: jcb1._id,
-      recordType: 'scheduled',
-      title: '1500-Hour Hydraulic Oil & Filter Service',
-      description: 'Routine engine oil + hydraulic filter replacement',
-      priority: 'medium',
-      serviceProvider: 'Kumari JCB Service Center',
-      costPaise: 450000,
-      status: 'completed',
-      completedDate: new Date(),
-      createdBy: owner1._id,
-    });
 
     await SupportTicket.create({
       ticketNumber: 'TKT-101',

@@ -8,7 +8,9 @@
   "scripts": {
     "dev:backend": "npm --workspace=backend run dev",
     "dev:admin": "npm --workspace=admin-app run dev",
-    "dev:mobile": "npm --prefix owner-mobile start",
+    "dev:mobile": "npm --prefix owner-mobile run android:dev",
+    "build:apk": "npm --prefix owner-mobile run build:apk",
+    "build:aab": "npm --prefix owner-mobile run build:aab",
     "build:admin": "npm --workspace=admin-app run build",
     "test:backend": "npm --workspace=backend test",
     "seed": "npm --workspace=backend run seed"

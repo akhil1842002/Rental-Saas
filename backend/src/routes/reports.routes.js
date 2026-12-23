@@ -2,6 +2,7 @@ import { Booking } from '../models/Booking.js';
 import { Customer } from '../models/Customer.js';
 import { Equipment } from '../models/Equipment.js';
 import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
+import { Expense } from '../models/Expense.js';
 import { Payment } from '../models/Payment.js';
 import { StaffSalary } from '../models/StaffSalary.js';
 import { requirePermission } from '../middleware/auth.js';
@@ -48,7 +49,7 @@ export async function reportsRoutes(app) {
           }
         : {};
 
-    const [allBookings, payments, equipmentList, customers, maintenance, staffSalaries] = await Promise.all([
+    const [allBookings, payments, equipmentList, customers, maintenance, staffSalaries, expenses] = await Promise.all([
       Booking.find({
         businessId,
         ...bookingDateFilter,
@@ -67,6 +68,10 @@ export async function reportsRoutes(app) {
         businessId,
         ...dateFilter('paidDate'),
       }).select('staffId staffName amountPaise paidDate payoutType note createdAt'),
+      Expense.find({
+        businessId,
+        ...dateFilter('expenseDate'),
+      }).select('category title amountPaise expenseDate createdAt'),
     ]);
 
     const now = new Date();
@@ -181,7 +186,8 @@ export async function reportsRoutes(app) {
       staffSalariesPaise += s.amountPaise || 0;
     }
 
-    const netProfitPaise = collectedPaise - maintenanceCostPaise - staffChargesPaise - staffSalariesPaise;
+    const expensesCostPaise = expenses.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
+    const netProfitPaise = collectedPaise - maintenanceCostPaise - staffChargesPaise - staffSalariesPaise - expensesCostPaise;
     const spanDays = start && end ? Math.ceil((end.getTime() - start.getTime()) / 86400000) : 365;
     const byMonth = period === 'year' || period === 'all' || spanDays > 45;
     const bucketMap = new Map();
@@ -194,7 +200,7 @@ export async function reportsRoutes(app) {
         const label = byMonth
           ? d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
           : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-        bucketMap.set(key, { key, label, bookings: 0, billedPaise: 0, collectedPaise: 0, maintenancePaise: 0, staffPaise: 0, salaryPaise: 0, netPaise: 0 });
+        bucketMap.set(key, { key, label, bookings: 0, billedPaise: 0, collectedPaise: 0, maintenancePaise: 0, expensesPaise: 0, staffPaise: 0, salaryPaise: 0, netPaise: 0 });
       }
       return bucketMap.get(key);
     };
@@ -234,8 +240,12 @@ export async function reportsRoutes(app) {
       const row = getBucket(s.paidDate || s.createdAt);
       row.salaryPaise += s.amountPaise || 0;
     }
+    for (const ex of expenses) {
+      const row = getBucket(ex.expenseDate || ex.createdAt);
+      row.expensesPaise += ex.amountPaise || 0;
+    }
     const periodBreakdown = Array.from(bucketMap.values())
-      .map((r) => ({ ...r, netPaise: r.collectedPaise - r.maintenancePaise - r.staffPaise - r.salaryPaise }))
+      .map((r) => ({ ...r, netPaise: r.collectedPaise - r.maintenancePaise - r.expensesPaise - r.staffPaise - r.salaryPaise }))
       .sort((a, b) => b.key.localeCompare(a.key));
 
     return {
@@ -255,6 +265,7 @@ export async function reportsRoutes(app) {
         staffChargesPaise,
         staffSalariesPaise,
         maintenanceCostPaise,
+        expensesCostPaise,
         netProfitPaise,
         activeEquipmentCount: equipmentList.length,
       },

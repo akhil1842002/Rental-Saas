@@ -4,6 +4,7 @@ import { Customer } from '../models/Customer.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { Invoice } from '../models/Invoice.js';
 import { Payment } from '../models/Payment.js';
+import { Expense } from '../models/Expense.js';
 import { requirePermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { checkAvailability } from '../utils/availability.js';
@@ -322,7 +323,11 @@ export async function bookingRoutes(app) {
     const payments = await Payment.find({ businessId: req.businessId, bookingId: booking._id }).sort({
       paidAt: -1,
     });
-    return { booking, invoice, payments };
+    const expenses = await Expense.find({ businessId: req.businessId, bookingId: booking._id }).sort({
+      expenseDate: -1,
+      createdAt: -1,
+    });
+    return { booking, invoice, payments, expenses };
   });
 
   app.patch('/bookings/:id', { preHandler: requirePermission('bookings.create') }, async (req) => {

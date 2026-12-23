@@ -38,7 +38,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
   const { business, lang, t, themeColors, fs, setLanguage } = useAuth();
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [data, setData] = useState(null);
-  const [period, setPeriod] = useState('today');
+  const [period, setPeriod] = useState('month');
   const [refreshing, setRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [showAllEquip, setShowAllEquip] = useState(false);
@@ -322,6 +322,13 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
             bg: themeColors.dangerLight,
             icon: 'build-outline',
           },
+          {
+            label: 'Expenses',
+            value: formatINR(stats.expensesCostPaise ?? 0),
+            color: '#EA580C',
+            bg: '#FFEDD5',
+            icon: 'wallet-outline',
+          },
           { label: t.activeRentals, value: stats.activeBookings ?? 0, color: themeColors.secondary, bg: themeColors.secondaryLight, icon: 'calendar-outline' },
           { label: t.availAssets, value: `${stats.availableAssets ?? 0} / ${stats.totalAssets ?? 0}`, color: themeColors.success, bg: themeColors.successLight, icon: 'construct-outline' },
         ].map((kpi) => (
@@ -400,17 +407,17 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
         ))}
       </View>
 
-      <View style={[styles.rowBetween, { marginBottom: 10 }]}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <View style={[styles.secIcon, { backgroundColor: themeColors.successLight }]}>
+      <View style={[styles.rowBetween, { marginBottom: 10, alignItems: 'center' }]}>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, marginRight: 8 }}>
+          <View style={[styles.secIcon, { backgroundColor: themeColors.successLight, flexShrink: 0 }]}>
             <Ionicons name="cube-outline" size={16} color={themeColors.success} />
           </View>
-          <Text style={[styles.sectionTitle, { color: themeColors.success, marginBottom: 0 }]}>
+          <Text style={[styles.sectionTitle, { color: themeColors.success, marginBottom: 0, flexShrink: 1, fontSize: fs(15) }]}>
             {t.equipmentStock} ({equipmentBreakdown.length})
           </Text>
         </View>
         {onViewAllEquipment && (
-          <TouchableOpacity onPress={onViewAllEquipment} style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+          <TouchableOpacity onPress={onViewAllEquipment} style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 }}>
             <Text style={{ color: themeColors.success, fontWeight: '700', fontSize: 13 }}>
               {t.viewAll || 'View All'}
             </Text>
@@ -431,9 +438,11 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
       ) : (
         visibleEquipment.map((eq) => {
           const total = eq.total || 0;
-          const usedCount = (eq.rented || 0) + (eq.reserved || 0) + (eq.maintenance || 0);
+          const rentedCount = (eq.rented || 0) + (eq.reserved || 0);
+          const maintCount = eq.maintenance || 0;
           const availPct = total > 0 ? Math.round((Math.max(0, eq.available || 0) / total) * 100) : 0;
-          const usedPct = total > 0 ? Math.max(0, 100 - availPct) : (usedCount > 0 ? 100 : 0);
+          const maintPct = total > 0 ? Math.round((Math.max(0, maintCount) / total) * 100) : 0;
+          const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct) : (rentedCount > 0 ? 100 : 0);
           const availColor = eq.available > 0 ? themeColors.success : themeColors.danger;
           return (
             <View
@@ -485,12 +494,21 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                     }}
                   />
                 )}
-                {usedPct > 0 && (
+                {rentedPct > 0 && (
                   <View
                     style={{
-                      width: `${usedPct}%`,
+                      width: `${rentedPct}%`,
                       height: '100%',
                       backgroundColor: '#2563EB',
+                    }}
+                  />
+                )}
+                {maintPct > 0 && (
+                  <View
+                    style={{
+                      width: `${maintPct}%`,
+                      height: '100%',
+                      backgroundColor: '#D97706',
                     }}
                   />
                 )}
@@ -498,22 +516,20 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
 
               <View style={styles.equipPills}>
                 <View style={[styles.miniPill, { backgroundColor: themeColors.successLight }]}>
-                  <Text style={[styles.miniPillText, { color: themeColors.success }]}>
-                    {t.availShort}: {eq.available}
+                  <Text style={[styles.miniPillText, { color: '#16A34A' }]}>
+                    ● {t.availShort}: {eq.available}
                   </Text>
                 </View>
-                <View style={[styles.miniPill, { backgroundColor: themeColors.primaryLight }]}>
-                  <Text style={[styles.miniPillText, { color: themeColors.primary }]}>
-                    {t.rentedShort}: {eq.rented}
+                <View style={[styles.miniPill, { backgroundColor: '#DBEAFE' }]}>
+                  <Text style={[styles.miniPillText, { color: '#2563EB' }]}>
+                    ● {t.rentedShort}: {rentedCount}
                   </Text>
                 </View>
-                {eq.maintenance > 0 && (
-                  <View style={[styles.miniPill, { backgroundColor: themeColors.warningLight }]}>
-                    <Text style={[styles.miniPillText, { color: themeColors.warning }]}>
-                      {t.maintShort}: {eq.maintenance}
-                    </Text>
-                  </View>
-                )}
+                <View style={[styles.miniPill, { backgroundColor: themeColors.warningLight }]}>
+                  <Text style={[styles.miniPillText, { color: '#D97706' }]}>
+                    ● {t.maintShort}: {maintCount}
+                  </Text>
+                </View>
               </View>
             </View>
           );
@@ -522,7 +538,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
 
       {dueAlerts.length > 0 && (
         <>
-          <Text style={[styles.sectionTitle, { color: themeColors.danger, marginTop: 8 }]}>
+          <Text style={[styles.sectionTitle, { color: themeColors.danger, marginTop: 8, fontSize: fs(16) }]}>
             {t.dueAlerts} ({dueAlerts.length})
           </Text>
           {dueAlerts.map((b) => {
@@ -540,7 +556,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                 ]}
               >
                 <View style={styles.rowBetween}>
-                  <Text style={[styles.bkNum, { color: themeColors.text }]}>{b.bookingNumber}</Text>
+                  <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(14) }]}>{b.bookingNumber}</Text>
                   <View
                     style={[
                       styles.badge,
@@ -576,19 +592,19 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
 
       {upcomingBookings.length > 0 && (
         <>
-          <View style={[styles.rowBetween, { marginTop: 8, marginBottom: 10 }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <View style={[styles.secIcon, { backgroundColor: themeColors.secondaryLight }]}>
+          <View style={[styles.rowBetween, { marginTop: 8, marginBottom: 10, alignItems: 'center' }]}>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, marginRight: 8 }}>
+              <View style={[styles.secIcon, { backgroundColor: themeColors.secondaryLight, flexShrink: 0 }]}>
                 <Ionicons name="calendar-outline" size={16} color={themeColors.secondary} />
               </View>
-              <Text style={[styles.sectionTitle, { color: themeColors.secondary, marginBottom: 0 }]}>
+              <Text style={[styles.sectionTitle, { color: themeColors.secondary, marginBottom: 0, flexShrink: 1, fontSize: fs(15) }]}>
                 {t.upcomingPickups} ({upcomingBookings.length})
               </Text>
             </View>
             {(onViewUpcomingBookings || onViewAllBookings) && (
               <TouchableOpacity
                 onPress={onViewUpcomingBookings || onViewAllBookings}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 }}
               >
                 <Text style={{ color: themeColors.secondary, fontWeight: '700', fontSize: 13 }}>
                   {t.viewAll || 'View All'}
@@ -612,17 +628,17 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
               ]}
             >
               <View style={styles.rowBetween}>
-                <Text style={[styles.bkNum, { color: themeColors.text }]}>{b.bookingNumber}</Text>
+                <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(14) }]}>{b.bookingNumber}</Text>
                 <View style={[styles.badge, { backgroundColor: themeColors.secondaryLight }]}>
                   <Text style={[styles.badgeText, { color: themeColors.secondary }]}>
-                    {t.pickupLabel}: {formatDate(b.startDate)}
+                    {t.pickupLabel}: {formatDate(b.startDate)} → {formatDate(b.endDate)}
                   </Text>
                 </View>
               </View>
-              <Text style={[styles.customerName, { color: themeColors.text }]}>
+              <Text style={[styles.customerName, { color: themeColors.text, fontSize: fs(15) }]}>
                 {b.customerName} • {b.customerPhone}
               </Text>
-              <Text style={[styles.itemText, { color: themeColors.textMuted }]}>
+              <Text style={[styles.itemText, { color: themeColors.textMuted, fontSize: fs(13) }]}>
                 {(b.items || []).map((i) => `${i.equipmentName} × ${i.quantity}`).join(', ')}
               </Text>
             </View>
@@ -630,17 +646,17 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
         </>
       )}
 
-      <View style={[styles.rowBetween, { marginTop: 8, marginBottom: 10 }]}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <View style={[styles.secIcon, { backgroundColor: themeColors.primaryLight }]}>
+      <View style={[styles.rowBetween, { marginTop: 8, marginBottom: 10, alignItems: 'center' }]}>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, marginRight: 8 }}>
+          <View style={[styles.secIcon, { backgroundColor: themeColors.primaryLight, flexShrink: 0 }]}>
             <Ionicons name="receipt-outline" size={16} color={themeColors.primary} />
           </View>
-          <Text style={[styles.sectionTitle, { color: themeColors.primary, marginBottom: 0 }]}>
+          <Text style={[styles.sectionTitle, { color: themeColors.primary, marginBottom: 0, flexShrink: 1, fontSize: fs(15) }]}>
             {t.recentBookings}
           </Text>
         </View>
         {onViewAllBookings && (
-          <TouchableOpacity onPress={onViewAllBookings} style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+          <TouchableOpacity onPress={onViewAllBookings} style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 }}>
             <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 13 }}>
               {t.viewAll || 'View All'}
             </Text>
@@ -675,7 +691,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
               ]}
             >
               <View style={styles.rowBetween}>
-                <Text style={[styles.bkNum, { color: themeColors.text }]}>{b.bookingNumber}</Text>
+                <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(14) }]}>{b.bookingNumber}</Text>
                 <View style={[styles.badge, { backgroundColor: stStyle.bg }]}>
                   <Text style={[styles.badgeText, { color: stStyle.text }]}>{b.status.toUpperCase()}</Text>
                 </View>
@@ -684,7 +700,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
               <Text style={[styles.itemText, { color: themeColors.textMuted }]}>{b.items?.[0]?.equipmentName || '-'}</Text>
               <View style={[styles.rowBetween, { marginTop: 8 }]}>
                 <Text style={[styles.dateText, { color: themeColors.textMuted }]}>
-                  {formatDate(b.startDate)} • {formatDateTime(b.createdAt || b.startDate)}
+                  {formatDate(b.startDate)} → {formatDate(b.endDate)}
                 </Text>
                 <Text style={[styles.amountText, { color: themeColors.text }]}>
                   {formatINR(b.pricing?.totalAmountPaise)} • Bal {formatINR(b.pricing?.balancePaise)}

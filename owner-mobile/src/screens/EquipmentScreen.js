@@ -37,6 +37,9 @@ export function EquipmentScreen({ refreshKey }) {
   const [refreshing, setRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [openAdd, setOpenAdd] = useState(false);
   const [openBulk, setOpenBulk] = useState(false);
   const [bulkCsvText, setBulkCsvText] = useState('');
@@ -53,6 +56,7 @@ export function EquipmentScreen({ refreshKey }) {
   const [editCustomFields, setEditCustomFields] = useState([]);
   const [editErrors, setEditErrors] = useState({});
   const [newAssetCode, setNewAssetCode] = useState('');
+  const [editingAssetId, setEditingAssetId] = useState(null);
 
   const [categorySlug, setCategorySlug] = useState('');
   const [subcategorySlug, setSubcategorySlug] = useState('');
@@ -140,9 +144,19 @@ export function EquipmentScreen({ refreshKey }) {
       .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
   };
 
+  const isAttrHiddenForTracking = (key, trackingVal) => {
+    const raw = String(trackingVal || '').toLowerCase();
+    const isBulk = raw.includes('bulk') || raw === 'quantity';
+    const isIndividual = raw.includes('individual') || raw === 'serialized';
+    if (isIndividual && key === 'totalQuantity') return true;
+    if (isBulk && ['machineCode', 'registrationNumber', 'serialNumber', 'assetCode'].includes(key)) return true;
+    return false;
+  };
+
   const validateDynamicAttrs = (category, subSlug, values, nextErrors) => {
     for (const attr of getEffectiveAttributes(category, subSlug)) {
       if (!attr.required) continue;
+      if (isAttrHiddenForTracking(attr.key, values.trackingType)) continue;
       const val = values[attr.key];
       const missing = Array.isArray(val)
         ? val.length === 0
@@ -167,17 +181,27 @@ export function EquipmentScreen({ refreshKey }) {
     return Object.keys(nextErrors).length === 0;
   };
 
+  const mergePendingCustomField = (list) => {
+    if (newCustomLabel.trim() && newCustomValue.trim()) {
+      const label = newCustomLabel.trim();
+      const key = label.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+      return [...list, { key, label, value: newCustomValue.trim() }];
+    }
+    return list;
+  };
+
   const handleAdd = async (keepOpen = false) => {
     if (!validate() || saving) return;
     setSaving(true);
     try {
+      const finalCustomFields = mergePendingCustomField(customFields);
       const res = await api.post('/equipment', {
         branchId: branchId || null,
         categorySlug,
         subcategorySlug,
         defaultUnit: selectedCategory?.enabledRentalUnits?.[0] || 'day',
         attributes: attrValues,
-        customFields,
+        customFields: finalCustomFields,
       });
       setSubcategorySlug('');
       setAttrValues({});
@@ -229,6 +253,12 @@ export function EquipmentScreen({ refreshKey }) {
     if (!prefilled.customRate && eq.rates?.customPaise > 0) {
       prefilled.customRate = String(Math.round(eq.rates.customPaise / 100));
     }
+    if (!prefilled.custom_rate && eq.rates?.customPaise > 0) {
+      prefilled.custom_rate = String(Math.round(eq.rates.customPaise / 100));
+    }
+    if (!prefilled.quantityRate && eq.rates?.quantityPaise > 0) {
+      prefilled.quantityRate = String(Math.round(eq.rates.quantityPaise / 100));
+    }
     if (!prefilled.weeklyRate && eq.rates?.weeklyPaise > 0) {
       prefilled.weeklyRate = String(Math.round(eq.rates.weeklyPaise / 100));
     }
@@ -238,11 +268,26 @@ export function EquipmentScreen({ refreshKey }) {
     if (!prefilled.perAcreRate && eq.rates?.acrePaise > 0) {
       prefilled.perAcreRate = String(Math.round(eq.rates.acrePaise / 100));
     }
+    if (!prefilled.brand && eq.brand) prefilled.brand = eq.brand;
+    if (!prefilled.model && eq.model) prefilled.model = eq.model;
+    if (!prefilled.description && eq.description) prefilled.description = eq.description;
+    if (prefilled.operatorIncluded === undefined && eq.operatorRequired !== undefined) {
+      prefilled.operatorIncluded = !!eq.operatorRequired;
+    }
+    if (prefilled.fuelIncluded === undefined && eq.fuelIncluded !== undefined) {
+      prefilled.fuelIncluded = !!eq.fuelIncluded;
+    }
     if (!prefilled.machineCode && eq.assets?.[0]?.assetCode) {
       prefilled.machineCode = eq.assets[0].assetCode;
     }
     if (!prefilled.registrationNumber && eq.assets?.[0]?.assetCode) {
       prefilled.registrationNumber = eq.assets[0].assetCode;
+    }
+    if (!prefilled.assetCode && eq.assets?.[0]?.assetCode) {
+      prefilled.assetCode = eq.assets[0].assetCode;
+    }
+    if (!prefilled.serialNumber && eq.assets?.[0]?.serialNumber) {
+      prefilled.serialNumber = eq.assets[0].serialNumber;
     }
     setEditAttrValues(prefilled);
     setEditCustomFields(Array.isArray(eq.customFields) ? eq.customFields.map((f) => ({ ...f })) : []);
@@ -250,6 +295,7 @@ export function EquipmentScreen({ refreshKey }) {
     setNewCustomValue('');
     setEditErrors({});
     setNewAssetCode('');
+    setEditingAssetId(null);
   };
 
   const closeEditModal = () => {
@@ -269,16 +315,22 @@ export function EquipmentScreen({ refreshKey }) {
 
     setSaving(true);
     try {
+      const finalEditCustomFields = mergePendingCustomField(editCustomFields);
       const res = await api.patch(`/equipment/${editTarget._id}`, {
         branchId: editForm.branchId || null,
         subcategorySlug: editForm.subcategorySlug || '',
         attributes: editAttrValues,
-        customFields: editCustomFields,
+        customFields: finalEditCustomFields,
       });
       const updatedEq = res.data?.equipment;
       if (updatedEq) {
         setSessionAdded((prev) => prev.map((x) => (x._id === updatedEq._id ? updatedEq : x)));
+        setItems((prev) =>
+          prev.map((x) => (x._id === updatedEq._id ? { ...x, ...updatedEq } : x))
+        );
       }
+      setNewCustomLabel('');
+      setNewCustomValue('');
       closeEditModal();
       showAlert({ title: 'Updated', message: 'Equipment updated successfully', type: 'success' });
       load();
@@ -297,19 +349,69 @@ export function EquipmentScreen({ refreshKey }) {
     }
     setSaving(true);
     try {
-      await api.post(`/equipment/${editTarget._id}/assets`, {
-        assetCode: newAssetCode.trim(),
-        status: 'available',
-      });
-      setNewAssetCode('');
-      setEditTarget(null);
-      showAlert({ title: 'Asset Added', message: 'New unit added to equipment', type: 'success' });
-      load();
+      if (editingAssetId) {
+        const res = await api.patch(`/assets/${editingAssetId}`, {
+          assetCode: newAssetCode.trim(),
+        });
+        const updatedAsset = res.data?.asset;
+        if (updatedAsset) {
+          setEditTarget((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  assets: (prev.assets || []).map((a) => (a._id === editingAssetId ? updatedAsset : a)),
+                }
+              : prev
+          );
+        }
+        setEditingAssetId(null);
+        setNewAssetCode('');
+        load();
+      } else {
+        const res = await api.post(`/equipment/${editTarget._id}/assets`, {
+          assetCode: newAssetCode.trim(),
+          status: 'available',
+        });
+        const created = res.data?.asset;
+        if (created) {
+          setEditTarget((prev) =>
+            prev ? { ...prev, assets: [...(prev.assets || []), created] } : prev
+          );
+        }
+        setNewAssetCode('');
+        load();
+      }
     } catch (err) {
-      showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not add asset', type: 'error' });
+      showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save asset unit', type: 'error' });
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDeleteAsset = (asset) => {
+    showConfirm({
+      title: 'Delete Unit?',
+      message: `Delete serialized unit "${asset.assetCode}"? Allowed only when it has no active or confirmed bookings.`,
+      confirmText: 'Delete',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/assets/${asset._id}`);
+          setEditTarget((prev) =>
+            prev
+              ? { ...prev, assets: (prev.assets || []).filter((a) => a._id !== asset._id) }
+              : prev
+          );
+          load();
+        } catch (err) {
+          showAlert({
+            title: 'Cannot Delete Unit',
+            message: err.response?.data?.error || 'Could not delete asset unit',
+            type: 'error',
+          });
+        }
+      },
+    });
   };
 
   const handleToggleAssetStatus = (asset) => {
@@ -322,6 +424,23 @@ export function EquipmentScreen({ refreshKey }) {
       onConfirm: async () => {
         try {
           await api.patch(`/assets/${asset._id}`, { status: nextStatus });
+          setDetailTarget((prev) => {
+            if (!prev) return prev;
+            const nextAssets = (prev.assets || []).map((a) =>
+              a._id === asset._id ? { ...a, status: nextStatus } : a
+            );
+            const nextAvail = nextAssets.filter((a) => a.status === 'available').length;
+            const nextMaint = nextAssets.filter((a) => a.status === 'maintenance').length;
+            return {
+              ...prev,
+              assets: nextAssets,
+              assetSummary: {
+                ...(prev.assetSummary || {}),
+                available: nextAvail,
+                maintenance: nextMaint,
+              },
+            };
+          });
           load();
         } catch (err) {
           showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not update asset', type: 'error' });
@@ -363,6 +482,7 @@ export function EquipmentScreen({ refreshKey }) {
           {subObj?.name || category.name} Fields
         </Text>
         {activeAttrs.map((attr) => {
+          if (isAttrHiddenForTracking(attr.key, values.trackingType)) return null;
           const val = values[attr.key];
           const errKey = `attr_${attr.key}`;
           const errMsg = fieldErrors[errKey];
@@ -693,15 +813,80 @@ export function EquipmentScreen({ refreshKey }) {
     }
   };
 
+  const toggleSelectId = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBulkDelete = () => {
+    if (!selectedIds.length || bulkDeleting) return;
+    showConfirm({
+      title: `Delete ${selectedIds.length} Equipment?`,
+      message: 'Selected items with active or confirmed bookings will be skipped.',
+      confirmText: 'Delete Selected',
+      danger: true,
+      onConfirm: async () => {
+        setBulkDeleting(true);
+        try {
+          const results = await Promise.allSettled(
+            selectedIds.map((id) => api.delete(`/equipment/${id}`))
+          );
+          const failed = results.filter((r) => r.status === 'rejected').length;
+          setSelectMode(false);
+          setSelectedIds([]);
+          load();
+          if (failed > 0) {
+            showAlert({
+              title: 'Partial Delete',
+              message: `${results.length - failed} deleted, ${failed} skipped (active/confirmed bookings).`,
+              type: 'info',
+            });
+          }
+        } finally {
+          setBulkDeleting(false);
+        }
+      },
+    });
+  };
+
   return (
     <View style={[styles.container, { backgroundColor: themeColors.bg }]}>
       <View style={styles.headerRow}>
         <Text style={[styles.heading, { color: themeColors.text }]}>Equipment & Assets</Text>
         <View style={{ flexDirection: 'row', gap: 8 }}>
+          {items.length > 0 && (
+            <TouchableOpacity
+              style={[
+                styles.addBtn,
+                {
+                  backgroundColor: selectMode ? themeColors.dangerLight : themeColors.card,
+                  borderWidth: 1,
+                  borderColor: selectMode ? colors.danger : themeColors.border,
+                },
+              ]}
+              onPress={() => {
+                setSelectMode((prev) => !prev);
+                setSelectedIds([]);
+              }}
+            >
+              <Ionicons
+                name={selectMode ? 'close' : 'checkbox-outline'}
+                size={17}
+                color={selectMode ? colors.danger : themeColors.text}
+              />
+              <Text style={[styles.addBtnText, { color: selectMode ? colors.danger : themeColors.text }]}>
+                {selectMode ? 'Cancel' : 'Select'}
+              </Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={[styles.addBtn, { backgroundColor: themeColors.primary }]}
             onPress={() => {
               setErrors({});
+              setAttrValues({});
+              setCustomFields([]);
+              setNewCustomLabel('');
+              setNewCustomValue('');
+              setSessionAdded([]);
               setOpenAdd(true);
             }}
           >
@@ -710,6 +895,66 @@ export function EquipmentScreen({ refreshKey }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      {selectMode && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: 16,
+            marginTop: 10,
+            gap: 8,
+          }}
+        >
+          <TouchableOpacity
+            onPress={() => {
+              if (selectedIds.length === items.length) {
+                setSelectedIds([]);
+              } else {
+                setSelectedIds(items.map((x) => x._id));
+              }
+            }}
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              borderRadius: 10,
+              backgroundColor: themeColors.card,
+              borderWidth: 1,
+              borderColor: themeColors.border,
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.text }}>
+              {selectedIds.length === items.length ? 'Clear All' : `Select All (${items.length})`}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            disabled={!selectedIds.length || bulkDeleting}
+            onPress={handleBulkDelete}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderRadius: 10,
+              backgroundColor: colors.danger,
+              opacity: !selectedIds.length || bulkDeleting ? 0.5 : 1,
+            }}
+          >
+            {bulkDeleting ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : (
+              <>
+                <Ionicons name="trash-outline" size={15} color="#fff" />
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#fff' }}>
+                  Delete ({selectedIds.length})
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+      )}
 
       <View style={{ paddingHorizontal: 16, marginTop: 10 }}>
         <View
@@ -741,35 +986,60 @@ export function EquipmentScreen({ refreshKey }) {
       </View>
 
       {branches.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ flexGrow: 0, flexShrink: 0, marginTop: 10 }}
-          contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 4, alignItems: 'center' }}
-        >
-          {[{ _id: 'all', name: 'All Branches' }, ...branches].map((br) => {
-            const active = branchFilter === br._id;
-            return (
-              <TouchableOpacity
-                key={br._id}
-                onPress={() => setBranchFilter(br._id)}
-                style={[
-                  styles.pill,
-                  {
-                    backgroundColor: active ? themeColors.primary : themeColors.card,
-                    borderColor: active ? themeColors.primary : themeColors.border,
-                    paddingVertical: 6,
-                    paddingHorizontal: 12,
-                  },
-                ]}
+        <View style={{ paddingHorizontal: 16, marginTop: 8 }}>
+          <TouchableOpacity
+            onPress={() => {
+              setBranchSearch('');
+              setBranchPickerTarget('filter');
+            }}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: themeColors.card,
+              borderColor: branchFilter !== 'all' ? themeColors.primary : themeColors.border,
+              borderWidth: 1,
+              borderRadius: 12,
+              paddingHorizontal: 12,
+              height: 42,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 8 }}>
+              <Ionicons
+                name="business-outline"
+                size={17}
+                color={branchFilter !== 'all' ? themeColors.primary : themeColors.textMuted}
+              />
+              <Text
+                style={{
+                  color: branchFilter !== 'all' ? themeColors.text : themeColors.textMuted,
+                  fontSize: fs(13),
+                  fontWeight: '700',
+                  flex: 1,
+                }}
+                numberOfLines={1}
               >
-                <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#fff' : themeColors.textMuted }}>
-                  {br.name}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                {branchFilter === 'all'
+                  ? 'All Branches'
+                  : branches.find((b) => b._id === branchFilter)?.name || 'All Branches'}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {branchFilter !== 'all' && (
+                <TouchableOpacity
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    setBranchFilter('all');
+                  }}
+                >
+                  <Ionicons name="close-circle" size={18} color={themeColors.textMuted} />
+                </TouchableOpacity>
+              )}
+              <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
+            </View>
+          </TouchableOpacity>
+        </View>
       )}
 
       <FlatList
@@ -812,17 +1082,30 @@ export function EquipmentScreen({ refreshKey }) {
             ? Object.entries(eq.attributes).filter(([k]) => activeAttrMap.has(k))
             : [];
           const subcatName = (eqCategory?.subcategories || []).find((s) => s.slug === eq.subcategorySlug)?.name;
+          const isChecked = selectedIds.includes(eq._id);
           return (
             <TouchableOpacity
               activeOpacity={0.85}
-              onPress={() => setDetailTarget(eq)}
+              onPress={() => (selectMode ? toggleSelectId(eq._id) : setDetailTarget(eq))}
               style={[
                 styles.card,
                 shadow,
-                { backgroundColor: themeColors.card, borderColor: themeColors.border },
+                {
+                  backgroundColor: themeColors.card,
+                  borderColor: selectMode && isChecked ? themeColors.primary : themeColors.border,
+                  borderWidth: selectMode && isChecked ? 1.5 : 1,
+                },
               ]}
             >
               <View style={styles.rowBetween}>
+                {selectMode && (
+                  <Ionicons
+                    name={isChecked ? 'checkbox' : 'square-outline'}
+                    size={22}
+                    color={isChecked ? themeColors.primary : themeColors.textMuted}
+                    style={{ marginRight: 8 }}
+                  />
+                )}
                 <Text style={[styles.name, { color: themeColors.text, flex: 1, paddingRight: 8, fontSize: fs(16) }]} numberOfLines={1}>
                   {eq.name}
                 </Text>
@@ -853,7 +1136,7 @@ export function EquipmentScreen({ refreshKey }) {
                 </View>
               </View>
               <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(13) }]}>
-                {eqCategory?.name || eq.categorySlug}{subcatName ? ` (${subcatName})` : ''} • {eq.trackingType} • Daily: {formatINR(eq.rates?.dailyPaise)}
+                {eqCategory?.name || eq.categorySlug} • {eq.trackingType} • Daily: {formatINR(eq.rates?.dailyPaise)}
                 {eq.branchId?.name ? ` • ${eq.branchId.name}` : ''}
               </Text>
 
@@ -951,40 +1234,6 @@ export function EquipmentScreen({ refreshKey }) {
               </Text>
               <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
             </TouchableOpacity>
-
-            {(selectedCategory?.subcategories || []).filter((s) => s.isActive !== false).length > 0 && (
-              <>
-                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Subcategory (optional)</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-                  {(selectedCategory.subcategories || [])
-                    .filter((s) => s.isActive !== false)
-                    .map((sub) => {
-                      const active = subcategorySlug === sub.slug;
-                      return (
-                        <TouchableOpacity
-                          key={sub.slug}
-                          onPress={() => {
-                            setSubcategorySlug(active ? '' : sub.slug);
-                            setAttrValues({});
-                            setErrors({});
-                          }}
-                          style={[
-                            styles.pill,
-                            {
-                              backgroundColor: active ? themeColors.primary : themeColors.card,
-                              borderColor: active ? themeColors.primary : themeColors.border,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.pillText, { color: active ? '#fff' : themeColors.text }]}>
-                            {sub.name}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                </ScrollView>
-              </>
-            )}
 
             {branches.length > 0 && (
               <>
@@ -1206,36 +1455,6 @@ export function EquipmentScreen({ refreshKey }) {
               </>
             )}
 
-            {editCategory?.subcategories?.filter((s) => s.isActive !== false).length > 0 && (
-              <>
-                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Subcategory (optional)</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-                  {(editCategory.subcategories || [])
-                    .filter((s) => s.isActive !== false)
-                    .map((sub) => {
-                      const active = editForm.subcategorySlug === sub.slug;
-                      return (
-                        <TouchableOpacity
-                          key={sub.slug}
-                          onPress={() => setEditForm({ ...editForm, subcategorySlug: active ? '' : sub.slug })}
-                          style={[
-                            styles.pill,
-                            {
-                              backgroundColor: active ? themeColors.primary : themeColors.card,
-                              borderColor: active ? themeColors.primary : themeColors.border,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.pillText, { color: active ? '#fff' : themeColors.text }]}>
-                            {sub.name}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                </ScrollView>
-              </>
-            )}
-
             {renderDynamicFields(editCategory, editForm.subcategorySlug, editAttrValues, setEditAttrValues, editErrors, setEditErrors)}
 
             {renderCustomFieldsEditor(editCustomFields, setEditCustomFields)}
@@ -1250,7 +1469,49 @@ export function EquipmentScreen({ refreshKey }) {
 
             {editTarget?.trackingType === 'serialized' && (
               <View style={{ marginTop: 24, borderTopWidth: 1, borderTopColor: themeColors.border, paddingTop: 18 }}>
-                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Add New Serialized Unit</Text>
+                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
+                  Serialized Units ({(editTarget.assets || []).length})
+                </Text>
+                {(editTarget.assets || []).map((a) => (
+                  <View
+                    key={a._id}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingVertical: 9,
+                      paddingHorizontal: 12,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: editingAssetId === a._id ? themeColors.primary : themeColors.border,
+                      backgroundColor: themeColors.card,
+                      marginBottom: 8,
+                    }}
+                  >
+                    <View style={{ flex: 1, marginRight: 8 }}>
+                      <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>{a.assetCode}</Text>
+                      <Text style={{ fontSize: fs(11), color: themeColors.textMuted }}>
+                        {String(a.status || 'available').toUpperCase()}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setEditingAssetId(a._id);
+                          setNewAssetCode(a.assetCode || '');
+                        }}
+                      >
+                        <Ionicons name="create-outline" size={18} color={themeColors.primary} />
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => handleDeleteAsset(a)}>
+                        <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))}
+                <Text style={[styles.sectionLabel, { color: themeColors.text, marginTop: 8 }]}>
+                  {editingAssetId ? 'Rename Selected Unit' : 'Add New Serialized Unit'}
+                </Text>
                 <TextInput
                   style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
                   placeholderTextColor={themeColors.textMuted}
@@ -1258,13 +1519,30 @@ export function EquipmentScreen({ refreshKey }) {
                   value={newAssetCode}
                   onChangeText={setNewAssetCode}
                 />
-                <TouchableOpacity
-                  disabled={saving}
-                  style={[styles.saveBtn, { backgroundColor: themeColors.secondary, marginTop: 4, opacity: saving ? 0.6 : 1 }]}
-                  onPress={handleAddAsset}
-                >
-                  {saving ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.saveText}>+ Add Asset Unit</Text>}
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                  {editingAssetId && (
+                    <TouchableOpacity
+                      style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.border, marginTop: 0 }]}
+                      onPress={() => {
+                        setEditingAssetId(null);
+                        setNewAssetCode('');
+                      }}
+                    >
+                      <Text style={[styles.saveText, { color: themeColors.text }]}>Cancel</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    disabled={saving}
+                    style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.secondary, marginTop: 0, opacity: saving ? 0.6 : 1 }]}
+                    onPress={handleAddAsset}
+                  >
+                    {saving ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Text style={styles.saveText}>{editingAssetId ? 'Update Unit' : '+ Add Asset Unit'}</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
               </View>
             )}
           </ScrollView>
@@ -1291,16 +1569,44 @@ export function EquipmentScreen({ refreshKey }) {
               onChangeText={setBranchSearch}
             />
             <ScrollView style={{ maxHeight: 300 }}>
+              {branchPickerTarget === 'filter' && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setBranchFilter('all');
+                    setBranchPickerTarget(null);
+                  }}
+                  style={[styles.pickerItem, branchFilter === 'all' && { backgroundColor: themeColors.primaryLight }]}
+                >
+                  <Text
+                    style={{
+                      color: branchFilter === 'all' ? themeColors.primary : themeColors.text,
+                      fontWeight: branchFilter === 'all' ? '800' : '600',
+                      fontSize: 14,
+                      flex: 1,
+                    }}
+                  >
+                    All Branches
+                  </Text>
+                  {branchFilter === 'all' && <Ionicons name="checkmark" size={18} color={themeColors.primary} />}
+                </TouchableOpacity>
+              )}
               {branches
                 .filter((b) => b.name.toLowerCase().includes(branchSearch.toLowerCase()))
                 .map((br) => {
-                  const selectedId = branchPickerTarget === 'edit' ? editForm.branchId : branchId;
+                  const selectedId =
+                    branchPickerTarget === 'filter'
+                      ? branchFilter
+                      : branchPickerTarget === 'edit'
+                      ? editForm.branchId
+                      : branchId;
                   const active = br._id === selectedId;
                   return (
                     <TouchableOpacity
                       key={br._id}
                       onPress={() => {
-                        if (branchPickerTarget === 'edit') {
+                        if (branchPickerTarget === 'filter') {
+                          setBranchFilter(br._id);
+                        } else if (branchPickerTarget === 'edit') {
                           setEditForm({ ...editForm, branchId: br._id });
                         } else {
                           setBranchId(br._id);
@@ -1378,9 +1684,11 @@ export function EquipmentScreen({ refreshKey }) {
                     </View>
                   </View>
                   {[
-                    { label: 'Category', value: `${cat?.name || detailTarget.categorySlug}${subName ? ` (${subName})` : ''}` },
+                    { label: 'Category', value: cat?.name || detailTarget.categorySlug },
                     { label: 'Branch', value: detailTarget.branchId?.name || 'Default' },
                     { label: 'Tracking', value: detailTarget.trackingType === 'serialized' ? 'Serialized' : 'Quantity' },
+                    { label: 'Rented / Reserved', value: String(detailTarget.assetSummary?.rented ?? 0) },
+                    { label: 'In Maintenance', value: String(detailTarget.assetSummary?.maintenance ?? 0) },
                     { label: 'Daily Rate', value: formatINR(detailTarget.rates?.dailyPaise) },
                     ...(detailTarget.rates?.hourlyPaise ? [{ label: 'Hourly Rate', value: formatINR(detailTarget.rates.hourlyPaise) }] : []),
                     ...(detailTarget.rates?.customPaise ? [{ label: 'Custom Rate', value: formatINR(detailTarget.rates.customPaise) }] : []),
@@ -1438,34 +1746,60 @@ export function EquipmentScreen({ refreshKey }) {
 
                 {detailTarget.assets?.length > 0 && (
                   <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-                    <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Serialized Units (tap to toggle status)</Text>
-                    <View style={styles.assetWrap}>
-                      {detailTarget.assets.map((a) => (
-                        <TouchableOpacity
-                          key={a._id}
-                          onPress={() => handleToggleAssetStatus(a)}
-                          disabled={!['available', 'maintenance'].includes(a.status)}
-                          style={[styles.assetBadge, { backgroundColor: themeColors.bg, borderColor: themeColors.border }]}
-                        >
-                          <Text style={[styles.assetText, { color: themeColors.text }]}>
-                            {a.assetCode} ({a.status})
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
+                    <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
+                      Serialized Units (tap Available / Maintenance to switch)
+                    </Text>
+                    <View style={{ gap: 8 }}>
+                      {detailTarget.assets.map((a) => {
+                        const isMaint = a.status === 'maintenance';
+                        const isAvail = a.status === 'available';
+                        const canToggle = isAvail || isMaint;
+                        const pillBg = isAvail
+                          ? themeColors.successLight
+                          : isMaint
+                          ? themeColors.warningLight
+                          : themeColors.primaryLight;
+                        const pillFg = isAvail
+                          ? themeColors.success
+                          : isMaint
+                          ? themeColors.warning
+                          : themeColors.primary;
+                        return (
+                          <TouchableOpacity
+                            key={a._id}
+                            onPress={() => handleToggleAssetStatus(a)}
+                            disabled={!canToggle}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              paddingVertical: 10,
+                              paddingHorizontal: 12,
+                              borderRadius: 10,
+                              backgroundColor: pillBg,
+                              opacity: canToggle ? 1 : 0.8,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                              <Ionicons
+                                name={isAvail ? 'checkmark-circle' : isMaint ? 'build' : 'lock-closed'}
+                                size={18}
+                                color={pillFg}
+                              />
+                              <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
+                                {a.assetCode}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: fs(12), fontWeight: '800', color: pillFg }}>
+                              {String(a.status || '').toUpperCase()}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
                     </View>
                   </View>
                 )}
 
-                <TouchableOpacity
-                  style={[styles.saveBtn, { backgroundColor: themeColors.primary }]}
-                  onPress={() => {
-                    const target = detailTarget;
-                    setDetailTarget(null);
-                    openEditModal(target);
-                  }}
-                >
-                  <Text style={styles.saveText}>Edit Equipment</Text>
-                </TouchableOpacity>
               </ScrollView>
             );
           })()}

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { Booking } from '../models/Booking.js';
+import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
 import { Category } from '../models/Category.js';
 import { requirePermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
@@ -76,8 +77,21 @@ async function validateAndFilterAttributes(categorySlug, rawAttributes, subcateg
     }
   }
 
+  const rawTracking = String(filteredAttributes.trackingType || '').toLowerCase();
+  const isBulk = rawTracking.includes('bulk') || rawTracking === 'quantity';
+  const isIndividual = rawTracking.includes('individual') || rawTracking === 'serialized';
+  if (isIndividual) delete filteredAttributes.totalQuantity;
+  if (isBulk) {
+    delete filteredAttributes.machineCode;
+    delete filteredAttributes.registrationNumber;
+    delete filteredAttributes.serialNumber;
+    delete filteredAttributes.assetCode;
+  }
+
   for (const attr of activeAttrs) {
     if (!attr.required) continue;
+    if (isIndividual && attr.key === 'totalQuantity') continue;
+    if (isBulk && ['machineCode', 'registrationNumber', 'serialNumber', 'assetCode'].includes(attr.key)) continue;
     const val = filteredAttributes[attr.key];
     const missing = Array.isArray(val)
       ? val.length === 0
@@ -133,7 +147,7 @@ export async function equipmentRoutes(app) {
     if (search) filter.name = { $regex: search, $options: 'i' };
 
     const items = await Equipment.find(filter).populate('branchId', 'name town').sort({ createdAt: -1 });
-    const [assets, activeBookings] = await Promise.all([
+    const [assets, activeBookings, openMaint] = await Promise.all([
       EquipmentAsset.find({
         businessId: req.businessId,
         equipmentId: { $in: items.map((i) => i._id) },
@@ -142,7 +156,19 @@ export async function equipmentRoutes(app) {
         businessId: req.businessId,
         status: { $in: ['confirmed', 'dispatched', 'active'] },
       }).select('items'),
+      MaintenanceRecord.find({
+        businessId: req.businessId,
+        equipmentId: { $in: items.map((i) => i._id) },
+        status: { $ne: 'completed' },
+      }).select('equipmentId quantity returnedQuantity'),
     ]);
+
+    const maintQtyByEquip = new Map();
+    for (const m of openMaint) {
+      const key = String(m.equipmentId);
+      const rem = Math.max(0, (m.quantity || 1) - (m.returnedQuantity || 0));
+      maintQtyByEquip.set(key, (maintQtyByEquip.get(key) || 0) + rem);
+    }
 
     const assetsByEquip = new Map();
     for (const a of assets) {
@@ -164,12 +190,16 @@ export async function equipmentRoutes(app) {
       equipment: items.map((item) => {
         const eqAssets = assetsByEquip.get(String(item._id)) || [];
         const bookedQty = bookedQtyByEquip.get(String(item._id)) || 0;
+        const maintQty =
+          item.trackingType === 'quantity'
+            ? maintQtyByEquip.get(String(item._id)) || 0
+            : eqAssets.filter((a) => a.status === 'maintenance').length;
         const availQty = Math.max(0, (item.totalQuantity || 0) - bookedQty);
         return {
-          ...item.toObject(),
+          ...item.toObject({ flattenMaps: true }),
           assets: eqAssets,
           assetSummary: {
-            total: item.trackingType === 'quantity' ? item.totalQuantity : eqAssets.length,
+            total: item.trackingType === 'quantity' ? (item.totalQuantity || 0) + maintQty : eqAssets.length,
             available:
               item.trackingType === 'quantity'
                 ? availQty
@@ -178,7 +208,7 @@ export async function equipmentRoutes(app) {
               item.trackingType === 'quantity'
                 ? bookedQty
                 : eqAssets.filter((a) => ['reserved', 'dispatched', 'rented'].includes(a.status)).length,
-            maintenance: eqAssets.filter((a) => a.status === 'maintenance').length,
+            maintenance: maintQty,
           },
         };
       }),
@@ -262,12 +292,23 @@ export async function equipmentRoutes(app) {
     });
 
     if (equipment.trackingType === 'serialized' && resolvedAssetCode) {
-      await EquipmentAsset.create({
-        businessId: req.businessId,
-        equipmentId: equipment._id,
-        assetCode: resolvedAssetCode,
-        status: 'available',
-      });
+      const assetCount = Math.min(Math.max(1, resolvedQty), 100);
+      for (let idx = 0; idx < assetCount; idx++) {
+        const code =
+          idx === 0
+            ? resolvedAssetCode
+            : await resolveUniqueAssetCode({
+                businessId: req.businessId,
+                explicitCode: `${resolvedAssetCode}-${idx + 1}`,
+                baseName: resolvedName,
+              });
+        await EquipmentAsset.create({
+          businessId: req.businessId,
+          equipmentId: equipment._id,
+          assetCode: code,
+          status: 'available',
+        });
+      }
     }
 
     return reply.code(201).send({ equipment });
@@ -349,6 +390,23 @@ export async function equipmentRoutes(app) {
       'Asset not found'
     );
     return { asset };
+  });
+
+  app.delete('/assets/:assetId', { preHandler: requirePermission('assets.manage') }, async (req) => {
+    const asset = assertFound(
+      await EquipmentAsset.findOne({ _id: req.params.assetId, businessId: req.businessId }),
+      'Asset not found'
+    );
+    const activeCount = await Booking.countDocuments({
+      businessId: req.businessId,
+      'items.assetId': asset._id,
+      status: { $in: ['confirmed', 'dispatched', 'active'] },
+    });
+    if (activeCount > 0) {
+      throw new AppError('Cannot delete asset unit with active or confirmed bookings', 400, 'ASSET_HAS_ACTIVE_BOOKINGS');
+    }
+    await EquipmentAsset.deleteOne({ _id: asset._id, businessId: req.businessId });
+    return { deleted: true };
   });
 
   app.get('/equipment/:id/availability', { preHandler: requirePermission('bookings.view') }, async (req) => {

@@ -14,20 +14,44 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { colors, shadow } from '../theme';
 import { formatDate, formatDateTime, formatINR } from '../utils/format';
 import { DatePickerField, toYMD } from '../components/DatePickerField';
+import { QuickBookingModal } from '../components/QuickBookingModal';
 
 export function MoreScreen() {
   const navigation = useNavigation();
-  const { user, business, lang, t, themeMode, themeColors, fontPreset, fs, setFontPreset, setLanguage, toggleTheme, logout } = useAuth();
+  const { user, business, setBusiness, lang, t, themeMode, themeColors, fontPreset, fs, setFontPreset, setLanguage, toggleTheme, logout } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const [section, setSection] = useState('menu'); // menu | customers | maintenance | calendar | reports | support
   const [sectionLoading, setSectionLoading] = useState(false);
+  const [maintSaving, setMaintSaving] = useState(false);
+  const [maintReturnTarget, setMaintReturnTarget] = useState(null);
+  const [maintReturnQty, setMaintReturnQty] = useState('1');
   const [sectionSearch, setSectionSearch] = useState('');
+  const [cardOrder, setCardOrder] = useState(null);
+  const [reorderMode, setReorderMode] = useState(false);
+  const [selectedSwapKey, setSelectedSwapKey] = useState(null);
+
+  useEffect(() => {
+    AsyncStorage.getItem('owner_more_card_order')
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setCardOrder(parsed);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const saveCardOrder = (nextKeys) => {
+    setCardOrder(nextKeys);
+    AsyncStorage.setItem('owner_more_card_order', JSON.stringify(nextKeys)).catch(() => {});
+  };
 
   useEffect(() => {
     const unsub = navigation.addListener('tabPress', () => {
@@ -42,6 +66,18 @@ export function MoreScreen() {
   }, [navigation]);
   const [customers, setCustomers] = useState([]);
   const [maintenance, setMaintenance] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [detailExpense, setDetailExpense] = useState(null);
+  const [openAddExpense, setOpenAddExpense] = useState(false);
+  const [expSaving, setExpSaving] = useState(false);
+  const [expForm, setExpForm] = useState({
+    _editId: null,
+    category: 'fuel',
+    title: '',
+    amountRupees: '',
+    expenseDate: toYMD(new Date()),
+    notes: '',
+  });
   const [equipmentList, setEquipmentList] = useState([]);
   const [calendar, setCalendar] = useState([]);
   const [calMonth, setCalMonth] = useState(() => new Date().getMonth() + 1);
@@ -72,6 +108,18 @@ export function MoreScreen() {
   const [branches, setBranches] = useState([]);
 
   const [openAddCust, setOpenAddCust] = useState(false);
+  const [openCalAddBooking, setOpenCalAddBooking] = useState(false);
+  const [openBizEdit, setOpenBizEdit] = useState(false);
+  const [bizSaving, setBizSaving] = useState(false);
+  const [bizForm, setBizForm] = useState({
+    name: '',
+    phone: '',
+    address: '',
+    town: '',
+    district: '',
+    pinCode: '',
+    gstin: '',
+  });
   const [custForm, setCustForm] = useState({ name: '', phone: '', town: '' });
 
   const [openAddMaint, setOpenAddMaint] = useState(false);
@@ -109,7 +157,7 @@ export function MoreScreen() {
   const [ticketForm, setTicketForm] = useState({ subject: '', description: '' });
 
   const [openAddStaff, setOpenAddStaff] = useState(false);
-  const [staffForm, setStaffForm] = useState({ name: '', phone: '', email: '', password: '', canLogin: true, roleIds: [], branchIds: [] });
+  const [staffForm, setStaffForm] = useState({ name: '', phone: '', email: '', password: '', canLogin: true, excludeFromBookingStaff: false, roleIds: [], branchIds: [] });
 
   const [openAddBranch, setOpenAddBranch] = useState(false);
   const [branchForm, setBranchForm] = useState({ name: '', town: '', phone: '' });
@@ -173,10 +221,12 @@ export function MoreScreen() {
     setReport(res.data);
   };
 
-  const loadSection = async (sec) => {
-    setSection(sec);
-    setSectionSearch('');
-    setSectionLoading(true);
+  const loadSection = async (sec, silent = false) => {
+    if (!silent) {
+      setSection(sec);
+      setSectionSearch('');
+      setSectionLoading(true);
+    }
     try {
       if (sec === 'customers') {
         const res = await api.get('/customers');
@@ -187,6 +237,9 @@ export function MoreScreen() {
         const eqs = eRes.data.equipment || [];
         setEquipmentList(eqs);
         if (eqs[0]) setMaintForm((p) => ({ ...p, equipmentId: eqs[0]._id }));
+      } else if (sec === 'expenses') {
+        const res = await api.get('/expenses');
+        setExpenses(res.data.expenses || []);
       } else if (sec === 'calendar') {
         const res = await api.get('/bookings/calendar');
         setCalendar(res.data.events || []);
@@ -330,9 +383,8 @@ export function MoreScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (['subscription', 'customers', 'reports'].includes(section)) {
-        loadSection(section);
-        const timer = setInterval(() => loadSection(section), 15000);
+      if (['subscription', 'customers'].includes(section)) {
+        const timer = setInterval(() => loadSection(section, true), 15000);
         return () => clearInterval(timer);
       }
       return undefined;
@@ -372,6 +424,19 @@ export function MoreScreen() {
   };
 
   const createMaintenance = async () => {
+    if (maintSaving) return;
+    if (!maintForm.equipmentId) {
+      showAlert({ title: 'Equipment Required', message: 'Please select an equipment item first.', type: 'error' });
+      return;
+    }
+    if (!maintForm.title || maintForm.title.trim().length < 2) {
+      showAlert({ title: 'Title Required', message: 'Please enter an issue / service title (at least 2 characters).', type: 'error' });
+      return;
+    }
+    if (maintForm.expectedReturnDate && maintForm.scheduledDate && maintForm.expectedReturnDate < maintForm.scheduledDate) {
+      showAlert({ title: 'Invalid Date', message: 'Expected return date cannot be before start date.', type: 'error' });
+      return;
+    }
     const selectedEq = equipmentList.find((e) => e._id === maintForm.equipmentId);
     const qty = Math.max(1, Number(maintForm.quantity || 1));
     const avail = selectedEq?.assetSummary?.available ?? selectedEq?.totalQuantity ?? 0;
@@ -386,52 +451,97 @@ export function MoreScreen() {
     if (maintForm._cfKey?.trim()) {
       customObj[maintForm._cfKey.trim()] = maintForm._cfVal ?? '';
     }
-    if (maintForm._editId) {
-      await api.patch(`/maintenance/${maintForm._editId}`, {
-        title: maintForm.title,
-        quantity: qty,
-        scheduledDate: maintForm.scheduledDate || undefined,
-        expectedReturnDate: maintForm.expectedReturnDate || null,
-        customFields: customObj,
-        costPaise: Math.round(Number(maintForm.costRupees || 0) * 100),
+    setMaintSaving(true);
+    try {
+      if (maintForm._editId) {
+        await api.patch(`/maintenance/${maintForm._editId}`, {
+          title: maintForm.title.trim(),
+          quantity: qty,
+          scheduledDate: maintForm.scheduledDate || undefined,
+          expectedReturnDate: maintForm.expectedReturnDate || null,
+          customFields: customObj,
+          costPaise: Math.round(Number(maintForm.costRupees || 0) * 100),
+        });
+      } else {
+        await api.post('/maintenance', {
+          equipmentId: maintForm.equipmentId,
+          recordType: 'breakdown',
+          title: maintForm.title.trim(),
+          quantity: qty,
+          scheduledDate: maintForm.scheduledDate || undefined,
+          expectedReturnDate: maintForm.expectedReturnDate || null,
+          customFields: customObj,
+          costPaise: Math.round(Number(maintForm.costRupees || 0) * 100),
+        });
+      }
+      setOpenAddMaint(false);
+      setMaintForm({
+        ...maintForm,
+        _editId: null,
+        title: '',
+        costRupees: '',
+        quantity: '1',
+        scheduledDate: toYMD(new Date()),
+        expectedReturnDate: '',
+        customFields: [],
       });
-    } else {
-      await api.post('/maintenance', {
-        equipmentId: maintForm.equipmentId,
-        recordType: 'breakdown',
-        title: maintForm.title,
-        quantity: qty,
-        scheduledDate: maintForm.scheduledDate || undefined,
-        expectedReturnDate: maintForm.expectedReturnDate || null,
-        customFields: customObj,
-        costPaise: Math.round(Number(maintForm.costRupees || 0) * 100),
+      loadSection('maintenance');
+    } catch (err) {
+      showAlert({
+        title: 'Save Failed',
+        message: err.response?.data?.error || 'Could not save maintenance record',
+        type: 'error',
       });
+    } finally {
+      setMaintSaving(false);
     }
-    setOpenAddMaint(false);
-    setMaintForm({
-      ...maintForm,
-      _editId: null,
-      title: '',
-      costRupees: '',
-      quantity: '1',
-      scheduledDate: toYMD(new Date()),
-      expectedReturnDate: '',
-      customFields: [],
-    });
-    loadSection('maintenance');
   };
 
-  const completeMaintenance = (id) => {
+  const completeMaintenance = (recOrId) => {
+    const rec =
+      typeof recOrId === 'string'
+        ? maintenance.find((x) => x._id === recOrId) || { _id: recOrId, quantity: 1, returnedQuantity: 0 }
+        : recOrId;
+    const rem = Math.max(1, Number(rec.quantity || 1) - Number(rec.returnedQuantity || 0));
+    if (rem > 1) {
+      setMaintReturnQty(String(rem));
+      setMaintReturnTarget(rec);
+      return;
+    }
     showConfirm({
       title: 'Complete Maintenance?',
       message: 'Mark this repair/service as completed and make the asset available again?',
       confirmText: 'Mark Completed',
       onConfirm: async () => {
-        await api.patch(`/maintenance/${id}`, { status: 'completed' });
-        showAlert({ title: 'Completed', message: 'Asset is now available for booking.', type: 'success' });
+        await api.patch(`/maintenance/${rec._id}`, { status: 'completed', returnQuantity: rem });
+        if (detailMaint?._id === rec._id) setDetailMaint(null);
         loadSection('maintenance');
       },
     });
+  };
+
+  const submitMaintReturn = async () => {
+    if (!maintReturnTarget || maintSaving) return;
+    const rem = Math.max(1, Number(maintReturnTarget.quantity || 1) - Number(maintReturnTarget.returnedQuantity || 0));
+    const qty = Math.floor(Number(maintReturnQty || 0));
+    if (!qty || qty < 1 || qty > rem) {
+      showAlert({ title: 'Invalid Quantity', message: `Enter a quantity between 1 and ${rem}.`, type: 'error' });
+      return;
+    }
+    setMaintSaving(true);
+    try {
+      await api.patch(`/maintenance/${maintReturnTarget._id}`, {
+        returnQuantity: qty,
+        ...(qty >= rem ? { status: 'completed' } : {}),
+      });
+      setMaintReturnTarget(null);
+      setDetailMaint(null);
+      loadSection('maintenance');
+    } catch (err) {
+      showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not update maintenance', type: 'error' });
+    } finally {
+      setMaintSaving(false);
+    }
   };
 
   const createTicket = async () => {
@@ -482,7 +592,7 @@ export function MoreScreen() {
           </View>
         ) : (
         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
-          {['customers', 'maintenance', 'team', 'branches', 'support'].includes(section) && (
+          {['customers', 'maintenance', 'expenses', 'team', 'branches', 'support'].includes(section) && (
             <View
               style={{
                 flexDirection: 'row',
@@ -635,7 +745,8 @@ export function MoreScreen() {
                     <Text style={[styles.badge, { color: themeColors.primary }]}>{m.status.toUpperCase()}</Text>
                   </View>
                   <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
-                    {m.equipmentId?.name}{m.assetId?.assetCode ? ` (${m.assetId.assetCode})` : ''} • Qty: {m.quantity || 1} • {formatINR(m.costPaise)}
+                    {m.equipmentId?.name}{m.assetId?.assetCode ? ` (${m.assetId.assetCode})` : ''} • Qty: {m.quantity || 1}
+                    {(m.returnedQuantity || 0) > 0 ? ` (Returned: ${m.returnedQuantity}/${m.quantity || 1})` : ''} • {formatINR(m.costPaise)}
                   </Text>
                   <Text style={{ fontSize: 12, color: themeColors.textMuted, marginTop: 2 }}>
                     Sent: {formatDate(m.scheduledDate || m.createdAt)}
@@ -646,15 +757,118 @@ export function MoreScreen() {
                       style={[styles.smallBtn, { backgroundColor: themeColors.success, marginTop: 10 }]}
                       onPress={(e) => {
                         e.stopPropagation?.();
-                        completeMaintenance(m._id);
+                        completeMaintenance(m);
                       }}
                     >
-                      <Text style={styles.smallBtnText}>Mark Completed</Text>
+                      <Text style={styles.smallBtnText}>
+                        {(m.quantity || 1) > 1 ? 'Return / Complete' : 'Mark Completed'}
+                      </Text>
                     </TouchableOpacity>
                   )}
                 </TouchableOpacity>
               ))}
             </>
+            );
+          })()}
+
+          {section === 'expenses' && (() => {
+            const q = sectionSearch.trim().toLowerCase();
+            const filteredExp = q
+              ? expenses.filter((ex) =>
+                  `${ex.title || ''} ${ex.category || ''} ${ex.notes || ''}`.toLowerCase().includes(q)
+                )
+              : expenses;
+            const totalExpPaise = filteredExp.reduce((acc, ex) => acc + (ex.amountPaise || 0), 0);
+            const CAT_LABELS = {
+              fuel: 'Fuel / Petrol',
+              spares: 'Spare Parts',
+              transport: 'Transport',
+              shop: 'Shop / EB',
+              other: 'Other',
+            };
+            return (
+              <>
+                <View style={[cardStyle, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+                  <View>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted }}>
+                      Total Expenses ({filteredExp.length})
+                    </Text>
+                    <Text style={{ fontSize: 18, fontWeight: '800', color: '#EA580C', marginTop: 2 }}>
+                      {formatINR(totalExpPaise)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.primaryBtn, { backgroundColor: '#EA580C', marginBottom: 0, paddingHorizontal: 14, paddingVertical: 10 }]}
+                    onPress={() => {
+                      setExpForm({
+                        _editId: null,
+                        category: 'fuel',
+                        title: '',
+                        amountRupees: '',
+                        expenseDate: toYMD(new Date()),
+                        notes: '',
+                      });
+                      setOpenAddExpense(true);
+                    }}
+                  >
+                    <Text style={styles.primaryBtnText}>+ Add Expense</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {filteredExp.length === 0 ? (
+                  <View style={[cardStyle, { alignItems: 'center', paddingVertical: 32 }]}>
+                    <Ionicons name="wallet-outline" size={34} color={themeColors.textMuted} />
+                    <Text style={{ color: themeColors.textMuted, fontSize: fs(14), fontWeight: '700', marginTop: 8 }}>
+                      No expenses recorded yet.
+                    </Text>
+                  </View>
+                ) : (
+                  filteredExp.map((ex) => (
+                    <TouchableOpacity key={ex._id} activeOpacity={0.8} onPress={() => setDetailExpense(ex)} style={cardStyle}>
+                      <View style={styles.rowBetween}>
+                        <Text style={[styles.itemTitle, { color: themeColors.text, flex: 1, paddingRight: 8 }]}>
+                          {ex.title}
+                        </Text>
+                        <Text style={{ fontSize: 15, fontWeight: '800', color: '#EA580C' }}>
+                          {formatINR(ex.amountPaise)}
+                        </Text>
+                      </View>
+                      <View style={[styles.rowBetween, { marginTop: 4 }]}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1 }}>
+                          <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
+                            {CAT_LABELS[ex.category] || ex.category} • {formatDate(ex.expenseDate)}
+                          </Text>
+                          {!!ex.bookingId?.bookingNumber && (
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.primary, backgroundColor: themeColors.primaryLight, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
+                              {ex.bookingId.bookingNumber}
+                            </Text>
+                          )}
+                        </View>
+                        <TouchableOpacity
+                          onPress={(e) => {
+                            e.stopPropagation?.();
+                            showConfirm({
+                              title: 'Delete Expense?',
+                              message: `Remove "${ex.title}" (${formatINR(ex.amountPaise)})?`,
+                              confirmText: 'Delete',
+                              danger: true,
+                              onConfirm: async () => {
+                                await api.delete(`/expenses/${ex._id}`);
+                                loadSection('expenses');
+                              },
+                            });
+                          }}
+                        >
+                          <Ionicons name="trash-outline" size={18} color={themeColors.danger} />
+                        </TouchableOpacity>
+                      </View>
+                      {!!ex.notes && (
+                        <Text style={{ color: themeColors.textMuted, fontSize: 12, marginTop: 4 }}>{ex.notes}</Text>
+                      )}
+                    </TouchableOpacity>
+                  ))
+                )}
+              </>
             );
           })()}
 
@@ -727,14 +941,20 @@ export function MoreScreen() {
                     {cells.map((d, idx) => {
                       if (!d) return <View key={`ce-${idx}`} style={{ width: '14.28%', aspectRatio: 1 }} />;
                       const ymd = `${calYear}-${String(calMonth).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                      const count = eventsForDay(ymd).length;
+                      const dayBookings = eventsForDay(ymd);
+                      const count = dayBookings.length;
                       const isSel = ymd === selectedCalDate;
                       const isToday = ymd === todayKey;
                       const hasEvents = count > 0;
                       const isPast = ymd < todayKey;
-                      const activeAccent = isPast ? '#DC2626' : '#16A34A';
-                      const softTint = isPast ? '#FECACA' : '#BBF7D0';
-                      const softText = isPast ? '#991B1B' : '#166534';
+                      const hasReturnDue = dayBookings.some(
+                        (ev) =>
+                          toDayKey(ev.endDate) === ymd &&
+                          !['returned', 'completed', 'cancelled'].includes(ev.status)
+                      );
+                      const activeAccent = isPast ? '#DC2626' : hasReturnDue ? '#D97706' : '#16A34A';
+                      const softTint = isPast ? '#FECACA' : hasReturnDue ? '#FDE68A' : '#BBF7D0';
+                      const softText = isPast ? '#991B1B' : hasReturnDue ? '#92400E' : '#166534';
                       return (
                         <TouchableOpacity
                           key={ymd}
@@ -805,20 +1025,54 @@ export function MoreScreen() {
                     })}
                   </View>
 
-                  <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#16A34A' }} />
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: themeColors.textMuted }}>Active</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#D97706' }} />
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: themeColors.textMuted }}>Return Due</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#DC2626' }} />
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: themeColors.textMuted }}>Past / Overdue</Text>
+                    </View>
+                  </View>
+
+                  <View style={[styles.rowBetween, { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, flex: 1 }}>
                       {selectedCalDate ? `Bookings on ${formatDate(selectedCalDate)} (${dayEvents.length})` : `All Scheduled (${dayEvents.length})`}
                     </Text>
-                    <TouchableOpacity
-                      onPress={() => {
-                        const now = new Date();
-                        setCalMonth(now.getMonth() + 1);
-                        setCalYear(now.getFullYear());
-                        setSelectedCalDate(todayKey);
-                      }}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.primary }}>Today</Text>
-                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                      {(!selectedCalDate || selectedCalDate >= todayKey) && (
+                        <TouchableOpacity
+                          onPress={() => setOpenCalAddBooking(true)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            backgroundColor: themeColors.primary,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                          }}
+                        >
+                          <Ionicons name="add" size={14} color="#fff" />
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#fff' }}>Add Booking</Text>
+                        </TouchableOpacity>
+                      )}
+                      <TouchableOpacity
+                        onPress={() => {
+                          const now = new Date();
+                          setCalMonth(now.getMonth() + 1);
+                          setCalYear(now.getFullYear());
+                          setSelectedCalDate(todayKey);
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.primary }}>Today</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 </View>
 
@@ -827,19 +1081,49 @@ export function MoreScreen() {
                     <Text style={{ color: themeColors.textMuted, fontWeight: '600' }}>No bookings for this date</Text>
                   </View>
                 ) : (
-                  dayEvents.map((ev) => (
-                    <View key={ev._id} style={cardStyle}>
-                      <View style={styles.rowBetween}>
-                        <Text style={[styles.itemTitle, { color: themeColors.text }]}>
-                          {ev.bookingNumber} — {ev.customerName}
+                  dayEvents.map((ev) => {
+                    const isReturnDueDay =
+                      selectedCalDate &&
+                      toDayKey(ev.endDate) === selectedCalDate &&
+                      !['returned', 'completed', 'cancelled'].includes(ev.status);
+                    return (
+                      <View
+                        key={ev._id}
+                        style={[
+                          cardStyle,
+                          isReturnDueDay && { borderLeftWidth: 4, borderLeftColor: '#D97706' },
+                        ]}
+                      >
+                        <View style={styles.rowBetween}>
+                          <Text style={[styles.itemTitle, { color: themeColors.text, flex: 1 }]}>
+                            {ev.bookingNumber} — {ev.customerName}
+                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {isReturnDueDay && (
+                              <Text
+                                style={[
+                                  styles.badge,
+                                  {
+                                    color: '#92400E',
+                                    backgroundColor: '#FEF3C7',
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 2,
+                                    borderRadius: 6,
+                                  },
+                                ]}
+                              >
+                                RETURN DUE
+                              </Text>
+                            )}
+                            <Text style={[styles.badge, { color: themeColors.primary }]}>{ev.status}</Text>
+                          </View>
+                        </View>
+                        <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
+                          {formatDate(ev.startDate)} → {formatDate(ev.endDate)}
                         </Text>
-                        <Text style={[styles.badge, { color: themeColors.primary }]}>{ev.status}</Text>
                       </View>
-                      <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
-                        {formatDate(ev.startDate)} → {formatDate(ev.endDate)}
-                      </Text>
-                    </View>
-                  ))
+                    );
+                  })
                 )}
               </>
             );
@@ -959,8 +1243,9 @@ export function MoreScreen() {
                       { label: 'Booking Staff Charges', value: formatINR(report.summary?.staffChargesPaise), color: themeColors.primary },
                       { label: 'Staff Salaries / Payouts', value: formatINR(report.summary?.staffSalariesPaise), color: themeColors.primary },
                       { label: 'Maintenance Cost', value: formatINR(report.summary?.maintenanceCostPaise), color: themeColors.danger },
+                      { label: 'Other Expenses', value: formatINR(report.summary?.expensesCostPaise), color: '#EA580C' },
                       {
-                        label: 'Net Profit (Collected - Maint - Staff)',
+                        label: 'Net Profit (Collected - Maint - Staff - Exp)',
                         value: formatINR(report.summary?.netProfitPaise),
                         color: (report.summary?.netProfitPaise || 0) >= 0 ? themeColors.success : themeColors.danger,
                       },
@@ -1117,7 +1402,7 @@ export function MoreScreen() {
                 <TouchableOpacity
                   style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary }]}
                   onPress={() => {
-                    setStaffForm({ _editId: null, name: '', phone: '', email: '', password: '', canLogin: true, roleIds: [] });
+                    setStaffForm({ _editId: null, name: '', phone: '', email: '', password: '', canLogin: true, excludeFromBookingStaff: false, roleIds: [], branchIds: [] });
                     setOpenAddStaff(true);
                   }}
                 >
@@ -1179,14 +1464,21 @@ export function MoreScreen() {
                     {t.noStaff}
                   </Text>
                 </View>
-              ) : filteredEmp.map((m) => (
-                <TouchableOpacity key={m._id} activeOpacity={0.85} onPress={() => openStaffDetail(m)} style={cardStyle}>
+              ) : filteredEmp.map((m) => {
+                const isInactive = m.status === 'inactive' || m.status === 'suspended';
+                const isSelf = String(m.userId?._id || m.userId) === String(user?._id || user?.id);
+                const hasLogin = m.canLogin !== false;
+                const isLoginCapable = hasLogin || (m.roleIds || []).length > 0 || Boolean(m.userId?.email);
+                return (
+                <TouchableOpacity key={m._id} activeOpacity={0.85} onPress={() => openStaffDetail(m)} style={[cardStyle, isInactive && { opacity: 0.78 }]}>
                   <View style={styles.rowBetween}>
                     <Text style={[styles.itemTitle, { color: themeColors.text, flex: 1, paddingRight: 8 }]}>
-                      {m.userId?.name || 'Staff'}
+                      {m.userId?.name || 'Staff'}{isSelf ? ' (You)' : ''}
                     </Text>
-                    <Text style={[styles.badge, { color: m.isOwner ? themeColors.success : m.canLogin === false ? themeColors.warning : themeColors.primary }]}>
-                      {m.isOwner
+                    <Text style={[styles.badge, { color: isInactive ? themeColors.danger : m.isOwner ? themeColors.success : m.canLogin === false ? themeColors.warning : themeColors.primary }]}>
+                      {isInactive
+                        ? 'INACTIVE'
+                        : m.isOwner
                         ? 'OWNER (PROTECTED)'
                         : m.canLogin === false
                         ? 'FIELD STAFF (NO LOGIN)'
@@ -1194,11 +1486,77 @@ export function MoreScreen() {
                     </Text>
                   </View>
                   <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
-                    {m.userId?.phone} • Status: {m.status}
+                    {m.userId?.phone} • Status:{' '}
+                    <Text style={{ color: isInactive ? themeColors.danger : '#16A34A', fontWeight: '700' }}>
+                      {isInactive ? 'Inactive' : 'Active'}
+                    </Text>
                     {(m.branchIds || []).length > 0 ? ` • ${m.branchIds.map((b) => b.name).filter(Boolean).join(', ')}` : ''}
                   </Text>
                   {!m.isOwner && (
-                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                      <TouchableOpacity
+                        disabled={isSelf}
+                        style={[
+                          styles.smallBtn,
+                          {
+                            backgroundColor: isInactive ? '#16A34A' : '#D97706',
+                            opacity: isSelf ? 0.45 : 1,
+                          },
+                        ]}
+                        onPress={(e) => {
+                          e.stopPropagation?.();
+                          if (isSelf) return;
+                          const nextStatus = isInactive ? 'active' : 'inactive';
+                          showConfirm({
+                            title: isInactive ? 'Mark Staff Active?' : 'Mark Staff Inactive?',
+                            message: isInactive
+                              ? `Mark ${m.userId?.name || 'this staff member'} as Active so they can be assigned to bookings again?`
+                              : `Mark ${m.userId?.name || 'this staff member'} as Inactive (e.g. on leave)? They will be disabled in booking charges.`,
+                            confirmText: isInactive ? 'Active' : 'Inactive',
+                            danger: !isInactive,
+                            onConfirm: async () => {
+                              await api.patch(`/employees/${m._id}`, { status: nextStatus });
+                              loadSection('team');
+                            },
+                          });
+                        }}
+                      >
+                        <Text style={styles.smallBtnText}>
+                          {isSelf ? 'You (Active)' : isInactive ? 'Active' : 'Inactive'}
+                        </Text>
+                      </TouchableOpacity>
+                      {isLoginCapable && (
+                        <TouchableOpacity
+                          disabled={isSelf}
+                          style={[
+                            styles.smallBtn,
+                            {
+                              backgroundColor: hasLogin ? '#64748B' : '#0284C7',
+                              opacity: isSelf ? 0.45 : 1,
+                            },
+                          ]}
+                          onPress={(e) => {
+                            e.stopPropagation?.();
+                            if (isSelf) return;
+                            showConfirm({
+                              title: hasLogin ? 'Stop App Login?' : 'Allow App Login?',
+                              message: hasLogin
+                                ? `Stop ${m.userId?.name || 'this user'} from logging into the app?`
+                                : `Allow ${m.userId?.name || 'this user'} to log into the app?`,
+                              confirmText: hasLogin ? 'Stop Login' : 'Allow Login',
+                              danger: hasLogin,
+                              onConfirm: async () => {
+                                await api.patch(`/employees/${m._id}`, { canLogin: !hasLogin });
+                                loadSection('team');
+                              },
+                            });
+                          }}
+                        >
+                          <Text style={styles.smallBtnText}>
+                            {hasLogin ? 'Stop Login' : 'Allow Login'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                       <TouchableOpacity
                         style={[styles.smallBtn, { backgroundColor: themeColors.primary }]}
                         onPress={(e) => {
@@ -1210,6 +1568,7 @@ export function MoreScreen() {
                             email: m.userId?.email || '',
                             password: '',
                             canLogin: m.canLogin !== false,
+                            excludeFromBookingStaff: !!m.excludeFromBookingStaff,
                             roleIds: (m.roleIds || []).map((r) => r._id || r),
                             branchIds: (m.branchIds || []).map((b) => b._id || b),
                           });
@@ -1239,7 +1598,8 @@ export function MoreScreen() {
                     </View>
                   )}
                 </TouchableOpacity>
-              ));
+                );
+              });
               })()}
 
               {teamTab === 'roles' && (roles.length === 0 ? (
@@ -1752,8 +2112,129 @@ export function MoreScreen() {
               )}
             </>
           )}
+          {section === 'guide' && (
+            <>
+              <View style={[cardStyle, { borderLeftWidth: 4, borderLeftColor: themeColors.primary }]}>
+                <Text style={[styles.itemTitle, { color: themeColors.text, fontSize: fs(16) }]}>
+                  {lang === 'ta'
+                    ? 'RentFlow விரைவு வழிகாட்டி'
+                    : lang === 'ml'
+                    ? 'RentFlow ക്വിക്ക് ഗൈഡ്'
+                    : 'RentFlow Quick Guide'}
+                </Text>
+                <Text style={{ color: themeColors.textMuted, fontSize: fs(13), marginTop: 2 }}>
+                  {lang === 'ta'
+                    ? 'உங்கள் வாடகை தொழிலை எளிதாக நடத்த 6 படிகள்:'
+                    : lang === 'ml'
+                    ? 'നിങ്ങളുടെ വാടക ബിസിനസ്സ് എളുപ്പത്തിൽ നടത്താൻ 6 വഴികൾ:'
+                    : 'Follow these 6 simple steps to run your rental business:'}
+                </Text>
+              </View>
+
+              {(lang === 'ta'
+                ? [
+                    { step: '1', icon: 'business', color: '#F59E0B', title: 'கிளைகள் & பணியாளர்கள் (விருப்பம்)', desc: 'பல கிளைகள் அல்லது பணியாளர்கள் இருந்தால், முதலில் More → Branches-இல் கிளைகளையும் Team & Staff-இல் ஊழியர்களையும் சேர்க்கவும்.' },
+                    { step: '2', icon: 'construct', color: '#4F46E5', title: 'இயந்திரம் / பொருள் சேர்க்கவும்', desc: 'Equipment பகுதியில் Individual Unit (JCB, ஜெனரேட்டர்) அல்லது Bulk Quantity (நாற்காலி, சாரக்கட்டு) என வாடகை விலை மற்றும் கிளையுடன் சேர்க்கவும்.' },
+                    { step: '3', icon: 'add-circle', color: '#0D9488', title: '20 நொடியில் முன்பதிவு', desc: 'Home அல்லது Bookings-இல் + New Booking அழுத்தி வாடிக்கையாளர், பொருள், தேதி, முன்பணம் கொடுத்து பதிவு செய்யவும்.' },
+                    { step: '4', icon: 'swap-horizontal', color: '#D97706', title: 'அனுப்பு, கூடுதல் கட்டணம் & திரும்பப் பெறு', desc: 'பொருள் செல்லும்போது Dispatch, கூடுதல் பெட்ரோல்/பேட்டாவுக்கு + Add Charge, திரும்பும்போது Return (பகுதி எண்ணிக்கையும்) பதிவு செய்யலாம்.' },
+                    { step: '5', icon: 'receipt', color: '#2563EB', title: 'PDF பில், பராமரிப்பு & லாபம்', desc: 'PDF Invoice முன்னோட்டம் பார்த்து WhatsApp-இல் பகிரலாம். Calendar (சிவப்பு = கடந்தவை, பச்சை = இன்று/எதிர்காலம்), Maintenance & Reports-இல் நிகர லாபம் பார்க்கலாம்.' },
+                    { step: '6', icon: 'settings', color: '#7C3AED', title: 'மொழி, தீம் & எழுத்து அளவு', desc: 'My Settings-இல் தமிழ் / മലയാളം / English, Dark Mode மற்றும் எழுத்து அளவை (Small முதல் XL வரை) மாற்றலாம்.' },
+                  ]
+                : lang === 'ml'
+                ? [
+                    { step: '1', icon: 'business', color: '#F59E0B', title: 'ശാഖകളും സ്റ്റാഫും (ആവശ്യമെങ്കിൽ)', desc: 'ഒന്നിലധികം ശാഖകളോ സ്റ്റാഫോ ഉണ്ടെങ്കിൽ, ആദ്യം More → Branches-ൽ ശാഖകളും Team & Staff-ൽ ജീവനക്കാരെയും ചേർക്കുക.' },
+                    { step: '2', icon: 'construct', color: '#4F46E5', title: 'ഉപകരണങ്ങൾ ചേർക്കുക', desc: 'Equipment ടാബിൽ Individual Unit (JCB, ജനറേറ്റർ) അല്ലെങ്കിൽ Bulk Quantity (കസേരകൾ, സ്കഫോൾഡിംഗ്) വാടക നിരക്കും ശാഖയും നൽകി ചേർക്കുക.' },
+                    { step: '3', icon: 'add-circle', color: '#0D9488', title: '20 സെക്കൻഡിൽ ബുക്കിംഗ്', desc: 'Home അല്ലെങ്കിൽ Bookings-ൽ + New Booking അമർത്തി ഉപഭോക്താവ്, ഉപകരണം, തീയതി, അഡ്വാൻസ് എന്നിവ നൽകി സേവ് ചെയ്യുക.' },
+                    { step: '4', icon: 'swap-horizontal', color: '#D97706', title: 'ഡിസ്പാച്ച്, അധിക ചാർജ് & റിട്ടേൺ', desc: 'സാധനങ്ങൾ അയക്കുമ്പോൾ Dispatch, പെട്രോൾ/ബത്തയ്ക്ക് + Add Charge, തിരികെ വരുമ്പോൾ Return (ഭാഗിക എണ്ണവും) രേഖപ്പെടുത്താം.' },
+                    { step: '5', icon: 'receipt', color: '#2563EB', title: 'PDF ബിൽ, മെയിന്റനൻസ് & ലാഭം', desc: 'PDF ബിൽ പ്രിവ്യൂ കണ്ട് WhatsApp വഴി അയക്കാം. Calendar (ചുവപ്പ് = കഴിഞ്ഞവ, പച്ച = ഇന്ന്/ഭാവി), Maintenance, Reports-ൽ ആകെ ലാഭം കാണാം.' },
+                    { step: '6', icon: 'settings', color: '#7C3AED', title: 'ഭാഷ, തീം & ഫോണ്ട് വലുപ്പം', desc: 'My Settings-ൽ മലയാളം / தமிழ் / English, Dark Mode, ഫോണ്ട് വലുപ്പം (Small മുതൽ XL വരെ) മാറ്റാം.' },
+                  ]
+                : [
+                    { step: '1', icon: 'business', color: '#F59E0B', title: 'Setup Branches & Staff (If Multiple)', desc: 'If you have multiple yards or staff, start in More → Branches & Team & Staff so you can assign equipment and roles right away.' },
+                    { step: '2', icon: 'construct', color: '#4F46E5', title: 'Add Equipment & Stock', desc: 'Go to Equipment tab -> tap + Add. Choose Individual Unit (JCB, Generator) or Bulk Quantity (Chairs, Scaffolding) with rates and branch.' },
+                    { step: '3', icon: 'add-circle', color: '#0D9488', title: 'Create Booking in 20 Seconds', desc: 'Tap New Booking on Home or Bookings -> pick Customer, Equipment & Dates -> set Deposit & Advance -> Confirm or save as Quote.' },
+                    { step: '4', icon: 'swap-horizontal', color: '#D97706', title: 'Dispatch, Extra Charges & Partial Returns', desc: 'Tap Dispatch when items leave (log meter & fuel), add Petrol/Spares via + Add Charge, and tap Return (supports partial quantity returns!).' },
+                    { step: '5', icon: 'receipt', color: '#2563EB', title: 'PDF Invoices, Calendar & Net Profit', desc: 'Preview PDF Invoices before sharing on WhatsApp. Check Calendar (Red = past, Green = today/upcoming), Maintenance, and Net Profit in Reports.' },
+                    { step: '6', icon: 'settings', color: '#7C3AED', title: 'Language, Theme & Font Size', desc: 'Open My Settings to switch between English, தமிழ், and മലയാളം, toggle Dark Mode, or adjust App Font Size (Small to XL).' },
+                  ]
+              ).map((g) => (
+                <View key={g.step} style={cardStyle}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+                    <View
+                      style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: 15,
+                        backgroundColor: `${g.color}18`,
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Ionicons name={g.icon} size={16} color={g.color} />
+                    </View>
+                    <Text style={[styles.itemTitle, { color: themeColors.text, fontSize: fs(15), marginBottom: 0, flex: 1 }]}>
+                      {g.step}. {g.title}
+                    </Text>
+                  </View>
+                  <Text style={{ color: themeColors.textMuted, fontSize: fs(13), lineHeight: fs(19) }}>
+                    {g.desc}
+                  </Text>
+                </View>
+              ))}
+            </>
+          )}
           {section === 'settings' && (
             <>
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => {
+                  setBizForm({
+                    name: business?.name || '',
+                    phone: business?.phone || '',
+                    address: business?.address || '',
+                    town: business?.town || '',
+                    district: business?.district || '',
+                    pinCode: business?.pinCode || '',
+                    gstin: business?.gstin || '',
+                  });
+                  setOpenBizEdit(true);
+                }}
+                style={[
+                  shadow,
+                  {
+                    backgroundColor: themeColors.card,
+                    borderColor: themeColors.border,
+                    borderWidth: 1,
+                    borderRadius: 14,
+                    padding: 14,
+                    marginBottom: 12,
+                  },
+                ]}
+              >
+                <View style={styles.rowBetween}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                    <Ionicons name="business-outline" size={20} color={themeColors.primary} />
+                    <Text style={[styles.menuText, { color: themeColors.text, marginLeft: 0, fontSize: fs(14) }]}>
+                      Company Details
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: fs(12) }}>
+                      Edit
+                    </Text>
+                    <Ionicons name="create-outline" size={16} color={themeColors.primary} />
+                  </View>
+                </View>
+                <Text style={{ color: themeColors.textMuted, fontSize: fs(12), marginTop: 6 }}>
+                  {business?.name || 'Company Name'} • {business?.phone || 'Phone not set'}
+                </Text>
+                {(business?.town || business?.gstin) ? (
+                  <Text style={{ color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }}>
+                    {[business?.town, business?.gstin ? `GSTIN: ${business.gstin}` : ''].filter(Boolean).join(' • ')}
+                  </Text>
+                ) : null}
+              </TouchableOpacity>
+
               <View
                 style={[
                   shadow,
@@ -1888,7 +2369,362 @@ export function MoreScreen() {
         </ScrollView>
         )}
 
+        {/* Expense Detail Modal */}
+        <Modal visible={!!detailExpense} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetailExpense(null)}>
+          <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
+            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]}>Expense Details</Text>
+              <TouchableOpacity onPress={() => setDetailExpense(null)}>
+                <Ionicons name="close" size={26} color={themeColors.text} />
+              </TouchableOpacity>
+            </View>
+            {detailExpense && (() => {
+              const CAT_LABELS = {
+                fuel: 'Fuel / Petrol',
+                spares: 'Spare Parts',
+                transport: 'Transport',
+                shop: 'Shop / EB',
+                other: 'Other',
+              };
+              return (
+                <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
+                  <View style={cardStyle}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#EA580C' }}>
+                      {(CAT_LABELS[detailExpense.category] || detailExpense.category).toUpperCase()}
+                    </Text>
+                    <Text style={[styles.itemTitle, { color: themeColors.text, fontSize: 18, marginTop: 4 }]}>
+                      {detailExpense.title}
+                    </Text>
+                    <Text style={{ fontSize: 22, fontWeight: '800', color: '#EA580C', marginTop: 6, marginBottom: 12 }}>
+                      {formatINR(detailExpense.amountPaise)}
+                    </Text>
+                    {[
+                      { label: 'Expense Date', value: formatDate(detailExpense.expenseDate) },
+                      ...(detailExpense.bookingId?.bookingNumber
+                        ? [{
+                            label: 'Linked Booking',
+                            value: `${detailExpense.bookingId.bookingNumber}${detailExpense.bookingId.customerName ? ` — ${detailExpense.bookingId.customerName}` : ''}`,
+                          }]
+                        : []),
+                      ...(detailExpense.notes ? [{ label: 'Notes', value: detailExpense.notes }] : []),
+                    ].map((r, idx, arr) => (
+                      <View
+                        key={r.label}
+                        style={[
+                          styles.rowBetween,
+                          {
+                            paddingVertical: 8,
+                            borderBottomWidth: idx < arr.length - 1 ? 1 : 0,
+                            borderBottomColor: themeColors.border,
+                            alignItems: 'flex-start',
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>{r.label}</Text>
+                        <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '700', textAlign: 'right', flex: 1, marginLeft: 12 }}>
+                          {r.value}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
+                      onPress={() => {
+                        const d = detailExpense.expenseDate ? new Date(detailExpense.expenseDate) : new Date();
+                        const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                        setExpForm({
+                          _editId: detailExpense._id,
+                          category: detailExpense.category || 'fuel',
+                          title: detailExpense.title || '',
+                          amountRupees: String(Math.round((detailExpense.amountPaise || 0) / 100)),
+                          expenseDate: ymd,
+                          notes: detailExpense.notes || '',
+                        });
+                        setDetailExpense(null);
+                        setOpenAddExpense(true);
+                      }}
+                    >
+                      <Text style={styles.primaryBtnText}>Edit Expense</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
+                      onPress={() => {
+                        const expId = detailExpense._id;
+                        const expTitle = detailExpense.title;
+                        showConfirm({
+                          title: 'Delete Expense?',
+                          message: `Remove "${expTitle}"?`,
+                          confirmText: 'Delete',
+                          danger: true,
+                          onConfirm: async () => {
+                            await api.delete(`/expenses/${expId}`);
+                            setDetailExpense(null);
+                            loadSection('expenses');
+                          },
+                        });
+                      }}
+                    >
+                      <Text style={styles.primaryBtnText}>Delete</Text>
+                    </TouchableOpacity>
+                  </View>
+                </ScrollView>
+              );
+            })()}
+          </View>
+        </Modal>
+
+        <Modal visible={openAddExpense} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenAddExpense(false)}>
+          <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
+            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]}>
+                {expForm._editId ? 'Edit Expense' : 'Add Expense'}
+              </Text>
+              <TouchableOpacity onPress={() => setOpenAddExpense(false)}>
+                <Ionicons name="close" size={26} color={themeColors.text} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Category *</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                {[
+                  { key: 'fuel', label: 'Fuel / Petrol' },
+                  { key: 'spares', label: 'Spare Parts' },
+                  { key: 'transport', label: 'Transport' },
+                  { key: 'shop', label: 'Shop / EB' },
+                  { key: 'other', label: 'Other' },
+                ].map((c) => {
+                  const active = expForm.category === c.key;
+                  return (
+                    <TouchableOpacity
+                      key={c.key}
+                      onPress={() => setExpForm((p) => ({ ...p, category: c.key }))}
+                      style={[
+                        styles.pill,
+                        { backgroundColor: themeColors.card, borderColor: themeColors.border, marginRight: 0 },
+                        active && { backgroundColor: '#EA580C', borderColor: '#EA580C' },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: themeColors.text }, active && styles.pillTextActive]}>
+                        {c.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Title / Description *</Text>
+              <TextInput
+                style={inputStyle}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="e.g. Petrol for Delivery Van"
+                value={expForm.title}
+                onChangeText={(v) => setExpForm((p) => ({ ...p, title: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Amount (₹) *</Text>
+              <TextInput
+                style={inputStyle}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="e.g. 500"
+                keyboardType="numeric"
+                value={expForm.amountRupees}
+                onChangeText={(v) => setExpForm((p) => ({ ...p, amountRupees: v }))}
+              />
+              <DatePickerField
+                label="Expense Date *"
+                value={expForm.expenseDate}
+                onChange={(v) => setExpForm((p) => ({ ...p, expenseDate: v }))}
+                themeColors={themeColors}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted, marginTop: 10 }]}>Notes (optional)</Text>
+              <TextInput
+                style={inputStyle}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="Any extra details"
+                value={expForm.notes}
+                onChangeText={(v) => setExpForm((p) => ({ ...p, notes: v }))}
+              />
+              <TouchableOpacity
+                disabled={expSaving}
+                style={[styles.primaryBtn, { backgroundColor: '#EA580C', marginTop: 10, opacity: expSaving ? 0.6 : 1 }]}
+                onPress={async () => {
+                  const title = expForm.title.trim();
+                  const amt = Number(expForm.amountRupees || 0);
+                  if (title.length < 2) {
+                    showAlert({ title: 'Title Required', message: 'Enter an expense title (at least 2 characters).', type: 'error' });
+                    return;
+                  }
+                  if (!amt || amt <= 0) {
+                    showAlert({ title: 'Amount Required', message: 'Enter a valid expense amount greater than 0.', type: 'error' });
+                    return;
+                  }
+                  setExpSaving(true);
+                  try {
+                    const payload = {
+                      category: expForm.category,
+                      title,
+                      amountPaise: Math.round(amt * 100),
+                      expenseDate: expForm.expenseDate ? new Date(`${expForm.expenseDate}T12:00:00`).toISOString() : new Date().toISOString(),
+                      notes: expForm.notes.trim(),
+                    };
+                    if (expForm._editId) {
+                      await api.patch(`/expenses/${expForm._editId}`, payload);
+                    } else {
+                      await api.post('/expenses', payload);
+                    }
+                    setOpenAddExpense(false);
+                    loadSection('expenses');
+                  } catch (err) {
+                    showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save expense', type: 'error' });
+                  } finally {
+                    setExpSaving(false);
+                  }
+                }}
+              >
+                <Text style={styles.primaryBtnText}>
+                  {expSaving ? 'Saving...' : expForm._editId ? 'Update Expense' : 'Save Expense'}
+                </Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </Modal>
+
+        <Modal visible={openBizEdit} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenBizEdit(false)}>
+          <View style={[styles.container, { backgroundColor: themeColors.bg }]}>
+            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]}>Company Details</Text>
+              <TouchableOpacity onPress={() => setOpenBizEdit(false)}>
+                <Ionicons name="close" size={24} color={themeColors.text} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              <Text style={{ color: themeColors.textMuted, fontSize: 12, marginBottom: 12 }}>
+                Required fields are marked with *. Address and GSTIN are optional.
+              </Text>
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Company Name *</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="e.g. Sri Murugan Rentals"
+                placeholderTextColor={themeColors.textMuted}
+                value={bizForm.name}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, name: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Company Phone Number *</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="e.g. 9876543210"
+                placeholderTextColor={themeColors.textMuted}
+                keyboardType="phone-pad"
+                value={bizForm.phone}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, phone: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Address</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="Street / Area"
+                placeholderTextColor={themeColors.textMuted}
+                value={bizForm.address}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, address: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Town / City</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="e.g. Madurai"
+                placeholderTextColor={themeColors.textMuted}
+                value={bizForm.town}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, town: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>District</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="District"
+                placeholderTextColor={themeColors.textMuted}
+                value={bizForm.district}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, district: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>PIN Code</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="e.g. 625001"
+                placeholderTextColor={themeColors.textMuted}
+                keyboardType="number-pad"
+                value={bizForm.pinCode}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, pinCode: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>GSTIN (Optional)</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="e.g. 33AAAAA0000A1Z5"
+                placeholderTextColor={themeColors.textMuted}
+                autoCapitalize="characters"
+                value={bizForm.gstin}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, gstin: v }))}
+              />
+              <TouchableOpacity
+                disabled={bizSaving}
+                style={{
+                  backgroundColor: themeColors.primary,
+                  paddingVertical: 14,
+                  borderRadius: 12,
+                  alignItems: 'center',
+                  marginTop: 8,
+                  opacity: bizSaving ? 0.6 : 1,
+                }}
+                onPress={async () => {
+                  const trimmedName = bizForm.name.trim();
+                  const trimmedPhone = bizForm.phone.trim();
+                  if (!trimmedName || trimmedName.length < 2) {
+                    showAlert({ title: 'Company Name Required', message: 'Please enter a company name (at least 2 characters).', type: 'error' });
+                    return;
+                  }
+                  if (!trimmedPhone || trimmedPhone.length < 8) {
+                    showAlert({ title: 'Phone Number Required', message: 'Please enter a valid company phone number (at least 8 digits).', type: 'error' });
+                    return;
+                  }
+                  setBizSaving(true);
+                  try {
+                    const payload = {
+                      name: trimmedName,
+                      phone: trimmedPhone,
+                      address: bizForm.address.trim(),
+                      town: bizForm.town.trim(),
+                      district: bizForm.district.trim(),
+                      pinCode: bizForm.pinCode.trim(),
+                      gstin: bizForm.gstin.trim().toUpperCase(),
+                    };
+                    const res = await api.patch('/business/settings', payload);
+                    if (res.data?.business) setBusiness(res.data.business);
+                    setOpenBizEdit(false);
+                  } catch (err) {
+                    showAlert({
+                      title: 'Update Failed',
+                      message: err.response?.data?.error || 'Could not update company details',
+                      type: 'error',
+                    });
+                  } finally {
+                    setBizSaving(false);
+                  }
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 15 }}>
+                  {bizSaving ? 'Saving...' : 'Save Company Details'}
+                </Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </Modal>
+
         {/* Add Customer Modal */}
+        <QuickBookingModal
+          visible={openCalAddBooking}
+          initialStartDate={selectedCalDate && selectedCalDate >= toYMD(new Date()) ? selectedCalDate : toYMD(new Date())}
+          onClose={() => setOpenCalAddBooking(false)}
+          onCreated={() => {
+            setOpenCalAddBooking(false);
+            loadSection('calendar');
+          }}
+        />
+
         <Modal visible={openAddCust} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenAddCust(false)}>
           <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
             <View
@@ -2766,6 +3602,9 @@ export function MoreScreen() {
                   {[
                     { label: 'Equipment', value: `${detailMaint.equipmentId?.name || '-'}${detailMaint.assetId?.assetCode ? ` (${detailMaint.assetId.assetCode})` : ''}` },
                     { label: 'Quantity', value: String(detailMaint.quantity || 1) },
+                    ...((detailMaint.quantity || 1) > 1 || (detailMaint.returnedQuantity || 0) > 0
+                      ? [{ label: 'Returned', value: `${detailMaint.returnedQuantity || 0} / ${detailMaint.quantity || 1}` }]
+                      : []),
                     { label: 'Cost', value: formatINR(detailMaint.costPaise) },
                     { label: 'Sent Date', value: formatDate(detailMaint.scheduledDate || detailMaint.createdAt) },
                     ...(detailMaint.expectedReturnDate
@@ -2794,12 +3633,14 @@ export function MoreScreen() {
                   <TouchableOpacity
                     style={[styles.primaryBtn, { backgroundColor: themeColors.success, marginTop: 10, marginBottom: 4 }]}
                     onPress={() => {
-                      const id = detailMaint._id;
+                      const rec = detailMaint;
                       setDetailMaint(null);
-                      completeMaintenance(id);
+                      completeMaintenance(rec);
                     }}
                   >
-                    <Text style={styles.primaryBtnText}>Mark Completed</Text>
+                    <Text style={styles.primaryBtnText}>
+                      {(detailMaint.quantity || 1) > 1 ? 'Return / Complete' : 'Mark Completed'}
+                    </Text>
                   </TouchableOpacity>
                 )}
 
@@ -2849,6 +3690,47 @@ export function MoreScreen() {
           </View>
         </Modal>
 
+        <Modal visible={!!maintReturnTarget} transparent animationType="fade" onRequestClose={() => setMaintReturnTarget(null)}>
+          <TouchableOpacity
+            style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
+            activeOpacity={1}
+            onPress={() => setMaintReturnTarget(null)}
+          >
+            <TouchableOpacity activeOpacity={1} style={[cardStyle, { padding: 18 }]}>
+              <Text style={[styles.itemTitle, { color: themeColors.text, fontSize: fs(16), marginBottom: 6 }]}>
+                Return from Maintenance
+              </Text>
+              <Text style={{ color: themeColors.textMuted, fontSize: fs(13), marginBottom: 12 }}>
+                {maintReturnTarget?.equipmentId?.name} • Remaining:{' '}
+                {Math.max(1, Number(maintReturnTarget?.quantity || 1) - Number(maintReturnTarget?.returnedQuantity || 0))} / {maintReturnTarget?.quantity || 1}
+              </Text>
+              <TextInput
+                style={inputStyle}
+                keyboardType="number-pad"
+                placeholder="Quantity Returned *"
+                placeholderTextColor={themeColors.textMuted}
+                value={maintReturnQty}
+                onChangeText={setMaintReturnQty}
+              />
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TouchableOpacity
+                  style={[styles.smallBtn, { flex: 1, backgroundColor: themeColors.border, paddingVertical: 12, alignItems: 'center' }]}
+                  onPress={() => setMaintReturnTarget(null)}
+                >
+                  <Text style={{ color: themeColors.text, fontWeight: '700' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={maintSaving}
+                  style={[styles.smallBtn, { flex: 1, backgroundColor: themeColors.success, paddingVertical: 12, alignItems: 'center', opacity: maintSaving ? 0.6 : 1 }]}
+                  onPress={submitMaintReturn}
+                >
+                  {maintSaving ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.smallBtnText}>Confirm Return</Text>}
+                </TouchableOpacity>
+              </View>
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </Modal>
+
         {/* Add Maintenance Modal */}
         <Modal visible={openAddMaint} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenAddMaint(false)}>
           <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
@@ -2880,7 +3762,7 @@ export function MoreScreen() {
                       ]}
                     >
                       <Text style={{ color: selectedEq ? themeColors.text : themeColors.textMuted, fontWeight: '600' }}>
-                        {selectedEq ? selectedEq.name : 'Choose equipment...'}
+                        {selectedEq ? selectedEq.name : 'Choose equipment *...'}
                       </Text>
                       <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
                     </TouchableOpacity>
@@ -2903,7 +3785,7 @@ export function MoreScreen() {
               <TextInput
                 style={inputStyle}
                 placeholderTextColor={themeColors.textMuted}
-                placeholder="Issue / Service Title"
+                placeholder="Issue / Service Title *"
                 value={maintForm.title}
                 onChangeText={(v) => setMaintForm({ ...maintForm, title: v })}
               />
@@ -2920,13 +3802,18 @@ export function MoreScreen() {
                 <DatePickerField
                   label="Sent / Start Date"
                   value={maintForm.scheduledDate}
-                  onChange={(v) => setMaintForm({ ...maintForm, scheduledDate: v })}
+                  minDate={toYMD(new Date())}
+                  onChange={(v) => {
+                    const nextExp = maintForm.expectedReturnDate && v > maintForm.expectedReturnDate ? v : maintForm.expectedReturnDate;
+                    setMaintForm({ ...maintForm, scheduledDate: v, expectedReturnDate: nextExp });
+                  }}
                   themeColors={themeColors}
                   style={{ flex: 1 }}
                 />
                 <DatePickerField
                   label="Expected Return Date"
                   value={maintForm.expectedReturnDate}
+                  minDate={maintForm.scheduledDate || toYMD(new Date())}
                   onChange={(v) => setMaintForm({ ...maintForm, expectedReturnDate: v })}
                   themeColors={themeColors}
                   style={{ flex: 1 }}
@@ -2999,10 +3886,11 @@ export function MoreScreen() {
               </View>
 
               <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
+                disabled={maintSaving}
+                style={[styles.primaryBtn, { backgroundColor: themeColors.primary, opacity: maintSaving ? 0.6 : 1 }]}
                 onPress={createMaintenance}
               >
-                <Text style={styles.primaryBtnText}>Save Record</Text>
+                {maintSaving ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.primaryBtnText}>Save Record</Text>}
               </TouchableOpacity>
               </ScrollView>
 
@@ -3126,7 +4014,7 @@ export function MoreScreen() {
               <TextInput
                 style={inputStyle}
                 placeholderTextColor={themeColors.textMuted}
-                placeholder="Subject"
+                placeholder="Subject *"
                 value={ticketForm.subject}
                 onChangeText={(v) => setTicketForm({ ...ticketForm, subject: v })}
               />
@@ -3408,6 +4296,37 @@ export function MoreScreen() {
                   </View>
                 </View>
               )}
+              {staffForm.canLogin !== false && (
+                <TouchableOpacity
+                  onPress={() => setStaffForm((p) => ({ ...p, excludeFromBookingStaff: !p.excludeFromBookingStaff }))}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    paddingVertical: 10,
+                    paddingHorizontal: 12,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: themeColors.border,
+                    backgroundColor: themeColors.card,
+                    marginBottom: 12,
+                  }}
+                >
+                  <Ionicons
+                    name={staffForm.excludeFromBookingStaff ? 'checkbox' : 'square-outline'}
+                    size={20}
+                    color={staffForm.excludeFromBookingStaff ? themeColors.primary : themeColors.textMuted}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '700' }}>
+                      Login Only (Hide from Booking Staff list)
+                    </Text>
+                    <Text style={{ color: themeColors.textMuted, fontSize: 11 }}>
+                      Enable for Partners/Admins who log in but are not assigned to booking charges.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
                 onPress={async () => {
@@ -3418,6 +4337,7 @@ export function MoreScreen() {
                         name: staffForm.name.trim(),
                         phone: staffForm.phone.trim(),
                         canLogin: allowLogin,
+                        excludeFromBookingStaff: allowLogin ? !!staffForm.excludeFromBookingStaff : false,
                         branchIds: staffForm.branchIds || [],
                         ...(allowLogin ? { email: staffForm.email.trim(), roleIds: staffForm.roleIds || [] } : { roleIds: [] }),
                         ...(allowLogin && staffForm.password ? { password: staffForm.password } : {}),
@@ -3427,12 +4347,13 @@ export function MoreScreen() {
                         name: staffForm.name.trim(),
                         phone: staffForm.phone.trim(),
                         canLogin: allowLogin,
+                        excludeFromBookingStaff: allowLogin ? !!staffForm.excludeFromBookingStaff : false,
                         branchIds: staffForm.branchIds || [],
                         ...(allowLogin ? { email: staffForm.email.trim(), password: staffForm.password || 'Staff@123', roleIds: staffForm.roleIds || [] } : {}),
                       });
                     }
                     setOpenAddStaff(false);
-                    setStaffForm({ _editId: null, name: '', phone: '', email: '', password: '', canLogin: true, roleIds: [], branchIds: [] });
+                    setStaffForm({ _editId: null, name: '', phone: '', email: '', password: '', canLogin: true, excludeFromBookingStaff: false, roleIds: [], branchIds: [] });
                     loadSection('team');
                   } catch (err) {
                     showAlert({ title: 'Could Not Save Staff', message: err.response?.data?.error || 'Failed to save staff', type: 'error' });
@@ -3822,7 +4743,6 @@ export function MoreScreen() {
                       ))
                     )}
                   </View>
-                  )}
                   </ScrollView>
               );
             })()}
@@ -3974,17 +4894,64 @@ export function MoreScreen() {
     );
   }
 
-  const menuCards = [
+  const defaultMenuCards = [
     { key: 'customers', title: t.customers, sub: t.customersSub, icon: 'people', color: '#4F46E5' },
     { key: 'calendar', title: t.calendar, sub: t.calendarSub, icon: 'calendar', color: '#0D9488' },
     { key: 'maintenance', title: t.maintenance, sub: t.maintenanceSub, icon: 'build', color: '#D97706' },
+    { key: 'expenses', title: 'Expenses', sub: 'Petrol, spares & shop bills', icon: 'wallet', color: '#EA580C' },
     { key: 'reports', title: t.reports, sub: t.reportsSub, icon: 'bar-chart', color: '#2563EB' },
     { key: 'subscription', title: t.subscription, sub: t.subscriptionSub, icon: 'card', color: '#16A34A' },
     { key: 'team', title: t.teamStaff, sub: t.teamStaffSub, icon: 'person-add', color: '#0EA5E9' },
     { key: 'branches', title: t.branches, sub: t.branchesSub, icon: 'business', color: '#F59E0B' },
     { key: 'support', title: t.support, sub: t.supportSub, icon: 'help-buoy', color: '#7C3AED' },
+    { key: 'guide', title: t.appGuide, sub: t.appGuideSub, icon: 'information-circle', color: '#0284C7' },
     { key: 'settings', title: t.mySettings, sub: t.mySettingsSub, icon: 'settings', color: '#475569' },
   ];
+
+  const menuCards = (() => {
+    if (!cardOrder || cardOrder.length === 0) return defaultMenuCards;
+    const byKey = new Map(defaultMenuCards.map((c) => [c.key, c]));
+    const ordered = [];
+    for (const k of cardOrder) {
+      if (byKey.has(k)) {
+        ordered.push(byKey.get(k));
+        byKey.delete(k);
+      }
+    }
+    for (const rest of byKey.values()) ordered.push(rest);
+    return ordered;
+  })();
+
+  const moveCard = (index, delta) => {
+    const target = index + delta;
+    if (target < 0 || target >= menuCards.length) return;
+    const keys = menuCards.map((c) => c.key);
+    const tmp = keys[index];
+    keys[index] = keys[target];
+    keys[target] = tmp;
+    saveCardOrder(keys);
+  };
+
+  const handleSwapTap = (key) => {
+    if (!selectedSwapKey) {
+      setSelectedSwapKey(key);
+      return;
+    }
+    if (selectedSwapKey === key) {
+      setSelectedSwapKey(null);
+      return;
+    }
+    const keys = menuCards.map((c) => c.key);
+    const i1 = keys.indexOf(selectedSwapKey);
+    const i2 = keys.indexOf(key);
+    if (i1 !== -1 && i2 !== -1) {
+      const tmp = keys[i1];
+      keys[i1] = keys[i2];
+      keys[i2] = tmp;
+      saveCardOrder(keys);
+    }
+    setSelectedSwapKey(null);
+  };
 
   return (
     <ScrollView
@@ -4007,26 +4974,115 @@ export function MoreScreen() {
             {business?.name} • {business?.town}
           </Text>
         </View>
+        <TouchableOpacity
+          onPress={() => {
+            setReorderMode((v) => !v);
+            setSelectedSwapKey(null);
+          }}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            borderRadius: 10,
+            backgroundColor: reorderMode ? themeColors.primary : themeColors.primaryLight,
+          }}
+        >
+          <Ionicons name="swap-vertical-outline" size={16} color={reorderMode ? '#fff' : themeColors.primary} />
+          <Text style={{ fontSize: 12, fontWeight: '700', color: reorderMode ? '#fff' : themeColors.primary }}>
+            {reorderMode ? 'Done' : 'Reorder'}
+          </Text>
+        </TouchableOpacity>
       </View>
 
-      <View style={styles.grid}>
-        {menuCards.map((m) => (
+      {reorderMode && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: themeColors.primaryLight,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            marginBottom: 12,
+          }}
+        >
+          <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700', flex: 1, paddingRight: 8 }}>
+            Tap 2 cards to swap, or use ← → arrows
+          </Text>
           <TouchableOpacity
-            key={m.key}
-            style={[
-              styles.gridCard,
-              shadow,
-              { backgroundColor: themeColors.card, borderColor: themeColors.border },
-            ]}
-            onPress={() => loadSection(m.key)}
+            onPress={() => {
+              setCardOrder(null);
+              setSelectedSwapKey(null);
+              AsyncStorage.removeItem('owner_more_card_order').catch(() => {});
+            }}
           >
-            <View style={[styles.iconBox, { backgroundColor: `${m.color}18` }]}>
-              <Ionicons name={m.icon} size={22} color={m.color} />
-            </View>
-            <Text style={[styles.gridTitle, { color: themeColors.text, fontSize: fs(15) }]}>{m.title}</Text>
-            <Text style={[styles.gridSub, { color: themeColors.textMuted, fontSize: fs(12) }]}>{m.sub}</Text>
+            <Text style={{ color: themeColors.danger, fontSize: 12, fontWeight: '800' }}>Reset</Text>
           </TouchableOpacity>
-        ))}
+        </View>
+      )}
+
+      <View style={styles.grid}>
+        {menuCards.map((m, idx) => {
+          const isSwapSelected = reorderMode && selectedSwapKey === m.key;
+          return (
+            <TouchableOpacity
+              key={m.key}
+              style={[
+                styles.gridCard,
+                shadow,
+                {
+                  backgroundColor: themeColors.card,
+                  borderColor: isSwapSelected ? themeColors.primary : themeColors.border,
+                  borderWidth: isSwapSelected ? 2 : 1,
+                },
+              ]}
+              onLongPress={() => {
+                setReorderMode(true);
+                setSelectedSwapKey(m.key);
+              }}
+              onPress={() => (reorderMode ? handleSwapTap(m.key) : loadSection(m.key))}
+            >
+              <View style={[styles.rowBetween, { marginBottom: 10 }]}>
+                <View style={[styles.iconBox, { backgroundColor: `${m.color}18`, marginBottom: 0 }]}>
+                  <Ionicons name={m.icon} size={22} color={m.color} />
+                </View>
+                {reorderMode && (
+                  <View style={{ flexDirection: 'row', gap: 4 }}>
+                    <TouchableOpacity
+                      disabled={idx === 0}
+                      onPress={() => moveCard(idx, -1)}
+                      style={{
+                        padding: 4,
+                        borderRadius: 6,
+                        backgroundColor: themeColors.bg,
+                        opacity: idx === 0 ? 0.3 : 1,
+                      }}
+                    >
+                      <Ionicons name="arrow-back" size={14} color={themeColors.text} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={idx === menuCards.length - 1}
+                      onPress={() => moveCard(idx, 1)}
+                      style={{
+                        padding: 4,
+                        borderRadius: 6,
+                        backgroundColor: themeColors.bg,
+                        opacity: idx === menuCards.length - 1 ? 0.3 : 1,
+                      }}
+                    >
+                      <Ionicons name="arrow-forward" size={14} color={themeColors.text} />
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+              <Text style={[styles.gridTitle, { color: themeColors.text, fontSize: fs(15) }]}>{m.title}</Text>
+              <Text style={[styles.gridSub, { color: themeColors.textMuted, fontSize: fs(12) }]}>{m.sub}</Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
       <TouchableOpacity style={styles.logoutBtn} onPress={logout}>

@@ -119,6 +119,7 @@ export async function teamRoutes(app) {
       email: z.string().email().optional().or(z.literal('')),
       password: z.string().min(6).optional().or(z.literal('')),
       canLogin: z.boolean().default(true),
+      excludeFromBookingStaff: z.boolean().default(false),
       roleIds: z.array(z.string()).default([]),
       branchIds: z.array(z.string()).default([]),
     });
@@ -157,6 +158,7 @@ export async function teamRoutes(app) {
       userId: user._id,
       isOwner: false,
       canLogin: body.canLogin,
+      excludeFromBookingStaff: body.excludeFromBookingStaff,
       roleIds: body.canLogin ? body.roleIds : [],
       branchIds: body.branchIds || [],
       invitedBy: req.user._id,
@@ -177,9 +179,10 @@ export async function teamRoutes(app) {
       email: z.string().email().optional().or(z.literal('')),
       password: z.string().min(6).optional().or(z.literal('')),
       canLogin: z.boolean().optional(),
+      excludeFromBookingStaff: z.boolean().optional(),
       roleIds: z.array(z.string()).optional(),
       branchIds: z.array(z.string()).optional(),
-      status: z.enum(['active', 'suspended']).optional(),
+      status: z.enum(['active', 'inactive']).optional(),
     });
     const body = schema.parse(req.body);
     const existing = assertFound(
@@ -189,9 +192,16 @@ export async function teamRoutes(app) {
     if (existing.isOwner) {
       throw new AppError('Owner account cannot be modified or deleted', 403, 'OWNER_PROTECTED');
     }
+    if (body.status === 'inactive' && String(existing.userId) === String(req.user._id)) {
+      throw new AppError('You cannot deactivate your own account', 400, 'SELF_PROTECTED');
+    }
+    if (body.canLogin === false && String(existing.userId) === String(req.user._id)) {
+      throw new AppError('You cannot disable your own login', 400, 'SELF_PROTECTED');
+    }
 
     const update = {};
     if (body.canLogin !== undefined) update.canLogin = body.canLogin;
+    if (body.excludeFromBookingStaff !== undefined) update.excludeFromBookingStaff = body.excludeFromBookingStaff;
     if (body.roleIds !== undefined) update.roleIds = body.roleIds;
     if (body.branchIds !== undefined) update.branchIds = body.branchIds;
     if (body.status !== undefined) update.status = body.status;

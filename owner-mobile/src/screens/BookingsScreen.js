@@ -135,16 +135,21 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       extraRupees: '0',
     });
     try {
-      const [res, empRes] = await Promise.all([
+      const [res, empRes, expRes] = await Promise.all([
         api.get(`/bookings/${b._id}`),
         api.get('/employees').catch(() => ({ data: { employees: [] } })),
+        api.get('/expenses', { params: { bookingId: b._id } }).catch(() => ({ data: { expenses: null } })),
       ]);
       if (empRes?.data?.employees) {
         setStaffList(empRes.data.employees);
       }
-      setDetailData(res.data);
+      const nextData = { ...(res.data || {}) };
+      if (!Array.isArray(nextData.expenses)) {
+        nextData.expenses = Array.isArray(expRes?.data?.expenses) ? expRes.data.expenses : [];
+      }
+      setDetailData(nextData);
     } catch {
-      setDetailData({ booking: b, payments: [], invoice: null });
+      setDetailData({ booking: b, payments: [], invoice: null, expenses: [] });
     }
   };
 
@@ -726,6 +731,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 <Text style={{ fontSize: fs(12), fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
                   Bal {formatINR(b.pricing?.balancePaise)}
                 </Text>
+                {b.status !== 'quotation' && b.status !== 'cancelled' && (() => {
+                  const staffPayout = (b.additionalCharges || []).reduce(
+                    (acc, c) => acc + (c.staffId || c.staffName ? (c.staffPayoutPaise ?? c.amountPaise ?? 0) : 0),
+                    0
+                  );
+                  const netPaise = b.netProfitPaise ?? ((b.pricing?.paidAmountPaise || 0) - staffPayout - (b.bookingExpensePaise || 0));
+                  return (
+                    <Text style={{ fontSize: fs(11), fontWeight: '800', color: netPaise >= 0 ? themeColors.success : themeColors.danger, marginTop: 2 }}>
+                      Net Profit: {formatINR(netPaise)}
+                    </Text>
+                  );
+                })()}
               </View>
             </View>
 
@@ -1541,18 +1558,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Collected</Text>
                         <Text style={{ color: themeColors.success, fontWeight: '700', fontSize: fs(13) }}>{formatINR(collectedPaise)}</Text>
                       </View>
-                      {staffPayoutPaise > 0 && (
-                        <View style={[styles.rowBetween, { paddingVertical: 3 }]}>
-                          <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Staff Payout</Text>
-                          <Text style={{ color: themeColors.danger, fontWeight: '700', fontSize: fs(13) }}>-{formatINR(staffPayoutPaise)}</Text>
-                        </View>
-                      )}
-                      {bookingExpPaise > 0 && (
-                        <View style={[styles.rowBetween, { paddingVertical: 3 }]}>
-                          <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Booking Expenses</Text>
-                          <Text style={{ color: '#EA580C', fontWeight: '700', fontSize: fs(13) }}>-{formatINR(bookingExpPaise)}</Text>
-                        </View>
-                      )}
+                      <View style={[styles.rowBetween, { paddingVertical: 3 }]}>
+                        <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Staff Payout</Text>
+                        <Text style={{ color: staffPayoutPaise > 0 ? themeColors.danger : themeColors.textMuted, fontWeight: '700', fontSize: fs(13) }}>
+                          {staffPayoutPaise > 0 ? `-${formatINR(staffPayoutPaise)}` : formatINR(0)}
+                        </Text>
+                      </View>
+                      <View style={[styles.rowBetween, { paddingVertical: 3 }]}>
+                        <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Booking Expenses</Text>
+                        <Text style={{ color: bookingExpPaise > 0 ? '#EA580C' : themeColors.textMuted, fontWeight: '700', fontSize: fs(13) }}>
+                          {bookingExpPaise > 0 ? `-${formatINR(bookingExpPaise)}` : formatINR(0)}
+                        </Text>
+                      </View>
                       <View style={[styles.rowBetween, { paddingTop: 8, marginTop: 6, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
                         <Text style={{ color: themeColors.text, fontWeight: '800', fontSize: fs(14) }}>Net Profit</Text>
                         <Text style={{ color: bookingNetProfitPaise >= 0 ? themeColors.success : themeColors.danger, fontWeight: '800', fontSize: fs(16) }}>

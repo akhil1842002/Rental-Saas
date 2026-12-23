@@ -112,7 +112,30 @@ export async function bookingRoutes(app) {
     const bookings = await Booking.find(filter)
       .sort({ createdAt: -1 })
       .populate('items.equipmentId', 'categorySlug trackingType');
-    return { bookings };
+
+    const bookingIds = bookings.map((b) => b._id);
+    const expAgg = bookingIds.length
+      ? await Expense.aggregate([
+          { $match: { businessId: bookings[0].businessId, bookingId: { $in: bookingIds } } },
+          { $group: { _id: '$bookingId', totalPaise: { $sum: '$amountPaise' } } },
+        ])
+      : [];
+    const expMap = new Map(expAgg.map((e) => [String(e._id), e.totalPaise || 0]));
+
+    const enrichedBookings = bookings.map((b) => {
+      const obj = b.toObject();
+      const collectedPaise = obj.pricing?.paidAmountPaise || 0;
+      const staffPayoutPaise = (obj.additionalCharges || []).reduce(
+        (acc, c) => acc + (c.staffId || c.staffName ? (c.staffPayoutPaise ?? c.amountPaise ?? 0) : 0),
+        0
+      );
+      const bookingExpensePaise = expMap.get(String(obj._id)) || 0;
+      obj.bookingExpensePaise = bookingExpensePaise;
+      obj.netProfitPaise = collectedPaise - staffPayoutPaise - bookingExpensePaise;
+      return obj;
+    });
+
+    return { bookings: enrichedBookings };
   });
 
   app.get('/bookings/calendar', { preHandler: requirePermission('bookings.view') }, async (req) => {

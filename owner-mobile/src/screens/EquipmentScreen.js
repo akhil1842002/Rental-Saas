@@ -26,6 +26,28 @@ import { colors, shadow } from '../theme';
 import { formatINR } from '../utils/format';
 import { DatePickerField } from '../components/DatePickerField';
 
+const UNIT_RATE_META = {
+  hour: { attrKey: 'hourlyRate', rateKey: 'hourlyPaise', label: 'Hourly Rental Rate (₹)', placeholder: 'e.g. 250' },
+  day: { attrKey: 'dailyRate', rateKey: 'dailyPaise', label: 'Daily Rental Rate (₹)', placeholder: 'e.g. 1200' },
+  week: { attrKey: 'weeklyRate', rateKey: 'weeklyPaise', label: 'Weekly Rental Rate (₹)', placeholder: 'e.g. 6000' },
+  month: { attrKey: 'monthlyRate', rateKey: 'monthlyPaise', label: 'Monthly Rental Rate (₹)', placeholder: 'e.g. 20000' },
+  acre: { attrKey: 'perAcreRate', rateKey: 'acrePaise', label: 'Per Acre Rate (₹)', placeholder: 'e.g. 800' },
+  quantity: { attrKey: 'quantityRate', rateKey: 'quantityPaise', label: 'Per Unit / Day Rate (₹)', placeholder: 'e.g. 50' },
+  custom: { attrKey: 'customRate', rateKey: 'customPaise', label: 'Custom Unit Rate (₹)', placeholder: 'e.g. 500' },
+};
+
+const ALL_RATE_ATTR_KEYS = [
+  'dailyRate',
+  'hourlyRate',
+  'weeklyRate',
+  'monthlyRate',
+  'perAcreRate',
+  'quantityRate',
+  'customRate',
+  'custom_rate',
+  'custom_rental_rate',
+];
+
 export function EquipmentScreen({ refreshKey }) {
   const { themeColors, fs, t, can } = useAuth();
   const { showAlert, showConfirm } = usePopup();
@@ -49,9 +71,10 @@ export function EquipmentScreen({ refreshKey }) {
   const [catSearch, setCatSearch] = useState('');
   const [branchPickerTarget, setBranchPickerTarget] = useState(null);
   const [branchSearch, setBranchSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [detailTarget, setDetailTarget] = useState(null);
   const [editTarget, setEditTarget] = useState(null);
-  const [editForm, setEditForm] = useState({ branchId: '', subcategorySlug: '' });
+  const [editForm, setEditForm] = useState({ branchId: '', subcategorySlug: '', defaultUnit: 'day' });
   const [editAttrValues, setEditAttrValues] = useState({});
   const [editCustomFields, setEditCustomFields] = useState([]);
   const [editErrors, setEditErrors] = useState({});
@@ -60,6 +83,7 @@ export function EquipmentScreen({ refreshKey }) {
 
   const [categorySlug, setCategorySlug] = useState('');
   const [subcategorySlug, setSubcategorySlug] = useState('');
+  const [defaultUnit, setDefaultUnit] = useState('day');
   const [attrValues, setAttrValues] = useState({});
   const [customFields, setCustomFields] = useState([]);
   const [sessionAdded, setSessionAdded] = useState([]);
@@ -156,6 +180,7 @@ export function EquipmentScreen({ refreshKey }) {
   const validateDynamicAttrs = (category, subSlug, values, nextErrors) => {
     for (const attr of getEffectiveAttributes(category, subSlug)) {
       if (!attr.required) continue;
+      if (ALL_RATE_ATTR_KEYS.includes(attr.key)) continue;
       if (isAttrHiddenForTracking(attr.key, values.trackingType)) continue;
       const val = values[attr.key];
       const missing = Array.isArray(val)
@@ -169,10 +194,36 @@ export function EquipmentScreen({ refreshKey }) {
     }
   };
 
+  const getEffectiveUnit = (category, selectedUnit) => {
+    const units = category?.enabledRentalUnits?.length ? category.enabledRentalUnits : ['day'];
+    return units.includes(selectedUnit) ? selectedUnit : units[0];
+  };
+
+  const buildRatesPayload = (values) => {
+    const rates = {};
+    for (const meta of Object.values(UNIT_RATE_META)) {
+      const n = Number(values?.[meta.attrKey]);
+      if (Number.isFinite(n) && n > 0) {
+        rates[meta.rateKey] = Math.round(n * 100);
+      }
+    }
+    if (!rates.quantityPaise && rates.dailyPaise) {
+      rates.quantityPaise = rates.dailyPaise;
+    }
+    return rates;
+  };
+
   const validate = () => {
     const nextErrors = {};
     if (!categorySlug) {
       nextErrors.categorySlug = 'Please select a category';
+    }
+
+    const effUnit = getEffectiveUnit(selectedCategory, defaultUnit);
+    const rateMeta = UNIT_RATE_META[effUnit] || UNIT_RATE_META.day;
+    const rateVal = Number(attrValues[rateMeta.attrKey]);
+    if (!Number.isFinite(rateVal) || rateVal <= 0) {
+      nextErrors.unitRate = `Please enter ${rateMeta.label}`;
     }
 
     validateDynamicAttrs(selectedCategory, subcategorySlug, attrValues, nextErrors);
@@ -195,11 +246,14 @@ export function EquipmentScreen({ refreshKey }) {
     setSaving(true);
     try {
       const finalCustomFields = mergePendingCustomField(customFields);
+      const effUnit = getEffectiveUnit(selectedCategory, defaultUnit);
+      const ratesPayload = buildRatesPayload(attrValues);
       const res = await api.post('/equipment', {
         branchId: branchId || null,
         categorySlug,
         subcategorySlug,
-        defaultUnit: selectedCategory?.enabledRentalUnits?.[0] || 'day',
+        defaultUnit: effUnit,
+        ...(Object.keys(ratesPayload).length > 0 ? { rates: ratesPayload } : {}),
         attributes: attrValues,
         customFields: finalCustomFields,
       });
@@ -237,6 +291,7 @@ export function EquipmentScreen({ refreshKey }) {
     setEditForm({
       branchId: eq.branchId?._id || eq.branchId || '',
       subcategorySlug: eq.subcategorySlug || '',
+      defaultUnit: eq.defaultUnit || 'day',
     });
     const prefilled = eq.attributes ? { ...eq.attributes } : {};
     if (!prefilled.equipmentName && eq.name) prefilled.equipmentName = eq.name;
@@ -338,6 +393,7 @@ export function EquipmentScreen({ refreshKey }) {
       const res = await api.patch(`/equipment/${editTarget._id}`, {
         branchId: editForm.branchId || null,
         subcategorySlug: editForm.subcategorySlug || '',
+        defaultUnit: editForm.defaultUnit || editTarget.defaultUnit || 'day',
         rates: nextRates,
         attributes: editAttrValues,
         customFields: finalEditCustomFields,
@@ -435,10 +491,10 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const handleToggleAssetStatus = (asset) => {
-    if (!['available', 'maintenance'].includes(asset.status)) return;
-    const nextStatus = asset.status === 'available' ? 'maintenance' : 'available';
+    if (!['available', 'inactive', 'maintenance'].includes(asset.status)) return;
+    const nextStatus = asset.status === 'available' ? 'inactive' : 'available';
     showConfirm({
-      title: nextStatus === 'maintenance' ? 'Mark Maintenance' : 'Mark Available',
+      title: nextStatus === 'inactive' ? 'Mark Inactive' : 'Mark Available',
       message: `Change ${asset.assetCode} status from ${asset.status} to ${nextStatus}?`,
       confirmText: 'Update',
       onConfirm: async () => {
@@ -451,6 +507,7 @@ export function EquipmentScreen({ refreshKey }) {
             );
             const nextAvail = nextAssets.filter((a) => a.status === 'available').length;
             const nextMaint = nextAssets.filter((a) => a.status === 'maintenance').length;
+            const nextInact = nextAssets.filter((a) => a.status === 'inactive').length;
             return {
               ...prev,
               assets: nextAssets,
@@ -458,6 +515,7 @@ export function EquipmentScreen({ refreshKey }) {
                 ...(prev.assetSummary || {}),
                 available: nextAvail,
                 maintenance: nextMaint,
+                inactive: nextInact,
               },
             };
           });
@@ -491,7 +549,83 @@ export function EquipmentScreen({ refreshKey }) {
     });
   };
 
-  const renderDynamicFields = (category, subSlug, values, setValues, fieldErrors, setFieldErrors) => {
+  const renderUnitAndRateSelector = (category, currentUnit, onSelectUnit, values, setValues, errorMsg, onClearError) => {
+    const units = category?.enabledRentalUnits?.length ? category.enabledRentalUnits : ['day'];
+    const activeUnit = units.includes(currentUnit) ? currentUnit : units[0];
+    const meta = UNIT_RATE_META[activeUnit] || UNIT_RATE_META.day;
+    const rateVal = values?.[meta.attrKey];
+    const enteredCount = units.filter((u) => {
+      const m = UNIT_RATE_META[u];
+      return m && Number(values?.[m.attrKey]) > 0;
+    }).length;
+
+    return (
+      <View style={{ marginBottom: 14 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+          <Text style={[styles.sectionLabel, { color: themeColors.text, marginBottom: 0 }]}>
+            Default Rental Unit & Rate
+          </Text>
+          {enteredCount > 0 && (
+            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.success }}>
+              {enteredCount} rate{enteredCount > 1 ? 's' : ''} set
+            </Text>
+          )}
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {units.map((u) => {
+            const active = activeUnit === u;
+            const m = UNIT_RATE_META[u];
+            const hasRate = m && Number(values?.[m.attrKey]) > 0;
+            return (
+              <TouchableOpacity
+                key={u}
+                onPress={() => {
+                  onSelectUnit(u);
+                  onClearError?.();
+                }}
+                style={{
+                  paddingHorizontal: 14,
+                  paddingVertical: 8,
+                  borderRadius: 20,
+                  borderWidth: 1.5,
+                  backgroundColor: active ? themeColors.primary : themeColors.card,
+                  borderColor: active ? themeColors.primary : hasRate ? themeColors.success : themeColors.border,
+                }}
+              >
+                <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13, textTransform: 'capitalize' }}>
+                  {u}{hasRate && !active ? ' ✓' : ''}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+        <View style={{ marginTop: 12 }}>
+          <Text style={[styles.sectionLabel, { color: themeColors.text }]}>{meta.label} *</Text>
+          <TextInput
+            style={[
+              styles.input,
+              {
+                backgroundColor: themeColors.card,
+                borderColor: errorMsg ? themeColors.danger : themeColors.border,
+                color: themeColors.text,
+              },
+            ]}
+            placeholderTextColor={themeColors.textMuted}
+            placeholder={meta.placeholder}
+            keyboardType="numeric"
+            value={rateVal !== undefined && rateVal !== null ? String(rateVal) : ''}
+            onChangeText={(v) => {
+              onClearError?.();
+              setValues((p) => ({ ...p, [meta.attrKey]: v }));
+            }}
+          />
+          {!!errorMsg && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errorMsg}</Text>}
+        </View>
+      </View>
+    );
+  };
+
+  const renderDynamicFields = (category, subSlug, values, setValues, fieldErrors, setFieldErrors, skipKeys = []) => {
     const activeAttrs = getEffectiveAttributes(category, subSlug);
     if (!activeAttrs.length) return null;
     const subObj = (category?.subcategories || []).find((s) => s.slug === subSlug && s.isActive !== false);
@@ -502,6 +636,7 @@ export function EquipmentScreen({ refreshKey }) {
           {subObj?.name || category.name} Fields
         </Text>
         {activeAttrs.map((attr) => {
+          if (ALL_RATE_ATTR_KEYS.includes(attr.key) || skipKeys.includes(attr.key)) return null;
           if (isAttrHiddenForTracking(attr.key, values.trackingType)) return null;
           const val = values[attr.key];
           const errKey = `attr_${attr.key}`;
@@ -673,89 +808,168 @@ export function EquipmentScreen({ refreshKey }) {
     };
 
     return (
-      <View style={[styles.dynamicBox, { backgroundColor: themeColors.card, borderWidth: 1, borderColor: themeColors.border }]}>
-        <Text style={[styles.dynamicTitle, { color: themeColors.text }]}>
-          Your Custom Fields (Optional)
-        </Text>
-        {list.map((cf, idx) => (
+      <View
+        style={{
+          borderRadius: 16,
+          padding: 14,
+          marginBottom: 14,
+          backgroundColor: themeColors.card,
+          borderWidth: 1,
+          borderColor: themeColors.border,
+        }}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Ionicons name="options-outline" size={16} color={themeColors.primary} />
+            <Text style={{ fontSize: 14, fontWeight: '800', color: themeColors.text }}>
+              Custom Fields
+            </Text>
+          </View>
           <View
-            key={`${cf.key}_${idx}`}
             style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              paddingVertical: 8,
-              paddingHorizontal: 12,
-              borderRadius: 10,
-              backgroundColor: themeColors.bg,
-              borderWidth: 1,
-              borderColor: themeColors.border,
-              marginBottom: 8,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+              borderRadius: 12,
+              backgroundColor: list.length > 0 ? themeColors.primaryLight : themeColors.bg,
             }}
           >
-            <View style={{ flex: 1, marginRight: 8 }}>
-              <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted }}>{cf.label}</Text>
-              <TextInput
-                style={{ fontSize: 14, fontWeight: '700', color: themeColors.text, paddingVertical: 2 }}
-                value={String(cf.value ?? '')}
-                placeholder="Value"
-                placeholderTextColor={themeColors.textMuted}
-                onChangeText={(val) =>
-                  setList(list.map((item, i) => (i === idx ? { ...item, value: val } : item)))
-                }
-              />
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <TouchableOpacity
-                onPress={() => {
-                  setNewCustomLabel(cf.label || '');
-                  setNewCustomValue(String(cf.value ?? ''));
-                  setList(list.filter((_, i) => i !== idx));
+            <Text style={{ fontSize: 11, fontWeight: '700', color: list.length > 0 ? themeColors.primary : themeColors.textMuted }}>
+              {list.length > 0 ? `${list.length} added` : 'Optional'}
+            </Text>
+          </View>
+        </View>
+        <Text style={{ fontSize: 12, color: themeColors.textMuted, marginBottom: 10 }}>
+          Add your own specs like Brand, Model, Fuel, or Accessories
+        </Text>
+
+        {list.length > 0 && (
+          <View style={{ gap: 8, marginBottom: 12 }}>
+            {list.map((cf, idx) => (
+              <View
+                key={`${cf.key}_${idx}`}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingVertical: 8,
+                  paddingHorizontal: 12,
+                  borderRadius: 12,
+                  backgroundColor: themeColors.bg,
+                  borderWidth: 1,
+                  borderColor: themeColors.border,
+                  borderLeftWidth: 3,
+                  borderLeftColor: themeColors.primary,
                 }}
               >
-                <Ionicons name="create-outline" size={18} color={themeColors.primary} />
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => setList(list.filter((_, i) => i !== idx))}>
-                <Ionicons name="trash-outline" size={18} color={colors.danger} />
-              </TouchableOpacity>
-            </View>
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: themeColors.primary, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                    {cf.label}
+                  </Text>
+                  <TextInput
+                    style={{ fontSize: 14, fontWeight: '700', color: themeColors.text, paddingVertical: 2 }}
+                    value={String(cf.value ?? '')}
+                    placeholder="Enter value..."
+                    placeholderTextColor={themeColors.textMuted}
+                    onChangeText={(val) =>
+                      setList(list.map((item, i) => (i === idx ? { ...item, value: val } : item)))
+                    }
+                  />
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setNewCustomLabel(cf.label || '');
+                      setNewCustomValue(String(cf.value ?? ''));
+                      setList(list.filter((_, i) => i !== idx));
+                    }}
+                    style={{ padding: 6, borderRadius: 8, backgroundColor: themeColors.primaryLight }}
+                  >
+                    <Ionicons name="create-outline" size={16} color={themeColors.primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setList(list.filter((_, i) => i !== idx))}
+                    style={{ padding: 6, borderRadius: 8, backgroundColor: 'rgba(239,68,68,0.12)' }}
+                  >
+                    <Ionicons name="trash-outline" size={16} color={colors.danger} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ))}
           </View>
-        ))}
+        )}
 
-        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-          <TextInput
-            style={[
-              styles.input,
-              { flex: 1, marginBottom: 0, paddingVertical: 10, fontSize: 14, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text },
-            ]}
-            placeholderTextColor={themeColors.textMuted}
-            placeholder="Field name (e.g. Driver)"
-            value={newCustomLabel}
-            onChangeText={setNewCustomLabel}
-          />
-          <TextInput
-            style={[
-              styles.input,
-              { flex: 1, marginBottom: 0, paddingVertical: 10, fontSize: 14, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text },
-            ]}
-            placeholderTextColor={themeColors.textMuted}
-            placeholder="Value"
-            value={newCustomValue}
-            onChangeText={setNewCustomValue}
-          />
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {['Brand', 'Model', 'Fuel', 'Condition', 'Accessories'].map((preset) => (
+              <TouchableOpacity
+                key={preset}
+                onPress={() => setNewCustomLabel(preset)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 14,
+                  backgroundColor: newCustomLabel === preset ? themeColors.primary : themeColors.bg,
+                  borderWidth: 1,
+                  borderColor: newCustomLabel === preset ? themeColors.primary : themeColors.border,
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: newCustomLabel === preset ? '#fff' : themeColors.textMuted }}>
+                  + {preset}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </ScrollView>
+
+        <View style={{ gap: 8 }}>
+          <View>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
+              Field Name
+            </Text>
+            <TextInput
+              style={[
+                styles.input,
+                { marginBottom: 0, paddingVertical: 10, fontSize: 14, borderRadius: 10, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text },
+              ]}
+              placeholderTextColor={themeColors.textMuted}
+              placeholder="e.g. Brand"
+              value={newCustomLabel}
+              onChangeText={setNewCustomLabel}
+            />
+          </View>
+          <View>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
+              Value
+            </Text>
+            <TextInput
+              style={[
+                styles.input,
+                { marginBottom: 0, paddingVertical: 10, fontSize: 14, borderRadius: 10, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text },
+              ]}
+              placeholderTextColor={themeColors.textMuted}
+              placeholder="e.g. Sony"
+              value={newCustomValue}
+              onChangeText={setNewCustomValue}
+            />
+          </View>
         </View>
         <TouchableOpacity
           onPress={addCustom}
           style={{
             marginTop: 10,
-            paddingVertical: 10,
-            borderRadius: 10,
+            paddingVertical: 11,
+            borderRadius: 12,
+            backgroundColor: themeColors.primaryLight,
             borderWidth: 1,
             borderColor: themeColors.primary,
+            flexDirection: 'row',
             alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
           }}
         >
-          <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 13 }}>+ Add Custom Field</Text>
+          <Ionicons name="add-circle-outline" size={17} color={themeColors.primary} />
+          <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 13 }}>Add Custom Field</Text>
         </TouchableOpacity>
       </View>
     );
@@ -1064,8 +1278,46 @@ export function EquipmentScreen({ refreshKey }) {
         </View>
       )}
 
+      <View style={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {[
+              { key: 'all', label: 'All' },
+              { key: 'available', label: 'Available' },
+              { key: 'rented', label: 'Rented' },
+              { key: 'maintenance', label: 'Maintenance' },
+              { key: 'inactive', label: 'Inactive' },
+            ].map((st) => {
+              const active = statusFilter === st.key;
+              return (
+                <TouchableOpacity
+                  key={st.key}
+                  onPress={() => setStatusFilter(st.key)}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    backgroundColor: active ? (st.key === 'inactive' ? '#DC2626' : themeColors.primary) : themeColors.card,
+                    borderColor: active ? (st.key === 'inactive' ? '#DC2626' : themeColors.primary) : themeColors.border,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#fff' : themeColors.text }}>
+                    {st.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </ScrollView>
+      </View>
+
       <FlatList
         data={items.filter((eq) => {
+          if (statusFilter === 'available' && (eq.assetSummary?.available ?? 0) <= 0) return false;
+          if (statusFilter === 'rented' && ((eq.assetSummary?.rented || 0) + (eq.assetSummary?.reserved || 0)) <= 0) return false;
+          if (statusFilter === 'maintenance' && (eq.assetSummary?.maintenance ?? 0) <= 0) return false;
+          if (statusFilter === 'inactive' && (eq.assetSummary?.inactive ?? 0) <= 0) return false;
           const q = search.trim().toLowerCase();
           if (!q) return true;
           return (
@@ -1171,9 +1423,11 @@ export function EquipmentScreen({ refreshKey }) {
                 const availCount = eq.assetSummary?.available ?? 0;
                 const rentedCount = (eq.assetSummary?.rented || 0) + (eq.assetSummary?.reserved || 0);
                 const maintCount = eq.assetSummary?.maintenance ?? 0;
+                const inactCount = eq.assetSummary?.inactive ?? 0;
                 const availPct = total > 0 ? Math.round((Math.max(0, availCount) / total) * 100) : 0;
                 const maintPct = total > 0 ? Math.round((Math.max(0, maintCount) / total) * 100) : 0;
-                const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct) : (rentedCount > 0 ? 100 : 0);
+                const inactPct = total > 0 ? Math.round((Math.max(0, inactCount) / total) * 100) : 0;
+                const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct - inactPct) : (rentedCount > 0 ? 100 : 0);
                 return (
                   <View style={{ marginTop: 8, marginBottom: 4 }}>
                     <View
@@ -1194,6 +1448,9 @@ export function EquipmentScreen({ refreshKey }) {
                       {maintPct > 0 && (
                         <View style={{ width: `${maintPct}%`, height: '100%', backgroundColor: '#F59E0B' }} />
                       )}
+                      {inactPct > 0 && (
+                        <View style={{ width: `${inactPct}%`, height: '100%', backgroundColor: '#EF4444' }} />
+                      )}
                     </View>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                       <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: themeColors.successLight }}>
@@ -1211,6 +1468,13 @@ export function EquipmentScreen({ refreshKey }) {
                           ● {t.maintShort}: {maintCount}
                         </Text>
                       </View>
+                      {inactCount > 0 && (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: themeColors.dangerLight || '#FEE2E2' }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
+                            ● Inactive: {inactCount}
+                          </Text>
+                        </View>
+                      )}
                     </View>
                   </View>
                 );
@@ -1249,7 +1513,7 @@ export function EquipmentScreen({ refreshKey }) {
                     <TouchableOpacity
                       key={a._id}
                       onPress={() => handleToggleAssetStatus(a)}
-                      disabled={!['available', 'maintenance'].includes(a.status)}
+                      disabled={!['available', 'inactive', 'maintenance'].includes(a.status)}
                       style={[
                         styles.assetBadge,
                         { backgroundColor: themeColors.bg, borderColor: themeColors.border },
@@ -1340,8 +1604,26 @@ export function EquipmentScreen({ refreshKey }) {
               </>
             )}
 
+            {/* Unified Rental Unit & Rate Selector (synced from Super Admin Category enabledRentalUnits) */}
+            {renderUnitAndRateSelector(
+              selectedCategory,
+              defaultUnit,
+              setDefaultUnit,
+              attrValues,
+              setAttrValues,
+              errors.unitRate,
+              () => setErrors((p) => ({ ...p, unitRate: '' }))
+            )}
+
             {/* Dynamic Super Admin Category Fields */}
-            {renderDynamicFields(selectedCategory, subcategorySlug, attrValues, setAttrValues, errors, setErrors)}
+            {renderDynamicFields(
+              selectedCategory,
+              subcategorySlug,
+              attrValues,
+              setAttrValues,
+              errors,
+              setErrors
+            )}
 
             {/* Owner Additional Custom Fields */}
             {renderCustomFieldsEditor(customFields, setCustomFields)}
@@ -1432,8 +1714,8 @@ export function EquipmentScreen({ refreshKey }) {
 
         {catPickerOpen && (
           <View style={[StyleSheet.absoluteFillObject, { zIndex: 999, elevation: 20 }]}>
-            <View style={styles.pickerOverlay}>
-              <View style={[styles.pickerCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+            <TouchableOpacity activeOpacity={1} onPress={() => setCatPickerOpen(false)} style={styles.pickerOverlay}>
+              <View onStartShouldSetResponder={() => true} style={[styles.pickerCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                 <View style={[styles.rowBetween, { marginBottom: 10 }]}>
                   <Text style={[styles.modalTitle, { color: themeColors.text, fontSize: 16 }]}>Select Category</Text>
                   <TouchableOpacity onPress={() => setCatPickerOpen(false)}>
@@ -1483,7 +1765,7 @@ export function EquipmentScreen({ refreshKey }) {
                     })}
                 </ScrollView>
               </View>
-            </View>
+            </TouchableOpacity>
           </View>
         )}
       </Modal>
@@ -1531,7 +1813,24 @@ export function EquipmentScreen({ refreshKey }) {
               </>
             )}
 
-            {renderDynamicFields(editCategory, editForm.subcategorySlug, editAttrValues, setEditAttrValues, editErrors, setEditErrors)}
+            {renderUnitAndRateSelector(
+              editCategory,
+              editForm.defaultUnit || 'day',
+              (u) => setEditForm((p) => ({ ...p, defaultUnit: u })),
+              editAttrValues,
+              setEditAttrValues,
+              editErrors.unitRate,
+              () => setEditErrors((p) => ({ ...p, unitRate: '' }))
+            )}
+
+            {renderDynamicFields(
+              editCategory,
+              editForm.subcategorySlug,
+              editAttrValues,
+              setEditAttrValues,
+              editErrors,
+              setEditErrors
+            )}
 
             {renderCustomFieldsEditor(editCustomFields, setEditCustomFields)}
 
@@ -1648,8 +1947,8 @@ export function EquipmentScreen({ refreshKey }) {
       </Modal>
 
       <Modal visible={!!branchPickerTarget} transparent animationType="fade" onRequestClose={() => setBranchPickerTarget(null)}>
-        <View style={styles.pickerOverlay}>
-          <View style={[styles.pickerCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+        <TouchableOpacity activeOpacity={1} onPress={() => setBranchPickerTarget(null)} style={styles.pickerOverlay}>
+          <View onStartShouldSetResponder={() => true} style={[styles.pickerCard, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
             <View style={[styles.rowBetween, { marginBottom: 10 }]}>
               <Text style={[styles.modalTitle, { color: themeColors.text, fontSize: 16 }]}>Select Branch / Yard</Text>
               <TouchableOpacity onPress={() => setBranchPickerTarget(null)}>
@@ -1729,7 +2028,7 @@ export function EquipmentScreen({ refreshKey }) {
                 })}
             </ScrollView>
           </View>
-        </View>
+        </TouchableOpacity>
       </Modal>
 
       <Modal visible={!!detailTarget} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetailTarget(null)}>
@@ -1793,6 +2092,7 @@ export function EquipmentScreen({ refreshKey }) {
                     { label: 'Tracking', value: detailTarget.trackingType === 'serialized' ? 'Serialized' : 'Quantity' },
                     { label: 'Rented / Reserved', value: String(detailTarget.assetSummary?.rented ?? 0) },
                     { label: 'In Maintenance', value: String(detailTarget.assetSummary?.maintenance ?? 0) },
+                    ...(detailTarget.assetSummary?.inactive ? [{ label: 'Inactive (Unavailable)', value: String(detailTarget.assetSummary.inactive) }] : []),
                     { label: 'Daily Rate', value: formatINR(detailTarget.rates?.dailyPaise) },
                     ...(detailTarget.rates?.hourlyPaise ? [{ label: 'Hourly Rate', value: formatINR(detailTarget.rates.hourlyPaise) }] : []),
                     ...(detailTarget.rates?.customPaise ? [{ label: 'Custom Rate', value: formatINR(detailTarget.rates.customPaise) }] : []),
@@ -1851,22 +2151,27 @@ export function EquipmentScreen({ refreshKey }) {
                 {detailTarget.assets?.length > 0 && (
                   <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                     <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
-                      Serialized Units (tap Available / Maintenance to switch)
+                      Serialized Units (tap Available / Inactive to switch)
                     </Text>
                     <View style={{ gap: 8 }}>
                       {detailTarget.assets.map((a) => {
                         const isMaint = a.status === 'maintenance';
                         const isAvail = a.status === 'available';
-                        const canToggle = isAvail || isMaint;
+                        const isInact = a.status === 'inactive';
+                        const canToggle = isAvail || isMaint || isInact;
                         const pillBg = isAvail
                           ? themeColors.successLight
                           : isMaint
                           ? themeColors.warningLight
+                          : isInact
+                          ? themeColors.bg
                           : themeColors.primaryLight;
                         const pillFg = isAvail
                           ? themeColors.success
                           : isMaint
                           ? themeColors.warning
+                          : isInact
+                          ? themeColors.textMuted
                           : themeColors.primary;
                         return (
                           <View
@@ -1888,7 +2193,7 @@ export function EquipmentScreen({ refreshKey }) {
                               style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
                             >
                               <Ionicons
-                                name={isAvail ? 'checkmark-circle' : isMaint ? 'build' : 'lock-closed'}
+                                name={isAvail ? 'checkmark-circle' : isMaint ? 'build' : isInact ? 'ban-outline' : 'lock-closed'}
                                 size={18}
                                 color={pillFg}
                               />

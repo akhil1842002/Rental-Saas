@@ -4,6 +4,7 @@ import { Box, CircularProgress, CssBaseline, ThemeProvider } from '@mui/material
 import { createAdminTheme } from './theme.js';
 import { AdminAuthProvider, useAdminAuth } from './context/AdminAuthContext.jsx';
 import { AdminLayout } from './components/AdminLayout.jsx';
+import { ApiFeedbackOverlay } from './components/ApiFeedbackOverlay.jsx';
 import { AdminLoginPage } from './pages/AdminLoginPage.jsx';
 import { AdminDashboardPage } from './pages/AdminDashboardPage.jsx';
 import { BusinessesPage } from './pages/BusinessesPage.jsx';
@@ -64,6 +65,7 @@ export default function App() {
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <AdminAuthProvider>
+        <ApiFeedbackOverlay />
         <BrowserRouter>
           <AdminRoutes mode={mode} onToggleMode={toggleMode} />
         </BrowserRouter>

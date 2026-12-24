@@ -409,6 +409,45 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
         ))}
       </View>
 
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={onViewAllEquipment}
+        style={[
+          shadow,
+          {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: themeColors.card,
+            borderColor: themeColors.border,
+            borderWidth: 1,
+            borderLeftWidth: 4,
+            borderLeftColor: '#EF4444',
+            borderRadius: 16,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            marginBottom: 16,
+          },
+        ]}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <View style={[styles.kpiIcon, { backgroundColor: themeColors.dangerLight || '#FEE2E2', marginBottom: 0 }]}>
+            <Ionicons name="ban-outline" size={18} color="#DC2626" />
+          </View>
+          <View>
+            <Text style={{ fontSize: fs(14), fontWeight: '800', color: themeColors.text }}>
+              Inactive Equipment Units
+            </Text>
+            <Text style={{ fontSize: fs(11), color: themeColors.textMuted, marginTop: 1 }}>
+              Disabled from booking • Tap to manage
+            </Text>
+          </View>
+        </View>
+        <Text style={{ fontSize: fs(20), fontWeight: '800', color: '#DC2626' }}>
+          {stats.inactiveAssets ?? 0}
+        </Text>
+      </TouchableOpacity>
+
       <View style={[styles.rowBetween, { marginBottom: 10, alignItems: 'center' }]}>
         <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, marginRight: 8 }}>
           <View style={[styles.secIcon, { backgroundColor: themeColors.successLight, flexShrink: 0 }]}>
@@ -442,9 +481,11 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
           const total = eq.total || 0;
           const rentedCount = (eq.rented || 0) + (eq.reserved || 0);
           const maintCount = eq.maintenance || 0;
+          const inactCount = eq.inactive || 0;
           const availPct = total > 0 ? Math.round((Math.max(0, eq.available || 0) / total) * 100) : 0;
           const maintPct = total > 0 ? Math.round((Math.max(0, maintCount) / total) * 100) : 0;
-          const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct) : (rentedCount > 0 ? 100 : 0);
+          const inactPct = total > 0 ? Math.round((Math.max(0, inactCount) / total) * 100) : 0;
+          const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct - inactPct) : (rentedCount > 0 ? 100 : 0);
           const availColor = eq.available > 0 ? themeColors.success : themeColors.danger;
           return (
             <View
@@ -514,6 +555,15 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                     }}
                   />
                 )}
+                {inactPct > 0 && (
+                  <View
+                    style={{
+                      width: `${inactPct}%`,
+                      height: '100%',
+                      backgroundColor: '#EF4444',
+                    }}
+                  />
+                )}
               </View>
 
               <View style={styles.equipPills}>
@@ -532,6 +582,13 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                     ● {t.maintShort}: {maintCount}
                   </Text>
                 </View>
+                {inactCount > 0 && (
+                  <View style={[styles.miniPill, { backgroundColor: themeColors.dangerLight || '#FEE2E2' }]}>
+                    <Text style={[styles.miniPillText, { color: '#DC2626' }]}>
+                      ● Inactive: {inactCount}
+                    </Text>
+                  </View>
+                )}
               </View>
             </View>
           );

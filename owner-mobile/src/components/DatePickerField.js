@@ -129,8 +129,8 @@ export function DatePickerField({
       {!!error && <Text style={[styles.err, { color: themeColors.danger }]}>{error}</Text>}
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <View style={styles.overlay}>
-          <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+        <TouchableOpacity activeOpacity={1} onPress={() => setOpen(false)} style={styles.overlay}>
+          <View onStartShouldSetResponder={() => true} style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
             <View style={styles.header}>
               <Text style={[styles.title, { color: themeColors.text }]}>Select Date (DD-MM-YYYY)</Text>
               <TouchableOpacity onPress={() => setOpen(false)}>
@@ -288,7 +288,7 @@ export function DatePickerField({
               </Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </TouchableOpacity>
       </Modal>
     </View>
   );

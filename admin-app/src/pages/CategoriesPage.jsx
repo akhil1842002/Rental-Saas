@@ -544,7 +544,7 @@ export function CategoriesPage() {
                   </Alert>
                 )}
                 <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                  {['hour', 'day', 'week', 'month', 'acre', 'quantity'].map((u) => (
+                  {['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom'].map((u) => (
                     <Chip
                       key={u}
                       label={u.toUpperCase()}
@@ -558,6 +558,9 @@ export function CategoriesPage() {
                     />
                   ))}
                 </Stack>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+                  Selected units automatically show their Rental Rate fields in Mobile (Add/Edit Equipment & Booking).
+                </Typography>
               </Box>
 
               <Divider />
@@ -568,6 +571,7 @@ export function CategoriesPage() {
                 </Typography>
                 <Stack spacing={1} mb={2}>
                   {getScopedAttributes().map((a, idx) => {
+                    if (['dailyRate', 'hourlyRate', 'weeklyRate', 'monthlyRate', 'perAcreRate', 'quantityRate', 'customRate', 'custom_rate', 'custom_rental_rate'].includes(a.key)) return null;
                     const attrEnabled = a.isActive !== false;
                     return (
                     <Stack

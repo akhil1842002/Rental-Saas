@@ -103,7 +103,7 @@ export async function ownerDashboardRoutes(app) {
       ] = await Promise.all([
         Equipment.find({ businessId, status: 'active' }).select('name categorySlug trackingType totalQuantity'),
         EquipmentAsset.find({ businessId }).select('equipmentId status'),
-        Booking.find({ businessId, status: { $in: ['confirmed', 'dispatched', 'active'] } }).select('items'),
+        Booking.find({ businessId, status: { $in: ['confirmed', 'dispatched', 'active'] } }).select('items status'),
         Booking.countDocuments({ businessId, status: 'quotation' }),
         Booking.countDocuments({
           businessId,
@@ -196,12 +196,13 @@ export async function ownerDashboardRoutes(app) {
         reserved: 0,
         rented: 0,
         maintenance: 0,
+        inactive: 0,
       };
       const assetsByEquipment = new Map();
       for (const a of assets) {
         const eqKey = String(a.equipmentId);
         if (!assetsByEquipment.has(eqKey)) {
-          assetsByEquipment.set(eqKey, { total: 0, available: 0, reserved: 0, rented: 0, maintenance: 0 });
+          assetsByEquipment.set(eqKey, { total: 0, available: 0, reserved: 0, rented: 0, maintenance: 0, inactive: 0 });
         }
         const entry = assetsByEquipment.get(eqKey);
         entry.total += 1;
@@ -219,6 +220,9 @@ export async function ownerDashboardRoutes(app) {
         } else if (a.status === 'maintenance') {
           assetCounts.maintenance += 1;
           entry.maintenance += 1;
+        } else if (a.status === 'inactive') {
+          assetCounts.inactive += 1;
+          entry.inactive += 1;
         }
       }
 
@@ -271,6 +275,7 @@ export async function ownerDashboardRoutes(app) {
               rented,
               reserved: 0,
               maintenance: maint,
+              inactive: 0,
             };
           }
           const aStats = assetsByEquipment.get(eqKey) || {
@@ -374,7 +379,8 @@ export async function ownerDashboardRoutes(app) {
           reservedAssets: assetCounts.reserved,
           rentedAssets: assetCounts.rented + qtyBooked,
           maintenanceAssets: assetCounts.maintenance + totalQtyMaint,
-          activeBookings: activeBookingsList.length,
+          inactiveAssets: assetCounts.inactive,
+          activeBookings: activeBookingsList.filter((b) => ['dispatched', 'active'].includes(b.status)).length,
           quotationsCount,
           periodBookingsCount,
           todayBookingsCount,

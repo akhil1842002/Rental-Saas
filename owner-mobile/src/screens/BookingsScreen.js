@@ -85,30 +85,96 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     return () => clearInterval(timer);
   }, []);
 
-  const formatHHMM = (dt) => {
+  const formatTime12 = (dt) => {
     const d = dt ? new Date(dt) : new Date();
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const h24 = d.getHours();
+    const ampm = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    return `${String(h12).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} ${ampm}`;
   };
 
-  const buildDateWithTime = (baseDate, hhmm) => {
+  const applyAmPm = (str, targetAmPm) => {
+    const cleaned = String(str || '').replace(/\s*(AM|PM)\s*$/i, '').trim() || '09:00';
+    return `${cleaned} ${targetAmPm}`;
+  };
+
+  const getAmPm = (str) => (/\bPM\b/i.test(str || '') ? 'PM' : 'AM');
+
+  const buildDateWithTime = (baseDate, timeStr) => {
     const d = baseDate ? new Date(baseDate) : new Date();
-    const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+    const m = /^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i.exec((timeStr || '').trim());
     if (m) {
-      d.setHours(Math.min(23, Number(m[1])), Math.min(59, Number(m[2])), 0, 0);
+      let hr = Number(m[1]);
+      const min = Math.min(59, Math.max(0, Number(m[2])));
+      const mer = m[3] ? m[3].toUpperCase() : null;
+      if (mer === 'PM' && hr < 12) hr += 12;
+      else if (mer === 'AM' && hr === 12) hr = 0;
+      else if (mer === 'AM' && hr > 12) hr = hr % 12;
+      d.setHours(Math.min(23, Math.max(0, hr)), min, 0, 0);
     }
     return d;
+  };
+
+  const formatDurationSpan = (ms) => {
+    const totalMins = Math.max(0, Math.floor(ms / 60000));
+    const days = Math.floor(totalMins / 1440);
+    const hrs = Math.floor((totalMins % 1440) / 60);
+    const mins = totalMins % 60;
+    if (days >= 7) {
+      const wks = Math.floor(days / 7);
+      const remD = days % 7;
+      return remD > 0 ? `${wks}w ${remD}d ${hrs}h` : `${wks}w ${hrs}h`;
+    }
+    if (days > 0) return `${days}d ${hrs}h`;
+    if (hrs > 0) return `${hrs}h ${mins}m`;
+    return `${mins}m`;
+  };
+
+  const getLivePeriodInfo = (b, tickMs) => {
+    if (!b || !['active', 'dispatched'].includes(b.status)) return null;
+    if ((b.items || []).some((it) => it.rentalUnit === 'hour')) return null;
+    const startRef = b.dispatchInfo?.dispatchedAt || b.startDate;
+    if (!startRef || !b.endDate) return null;
+    const startMs = new Date(startRef).getTime();
+    const endMs = new Date(b.endDate).getTime();
+    const elapsedMs = Math.max(0, tickMs - startMs);
+    const isOverdue = tickMs > endMs;
+    const diffMs = Math.abs(endMs - tickMs);
+    const primaryUnit = b.items?.[0]?.rentalUnit || 'day';
+    return {
+      unit: primaryUnit,
+      elapsedLabel: formatDurationSpan(elapsedMs),
+      statusLabel: isOverdue
+        ? `Crossed by ${formatDurationSpan(diffMs)}`
+        : `${formatDurationSpan(diffMs)} left`,
+      isOverdue,
+      startedAt: startRef,
+    };
+  };
+
+  const getEffectiveElapsedMs = (b, endMs) => {
+    const startMs = new Date(b.dispatchInfo.dispatchedAt).getTime();
+    const basePaused = b.dispatchInfo?.totalPausedMs || 0;
+    const activePause =
+      b.dispatchInfo?.isTimerPaused && b.dispatchInfo?.pausedAt
+        ? Math.max(0, endMs - new Date(b.dispatchInfo.pausedAt).getTime())
+        : 0;
+    return Math.max(0, endMs - startMs - basePaused - activePause);
   };
 
   const getLiveHourlyInfo = (b, tickMs) => {
     if (!b || !['active', 'dispatched'].includes(b.status) || !b.dispatchInfo?.dispatchedAt) return null;
     const hourlyItems = (b.items || []).filter((it) => it.rentalUnit === 'hour');
     if (hourlyItems.length === 0) return null;
-    const elapsedMs = Math.max(0, tickMs - new Date(b.dispatchInfo.dispatchedAt).getTime());
+    const isPaused = Boolean(b.dispatchInfo?.isTimerPaused);
+    const elapsedMs = getEffectiveElapsedMs(b, tickMs);
     const totalSecs = Math.floor(elapsedMs / 1000);
     const hrs = Math.floor(totalSecs / 3600);
     const mins = Math.floor((totalSecs % 3600) / 60);
     const secs = totalSecs % 60;
     const decimalHrs = Math.max(0.25, Math.round((elapsedMs / 3600000) * 100) / 100);
+    const bookedHrs = hourlyItems[0]?.duration || 0;
+    const overtimeHrs = bookedHrs > 0 && decimalHrs > bookedHrs ? Math.round((decimalHrs - bookedHrs) * 100) / 100 : 0;
     const estPaise = hourlyItems.reduce(
       (acc, it) => acc + Math.round((it.unitRatePaise || 0) * decimalHrs * (it.quantity || 1)),
       0
@@ -116,6 +182,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     return {
       label: `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s (${decimalHrs} hrs)`,
       decimalHrs,
+      overtimeHrs,
+      isPaused,
       estPaise,
     };
   };
@@ -137,17 +205,30 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       return String(Math.round((endMeter - startMeter) * 100) / 100);
     }
     if (bk.dispatchInfo?.dispatchedAt) {
-      const startMs = new Date(bk.dispatchInfo.dispatchedAt).getTime();
       const now = new Date();
       const endDt = buildDateWithTime(parseYMD(endDateStr), endTimeStr);
       const isLiveNow =
-        (!endDateStr || endDateStr === toYMD(now)) && endTimeStr === formatHHMM(now);
+        (!endDateStr || endDateStr === toYMD(now)) && endTimeStr === formatTime12(now);
       const effectiveEndMs = Math.max(endDt.getTime(), isLiveNow ? Date.now() : endDt.getTime());
-      const diffMs = Math.max(0, effectiveEndMs - startMs);
+      const diffMs = getEffectiveElapsedMs(bk, effectiveEndMs);
       return String(Math.max(0.25, Math.round((diffMs / 3600000) * 100) / 100));
     }
     const firstHourly = (bk.items || []).find((it) => it.rentalUnit === 'hour');
     return firstHourly?.duration ? String(firstHourly.duration) : '1';
+  };
+
+  const toggleBookingTimer = async (bk) => {
+    try {
+      const res = await api.post(`/bookings/${bk._id}/toggle-timer`);
+      const updated = res.data?.booking;
+      if (updated && detailData?.booking?._id === bk._id) {
+        setDetailData((prev) => (prev ? { ...prev, booking: updated } : prev));
+      }
+      onMutated?.();
+      load(true);
+    } catch (err) {
+      showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not update timer', type: 'error' });
+    }
   };
 
   const openDispatchModal = (b) => {
@@ -155,7 +236,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       startMeter: '',
       fuelLevel: 'Full',
       notes: '',
-      startTimeStr: formatHHMM(new Date()),
+      startTimeStr: formatTime12(new Date()),
     });
     setDispatchTarget(b);
   };
@@ -167,7 +248,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       initQty[String(it.equipmentId?._id || it.equipmentId)] = String(rem);
     });
     const nowDate = toYMD(new Date());
-    const nowTime = formatHHMM(new Date());
+    const nowTime = formatTime12(new Date());
     const firstHourly = (b.items || []).find((it) => it.rentalUnit === 'hour');
     const bookedHrs = firstHourly?.duration ? String(firstHourly.duration) : '1';
     setReturnQtyMap(initQty);
@@ -841,22 +922,56 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             </Text>
             {(() => {
               const live = getLiveHourlyInfo(b, nowTick);
-              if (!live) return null;
+              if (live) {
+                const bg = live.isPaused ? '#FEF3C7' : live.overtimeHrs > 0 ? '#FEE2E2' : themeColors.primaryLight;
+                const fg = live.isPaused ? '#B45309' : live.overtimeHrs > 0 ? colors.danger : themeColors.primary;
+                return (
+                  <View style={{ marginTop: 8, backgroundColor: bg, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, gap: 6 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <Text style={{ color: fg, fontSize: fs(12), fontWeight: '800', flex: 1 }}>
+                        {live.isPaused ? 'PAUSED • ' : '⏱ '}{live.label}{live.overtimeHrs > 0 ? ` (+${live.overtimeHrs}h)` : ''}
+                      </Text>
+                      <Text style={{ color: fg, fontSize: fs(13), fontWeight: '800' }}>
+                        Est. {formatINR(live.estPaise)}
+                      </Text>
+                    </View>
+                    {can(['dispatch.manage', 'bookings.edit']) && (
+                      <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+                        <TouchableOpacity
+                          onPress={(e) => {
+                            e?.stopPropagation?.();
+                            toggleBookingTimer(b);
+                          }}
+                          style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, backgroundColor: fg }}
+                        >
+                          <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                            {live.isPaused ? 'Resume Timer' : 'Pause Timer'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+                );
+              }
+              const period = getLivePeriodInfo(b, nowTick);
+              if (!period) return null;
               return (
-                <View style={{ marginTop: 6, backgroundColor: themeColors.primaryLight, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ color: themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                    ⏱ Live: {live.label}
+                <View style={{ marginTop: 6, backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
+                    {period.isOverdue ? '⚠' : '⏱'} Elapsed: {period.elapsedLabel}
                   </Text>
-                  <Text style={{ color: themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                    Est. {formatINR(live.estPaise)}
+                  <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
+                    {period.statusLabel}
                   </Text>
                 </View>
               );
             })()}
             <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
-              <View>
+              <View style={{ flex: 1, paddingRight: 8 }}>
                 <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(12) }]}>
-                  {formatDate(b.startDate)} → {formatDate(b.endDate)}
+                  {(b.items || []).some((it) => it.rentalUnit === 'hour')
+                    ? `${formatDateTime(b.startDate)} → ${formatDateTime(b.endDate)}`
+                    : `${formatDate(b.startDate)} → ${formatDate(b.endDate)}`}
                 </Text>
                 <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
                   Created: {formatDateTime(b.createdAt)}
@@ -968,21 +1083,42 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           <ScrollView contentContainerStyle={{ padding: 18 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
               <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 0 }]}>
-                Dispatch Start Time (HH:MM)
+                Dispatch Start Time (12-Hour)
               </Text>
               <TouchableOpacity
-                onPress={() => setDispatchForm((p) => ({ ...p, startTimeStr: formatHHMM(new Date()) }))}
+                onPress={() => setDispatchForm((p) => ({ ...p, startTimeStr: formatTime12(new Date()) }))}
               >
                 <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700' }}>Set Now</Text>
               </TouchableOpacity>
             </View>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="09:00"
-              value={dispatchForm.startTimeStr}
-              onChangeText={(v) => setDispatchForm({ ...dispatchForm, startTimeStr: v })}
-            />
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+              <TextInput
+                style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="09:00 AM"
+                value={dispatchForm.startTimeStr}
+                onChangeText={(v) => setDispatchForm({ ...dispatchForm, startTimeStr: v })}
+              />
+              {['AM', 'PM'].map((mer) => {
+                const active = getAmPm(dispatchForm.startTimeStr) === mer;
+                return (
+                  <TouchableOpacity
+                    key={mer}
+                    onPress={() => setDispatchForm((p) => ({ ...p, startTimeStr: applyAmPm(p.startTimeStr, mer) }))}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 12,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: active ? themeColors.primary : themeColors.border,
+                      backgroundColor: active ? themeColors.primary : themeColors.card,
+                    }}
+                  >
+                    <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '800', fontSize: 12 }}>{mer}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
             {needsMeterAndFuel(dispatchTarget, categoryMap) && (
               <>
                 <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Starting Meter Reading (optional)</Text>
@@ -1039,14 +1175,32 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             </TouchableOpacity>
           </View>
           <ScrollView contentContainerStyle={{ padding: 18 }}>
+            <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 6 }]}>
+              Return Date (YYYY-MM-DD)
+            </Text>
+            <TextInput
+              style={[styles.input, { marginBottom: 10, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+              placeholderTextColor={themeColors.textMuted}
+              placeholder="YYYY-MM-DD"
+              value={returnForm.endDateStr}
+              onChangeText={(v) =>
+                setReturnForm((p) => ({
+                  ...p,
+                  endDateStr: v,
+                  ...(p.billingMode === 'estimated'
+                    ? { finalHours: computeReturnAutoHours(returnTarget, v, p.endTimeStr, p.endMeter) || p.finalHours }
+                    : {}),
+                }))
+              }
+            />
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
               <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 0 }]}>
-                Return Date & Time
+                Return Time (12-Hour)
               </Text>
               <TouchableOpacity
                 onPress={() => {
                   const nowD = toYMD(new Date());
-                  const nowT = formatHHMM(new Date());
+                  const nowT = formatTime12(new Date());
                   setReturnForm((p) => ({
                     ...p,
                     endDateStr: nowD,
@@ -1060,26 +1214,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700' }}>Set Now</Text>
               </TouchableOpacity>
             </View>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 12 }}>
               <TextInput
-                style={[styles.input, { flex: 1.2, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
                 placeholderTextColor={themeColors.textMuted}
-                placeholder="YYYY-MM-DD"
-                value={returnForm.endDateStr}
-                onChangeText={(v) =>
-                  setReturnForm((p) => ({
-                    ...p,
-                    endDateStr: v,
-                    ...(p.billingMode === 'estimated'
-                      ? { finalHours: computeReturnAutoHours(returnTarget, v, p.endTimeStr, p.endMeter) || p.finalHours }
-                      : {}),
-                  }))
-                }
-              />
-              <TextInput
-                style={[styles.input, { flex: 1, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                placeholderTextColor={themeColors.textMuted}
-                placeholder="HH:MM"
+                placeholder="02:30 PM"
                 value={returnForm.endTimeStr}
                 onChangeText={(v) =>
                   setReturnForm((p) => ({
@@ -1091,6 +1230,36 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   }))
                 }
               />
+              {['AM', 'PM'].map((mer) => {
+                const active = getAmPm(returnForm.endTimeStr) === mer;
+                return (
+                  <TouchableOpacity
+                    key={mer}
+                    onPress={() =>
+                      setReturnForm((p) => {
+                        const nextT = applyAmPm(p.endTimeStr, mer);
+                        return {
+                          ...p,
+                          endTimeStr: nextT,
+                          ...(p.billingMode === 'estimated'
+                            ? { finalHours: computeReturnAutoHours(returnTarget, p.endDateStr, nextT, p.endMeter) || p.finalHours }
+                            : {}),
+                        };
+                      })
+                    }
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 12,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: active ? themeColors.primary : themeColors.border,
+                      backgroundColor: active ? themeColors.primary : themeColors.card,
+                    }}
+                  >
+                    <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '800', fontSize: 12 }}>{mer}</Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
             {(returnTarget?.items || []).some((it) => it.rentalUnit === 'hour') && (() => {
               const hourlyItems = (returnTarget?.items || []).filter((it) => it.rentalUnit === 'hour');
@@ -1390,27 +1559,80 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       ))}
                     </View>
                   )}
-                  <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 4 }]}>
-                    Period: {formatDate(bk.startDate)} → {formatDate(bk.endDate)}
-                  </Text>
-                  <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 2 }]}>
+                  {(() => {
+                    const isHourlyBk = (bk.items || []).some((it) => it.rentalUnit === 'hour');
+                    const startText = isHourlyBk ? formatDateTime(bk.startDate) : formatDate(bk.startDate);
+                    const endText = isHourlyBk ? formatDateTime(bk.endDate) : formatDate(bk.endDate);
+                    return (
+                      <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                        <View style={{ flex: 1, backgroundColor: themeColors.bg, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: themeColors.border }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: themeColors.textMuted, textTransform: 'uppercase' }}>Start</Text>
+                          <Text style={{ fontSize: fs(12), fontWeight: '700', color: themeColors.text, marginTop: 2 }}>{startText}</Text>
+                        </View>
+                        <View style={{ flex: 1, backgroundColor: themeColors.bg, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: themeColors.border }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: themeColors.textMuted, textTransform: 'uppercase' }}>End</Text>
+                          <Text style={{ fontSize: fs(12), fontWeight: '700', color: themeColors.text, marginTop: 2 }}>{endText}</Text>
+                        </View>
+                      </View>
+                    );
+                  })()}
+                  <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 6 }]}>
                     Created: {formatDateTime(bk.createdAt)}
                   </Text>
                   {(() => {
                     const live = getLiveHourlyInfo(bk, nowTick);
                     if (live) {
+                      const bg = live.isPaused ? '#FEF3C7' : live.overtimeHrs > 0 ? '#FEE2E2' : themeColors.primaryLight;
+                      const fg = live.isPaused ? '#B45309' : live.overtimeHrs > 0 ? colors.danger : themeColors.primary;
                       return (
-                        <View style={{ marginTop: 8, backgroundColor: themeColors.primaryLight, padding: 10, borderRadius: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <View>
-                            <Text style={{ color: themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                              ⏱ Live Running: {live.label}
+                        <View style={{ marginTop: 8, backgroundColor: bg, padding: 10, borderRadius: 10 }}>
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <View style={{ flex: 1, marginRight: 8 }}>
+                              <Text style={{ color: fg, fontSize: fs(12), fontWeight: '800' }}>
+                                {live.isPaused ? 'Timer Paused: ' : '⏱ Live Running: '}{live.label}
+                              </Text>
+                              {live.overtimeHrs > 0 && (
+                                <Text style={{ color: colors.danger, fontSize: fs(11), fontWeight: '800', marginTop: 2 }}>
+                                  ⚠ Crossed booked hours by +{live.overtimeHrs} hrs
+                                </Text>
+                              )}
+                              <Text style={{ color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }}>
+                                Started: {formatDateTime(bk.dispatchInfo.dispatchedAt)}
+                              </Text>
+                            </View>
+                            <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                              <Text style={{ color: fg, fontSize: fs(14), fontWeight: '800' }}>
+                                Est. {formatINR(live.estPaise)}
+                              </Text>
+                              {can(['dispatch.manage', 'bookings.edit']) && (
+                                <TouchableOpacity
+                                  onPress={() => toggleBookingTimer(bk)}
+                                  style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: fg }}
+                                >
+                                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                                    {live.isPaused ? 'Resume Timer' : 'Pause Timer'}
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          </View>
+                        </View>
+                      );
+                    }
+                    const period = getLivePeriodInfo(bk, nowTick);
+                    if (period) {
+                      return (
+                        <View style={{ marginTop: 8, backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight, padding: 10, borderRadius: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <View style={{ flex: 1, marginRight: 8 }}>
+                            <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
+                              {period.isOverdue ? '⚠' : '⏱'} {period.unit.toUpperCase()} Tracking • Elapsed: {period.elapsedLabel}
                             </Text>
                             <Text style={{ color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }}>
-                              Started: {formatDateTime(bk.dispatchInfo.dispatchedAt)}
+                              Started: {formatDateTime(period.startedAt)}
                             </Text>
                           </View>
-                          <Text style={{ color: themeColors.primary, fontSize: fs(14), fontWeight: '800' }}>
-                            Est. {formatINR(live.estPaise)}
+                          <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(13), fontWeight: '800' }}>
+                            {period.statusLabel}
                           </Text>
                         </View>
                       );

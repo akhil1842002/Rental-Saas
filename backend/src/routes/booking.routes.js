@@ -5,7 +5,7 @@ import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { Invoice } from '../models/Invoice.js';
 import { Payment } from '../models/Payment.js';
 import { Expense } from '../models/Expense.js';
-import { requirePermission } from '../middleware/auth.js';
+import { requireAnyPermission, requirePermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { checkAvailability } from '../utils/availability.js';
 import { assertActiveSubscription } from '../utils/planLimits.js';
@@ -503,6 +503,42 @@ export async function bookingRoutes(app) {
     return { booking };
   });
 
+  app.post('/bookings/:id/toggle-timer', { preHandler: requireAnyPermission(['dispatch.manage', 'bookings.edit']) }, async (req) => {
+    const booking = assertFound(
+      await Booking.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Booking not found'
+    );
+    if (!['dispatched', 'active'].includes(booking.status) || !booking.dispatchInfo?.dispatchedAt) {
+      throw new AppError('Timer can only be paused or resumed on active dispatched bookings', 400, 'INVALID_STATUS');
+    }
+
+    const now = new Date();
+    if (!booking.dispatchInfo.isTimerPaused) {
+      booking.dispatchInfo.isTimerPaused = true;
+      booking.dispatchInfo.pausedAt = now;
+    } else {
+      const pausedMs = booking.dispatchInfo.pausedAt
+        ? Math.max(0, now.getTime() - new Date(booking.dispatchInfo.pausedAt).getTime())
+        : 0;
+      booking.dispatchInfo.totalPausedMs = (booking.dispatchInfo.totalPausedMs || 0) + pausedMs;
+      booking.dispatchInfo.isTimerPaused = false;
+      booking.dispatchInfo.pausedAt = undefined;
+    }
+    await booking.save();
+
+    await recordAudit({
+      scope: 'tenant',
+      businessId: req.businessId,
+      actor: req.user,
+      action: booking.dispatchInfo.isTimerPaused ? 'booking.timer_pause' : 'booking.timer_resume',
+      targetType: 'Booking',
+      targetId: booking._id,
+      details: { totalPausedMs: booking.dispatchInfo.totalPausedMs || 0 },
+    });
+
+    return { booking };
+  });
+
   app.post('/bookings/:id/return', { preHandler: requirePermission('returns.manage') }, async (req) => {
     const schema = z.object({
       returnedAt: z.string().optional(),
@@ -588,6 +624,13 @@ export async function bookingRoutes(app) {
     const returnDate = body.returnedAt && !Number.isNaN(new Date(body.returnedAt).getTime())
       ? new Date(body.returnedAt)
       : new Date();
+
+    if (allReturned && booking.dispatchInfo?.isTimerPaused && booking.dispatchInfo?.pausedAt) {
+      const extraPause = Math.max(0, returnDate.getTime() - new Date(booking.dispatchInfo.pausedAt).getTime());
+      booking.dispatchInfo.totalPausedMs = (booking.dispatchInfo.totalPausedMs || 0) + extraPause;
+      booking.dispatchInfo.isTimerPaused = false;
+      booking.dispatchInfo.pausedAt = undefined;
+    }
 
     const prevRentalSubtotal = booking.pricing.rentalSubtotalPaise || 0;
     if (allReturned && body.finalHours !== undefined) {

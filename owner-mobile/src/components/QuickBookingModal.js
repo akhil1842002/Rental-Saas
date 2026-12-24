@@ -64,13 +64,15 @@ function DropdownField({ label, valueLabel, placeholder, onPress, error, themeCo
 }
 
 export function QuickBookingModal({ visible, onClose, onCreated, initialStartDate }) {
-  const { themeColors, business, categories } = useAuth();
+  const { themeColors, business } = useAuth();
+  const [categoryList, setCategoryList] = useState([]);
   const { showAlert } = usePopup();
 
   const [customers, setCustomers] = useState([]);
   const [isQuotation, setIsQuotation] = useState(false);
   const [customAttributes, setCustomAttributes] = useState({});
   const [newCustomLabel, setNewCustomLabel] = useState('');
+  const [newCustomValue, setNewCustomValue] = useState('');
   const [editingCustomKey, setEditingCustomKey] = useState(null);
   const [editedLabels, setEditedLabels] = useState({});
   const [extraOwnerFields, setExtraOwnerFields] = useState([]);
@@ -82,6 +84,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   const [newPhone, setNewPhone] = useState('');
   const [equipmentId, setEquipmentId] = useState('');
   const [assetId, setAssetId] = useState('');
+  const [rentalUnit, setRentalUnit] = useState('day');
   const [quantity, setQuantity] = useState('1');
   const [duration, setDuration] = useState('1');
   const [rateRupees, setRateRupees] = useState('1000');
@@ -123,19 +126,28 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setEndDateStr(defaultEnd);
     setStartTimeStr('09:00');
     setEndTimeStr('14:00');
-    Promise.all([api.get('/customers'), api.get('/equipment')]).then(([cRes, eRes]) => {
+    Promise.all([api.get('/customers'), api.get('/equipment'), api.get('/categories').catch(() => ({ data: { categories: [] } }))]).then(([cRes, eRes, catRes]) => {
       const custs = cRes.data.customers || [];
       const eqs = eRes.data.equipment || [];
+      setCategoryList(catRes.data.categories || []);
       setCustomers(custs);
       setEquipmentList(eqs);
       if (custs[0]) setCustomerId(custs[0]._id);
-      if (eqs[0]) selectEquipment(eqs[0]);
+      const firstAvailEq = eqs.find((e) => (e.assetSummary?.available ?? e.totalQuantity ?? 0) > 0) || eqs[0];
+      if (firstAvailEq) selectEquipment(firstAvailEq);
     });
   }, [visible]);
 
   const selectedCustomer = customers.find((c) => c._id === customerId);
   const selectedEquipment = equipmentList.find((e) => e._id === equipmentId);
   const selectedAsset = (selectedEquipment?.assets || []).find((a) => a._id === assetId);
+  const selectedEqCategory = categoryList.find((c) => c.slug === selectedEquipment?.categorySlug);
+  const availableUnits = Array.from(
+    new Set([
+      ...(selectedEqCategory?.enabledRentalUnits || []),
+      selectedEquipment?.defaultUnit || 'day',
+    ].filter(Boolean))
+  );
 
   const computeAutoHours = (sDate, sTime, eDate, eTime) => {
     const sd = parseYMD(sDate);
@@ -155,19 +167,40 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     return String(Math.round((diffMs / 3600000) * 100) / 100);
   };
 
+  const getRateForUnit = (eq, unit) => {
+    const unitRateMap = {
+      hour: eq?.rates?.hourlyPaise,
+      day: eq?.rates?.dailyPaise,
+      week: eq?.rates?.weeklyPaise,
+      month: eq?.rates?.monthlyPaise,
+      acre: eq?.rates?.acrePaise,
+      quantity: eq?.rates?.quantityPaise,
+      custom: eq?.rates?.customPaise,
+    };
+    return unitRateMap[unit] || eq?.rates?.dailyPaise || eq?.rates?.quantityPaise || 0;
+  };
+
+  const applyRentalUnit = (unit, eq = selectedEquipment) => {
+    setRentalUnit(unit);
+    if (eq) {
+      const ratePaise = getRateForUnit(eq, unit);
+      setRateRupees(String(Math.round(ratePaise / 100)));
+    }
+    if (unit === 'hour') {
+      const sameDay = startDateStr || toYMD(new Date());
+      setEndDateStr(sameDay);
+      const hrs = computeAutoHours(sameDay, startTimeStr, sameDay, endTimeStr);
+      if (hrs) setDuration(hrs);
+    } else {
+      setDuration('1');
+    }
+  };
+
   const selectEquipment = (eq) => {
     setEquipmentId(eq._id);
     const unit = eq.defaultUnit || 'day';
-    const unitRateMap = {
-      hour: eq.rates?.hourlyPaise,
-      day: eq.rates?.dailyPaise,
-      week: eq.rates?.weeklyPaise,
-      month: eq.rates?.monthlyPaise,
-      acre: eq.rates?.acrePaise,
-      quantity: eq.rates?.quantityPaise,
-      custom: eq.rates?.customPaise,
-    };
-    const ratePaise = unitRateMap[unit] || eq.rates?.dailyPaise || eq.rates?.quantityPaise || 0;
+    setRentalUnit(unit);
+    const ratePaise = getRateForUnit(eq, unit);
     setRateRupees(String(Math.round(ratePaise / 100)));
     const avail = (eq.assets || []).find((a) => a.status === 'available');
     setAssetId(avail?._id || '');
@@ -224,7 +257,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
         assetId: selectedEquipment?.trackingType === 'serialized' ? assetId : null,
         assetCode: selectedAsset?.assetCode || '',
         quantity: Number(quantity) || 1,
-        rentalUnit: selectedEquipment?.defaultUnit || 'day',
+        rentalUnit: rentalUnit || 'day',
         duration: Number(duration) || 1,
         unitRatePaise: Math.round(Number(rateRupees || 0) * 100),
       },
@@ -276,14 +309,14 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     try {
       const start = parseYMD(startDateStr) || new Date();
       const sMatch = /^(\d{1,2}):(\d{2})$/.exec((startTimeStr || '').trim());
-      if (selectedEquipment?.defaultUnit === 'hour' && sMatch) {
+      if (rentalUnit === 'hour' && sMatch) {
         start.setHours(Math.min(23, Number(sMatch[1])), Math.min(59, Number(sMatch[2])), 0, 0);
       } else {
         start.setHours(9, 0, 0, 0);
       }
       const end = parseYMD(endDateStr) || new Date(start.getTime() + 86400000);
       const eMatch = /^(\d{1,2}):(\d{2})$/.exec((endTimeStr || '').trim());
-      if (selectedEquipment?.defaultUnit === 'hour' && eMatch) {
+      if (rentalUnit === 'hour' && eMatch) {
         end.setHours(Math.min(23, Number(eMatch[1])), Math.min(59, Number(eMatch[2])), 0, 0);
       } else {
         end.setHours(18, 0, 0, 0);
@@ -303,7 +336,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 equipmentId,
                 assetId: selectedEquipment?.trackingType === 'serialized' ? assetId : null,
                 quantity: Number(quantity) || 1,
-                rentalUnit: selectedEquipment?.defaultUnit || 'day',
+                rentalUnit: rentalUnit || 'day',
                 duration: Number(duration) || 1,
                 unitRatePaise: Math.round(Number(rateRupees || 0) * 100),
               },
@@ -316,7 +349,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
         items: itemsPayload,
         startDate: start.toISOString(),
         endDate: end.toISOString(),
-        siteLocation,
+        siteLocation: siteLocation || customAttributes.site_location || '',
         taxPaise,
         securityDepositPaise: Math.round(Number(depositRupees || 0) * 100),
         advancePaidPaise: Math.round(Number(advanceRupees || 0) * 100),
@@ -351,20 +384,28 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     }
     if (pickerType === 'equipment') {
       return equipmentList
-        .filter((e) => (e.assetSummary?.available ?? e.totalQuantity ?? 0) > 0)
         .filter((e) => !q || e.name.toLowerCase().includes(q))
-        .map((e) => ({
-          id: e._id,
-          label: `${e.name} (Avail: ${e.assetSummary?.available ?? e.totalQuantity ?? 0})`,
-          selected: equipmentId === e._id,
-          raw: e,
-        }));
+        .map((e) => {
+          const avail = e.assetSummary?.available ?? e.totalQuantity ?? 0;
+          return {
+            id: e._id,
+            label: `${e.name} (${avail > 0 ? `Avail: ${avail}` : 'Unavailable / Inactive'})`,
+            selected: equipmentId === e._id,
+            disabled: avail <= 0,
+            raw: e,
+          };
+        });
     }
     if (pickerType === 'asset') {
       return (selectedEquipment?.assets || [])
-        .filter((a) => a.status !== 'maintenance' && a.status !== 'inactive')
         .filter((a) => !q || a.assetCode.toLowerCase().includes(q))
-        .map((a) => ({ id: a._id, label: `${a.assetCode} (${a.status})`, selected: assetId === a._id, raw: a }));
+        .map((a) => ({
+          id: a._id,
+          label: `${a.assetCode} (${String(a.status || '').toUpperCase()})`,
+          selected: assetId === a._id,
+          disabled: a.status !== 'available',
+          raw: a,
+        }));
     }
     return [];
   };
@@ -494,10 +535,39 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             </>
           )}
 
+          {availableUnits.length > 1 && (
+            <View style={{ marginBottom: 12 }}>
+              <Text style={[styles.sectionLabel, { color: themeColors.text, marginBottom: 8 }]}>Rental Unit</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {availableUnits.map((u) => {
+                  const active = rentalUnit === u;
+                  return (
+                    <TouchableOpacity
+                      key={u}
+                      onPress={() => applyRentalUnit(u)}
+                      style={{
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                        borderRadius: 20,
+                        borderWidth: 1.5,
+                        backgroundColor: active ? themeColors.primary : themeColors.card,
+                        borderColor: active ? themeColors.primary : themeColors.border,
+                      }}
+                    >
+                      <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13, textTransform: 'capitalize' }}>
+                        {u}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
           <View style={styles.row}>
             <View style={{ flex: 1, marginRight: 8 }}>
               <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
-                Duration ({selectedEquipment?.defaultUnit === 'quantity' ? 'day' : selectedEquipment?.defaultUnit || 'day'}) *
+                Duration ({rentalUnit === 'quantity' ? 'day' : rentalUnit || 'day'}) *
               </Text>
               <TextInput
                 style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.duration ? themeColors.danger : themeColors.border, color: themeColors.text }]}
@@ -586,6 +656,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                     onPress={() => {
                       setEquipmentId(it.equipmentId);
                       setAssetId(it.assetId || '');
+                      setRentalUnit(it.rentalUnit || 'day');
                       setQuantity(String(it.quantity || 1));
                       setDuration(String(it.duration || 1));
                       setRateRupees(String(Math.round((it.unitRatePaise || 0) / 100)));
@@ -606,10 +677,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
           <View style={styles.row}>
             <DatePickerField
               style={{ flex: 1, marginRight: 8 }}
-              label={selectedEquipment?.defaultUnit === 'hour' ? 'Start Date & Time *' : 'Start Date *'}
+              label={rentalUnit === 'hour' ? 'Start Date & Time *' : 'Start Date *'}
               value={startDateStr}
               minDate={toYMD(new Date())}
-              showTime={selectedEquipment?.defaultUnit === 'hour'}
+              showTime={rentalUnit === 'hour'}
               timeValue={startTimeStr}
               onTimeChange={(nextTime, nextDate) => {
                 setStartTimeStr(nextTime);
@@ -621,7 +692,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 setStartDateStr(v);
                 const nextEnd = endDateStr && v > endDateStr ? v : endDateStr;
                 if (endDateStr && v > endDateStr) setEndDateStr(v);
-                if (selectedEquipment?.defaultUnit === 'hour') {
+                if (rentalUnit === 'hour') {
                   const hrs = computeAutoHours(v, startTimeStr, nextEnd, endTimeStr);
                   if (hrs) setDuration(hrs);
                 }
@@ -631,10 +702,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             />
             <DatePickerField
               style={{ flex: 1 }}
-              label={selectedEquipment?.defaultUnit === 'hour' ? 'End Date & Time *' : 'End Date *'}
+              label={rentalUnit === 'hour' ? 'End Date & Time *' : 'End Date *'}
               value={endDateStr}
               minDate={startDateStr || toYMD(new Date())}
-              showTime={selectedEquipment?.defaultUnit === 'hour'}
+              showTime={rentalUnit === 'hour'}
               timeValue={endTimeStr}
               onTimeChange={(nextTime, nextDate) => {
                 setEndTimeStr(nextTime);
@@ -644,7 +715,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               onChange={(v) => {
                 setErrors({ ...errors, endDate: '' });
                 setEndDateStr(v);
-                if (selectedEquipment?.defaultUnit === 'hour') {
+                if (rentalUnit === 'hour') {
                   const hrs = computeAutoHours(startDateStr, startTimeStr, v, endTimeStr);
                   if (hrs) setDuration(hrs);
                 }
@@ -709,18 +780,9 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             onChangeText={setGstPercent}
           />
 
-          <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Site Location (Optional)</Text>
-          <TextInput
-            style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-            placeholderTextColor={themeColors.textMuted}
-            placeholder="e.g. Marthandam Bypass"
-            value={siteLocation}
-            onChangeText={setSiteLocation}
-          />
-
           {(() => {
             const catSlug = selectedEquipment?.categorySlug || business?.primaryCategorySlug;
-            const catObj = (categories || []).find((c) => c.slug === catSlug);
+            const catObj = categoryList.find((c) => c.slug === catSlug);
             const catFields = (catObj?.bookingAttributes || []).filter((f) => f.isActive !== false);
             const ownerFields = [
               ...(business?.customBookingFields || []).filter((f) => f.enabled !== false),
@@ -728,24 +790,110 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             ];
             const ownerKeys = new Set(ownerFields.map((f) => f.key));
             const merged = [...catFields, ...ownerFields];
+
+            const addCustomBookingField = async (lblInput, valInput = '') => {
+              const lbl = String(lblInput || '').trim();
+              if (!lbl) return;
+              if (editingCustomKey) {
+                const updatedList = ownerFields.map((x) =>
+                  x.key === editingCustomKey ? { ...x, label: lbl } : x
+                );
+                setExtraOwnerFields((prev) =>
+                  prev.map((x) => (x.key === editingCustomKey ? { ...x, label: lbl } : x))
+                );
+                setEditedLabels((prev) => ({ ...prev, [editingCustomKey]: lbl }));
+                if (String(valInput).trim()) {
+                  setCustomAttributes((prev) => ({ ...prev, [editingCustomKey]: String(valInput).trim() }));
+                }
+                setEditingCustomKey(null);
+                setNewCustomLabel('');
+                setNewCustomValue('');
+                try {
+                  await api.patch('/business/settings', { customBookingFields: updatedList });
+                } catch {}
+                return;
+              }
+              const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+              if (!key) return;
+              if (String(valInput).trim()) {
+                setCustomAttributes((prev) => ({ ...prev, [key]: String(valInput).trim() }));
+              }
+              if (!merged.some((m) => m.key === key)) {
+                const newField = { key, label: lbl, type: 'text', required: false, enabled: true };
+                const nextList = [...(business?.customBookingFields || []), ...extraOwnerFields, newField];
+                setExtraOwnerFields((prev) => [...prev, newField]);
+                try {
+                  await api.patch('/business/settings', { customBookingFields: nextList });
+                } catch {}
+              }
+              setNewCustomLabel('');
+              setNewCustomValue('');
+            };
+
             return (
-              <View style={{ marginBottom: 10 }}>
-                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Additional Booking Fields</Text>
+              <View
+                style={{
+                  borderRadius: 16,
+                  padding: 14,
+                  marginBottom: 14,
+                  backgroundColor: themeColors.card,
+                  borderWidth: 1,
+                  borderColor: themeColors.border,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Ionicons name="options-outline" size={16} color={themeColors.primary} />
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: themeColors.text }}>
+                      Custom Booking Fields
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: 12,
+                      backgroundColor: merged.length > 0 ? themeColors.primaryLight : themeColors.bg,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: merged.length > 0 ? themeColors.primary : themeColors.textMuted }}>
+                      {merged.length > 0 ? `${merged.length} active` : 'Optional'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 12, color: themeColors.textMuted, marginBottom: 10 }}>
+                  Add site location, venue, contact phone, or notes (saved for future bookings)
+                </Text>
+
                 {merged.map((f) => (
-                  <View key={f.key} style={{ marginBottom: 8 }}>
+                  <View
+                    key={f.key}
+                    style={{
+                      paddingVertical: 8,
+                      paddingHorizontal: 12,
+                      borderRadius: 12,
+                      backgroundColor: themeColors.bg,
+                      borderWidth: 1,
+                      borderColor: themeColors.border,
+                      borderLeftWidth: 3,
+                      borderLeftColor: themeColors.primary,
+                      marginBottom: 8,
+                    }}
+                  >
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: themeColors.textMuted }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: themeColors.primary, textTransform: 'uppercase', letterSpacing: 0.4 }}>
                         {editedLabels[f.key] || f.label}
                       </Text>
                       {ownerKeys.has(f.key) && (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                           <TouchableOpacity
                             onPress={() => {
                               setEditingCustomKey(f.key);
                               setNewCustomLabel(editedLabels[f.key] || f.label);
                             }}
+                            style={{ padding: 5, borderRadius: 8, backgroundColor: themeColors.primaryLight }}
                           >
-                            <Ionicons name="create-outline" size={16} color={themeColors.primary} />
+                            <Ionicons name="create-outline" size={14} color={themeColors.primary} />
                           </TouchableOpacity>
                           <TouchableOpacity
                             onPress={async () => {
@@ -764,76 +912,112 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                                 await api.patch('/business/settings', { customBookingFields: nextList });
                               } catch {}
                             }}
+                            style={{ padding: 5, borderRadius: 8, backgroundColor: 'rgba(239,68,68,0.12)' }}
                           >
-                            <Ionicons name="trash-outline" size={16} color={themeColors.danger} />
+                            <Ionicons name="trash-outline" size={14} color={themeColors.danger} />
                           </TouchableOpacity>
                         </View>
                       )}
                     </View>
                     <TextInput
-                      style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                      style={{ fontSize: 14, fontWeight: '700', color: themeColors.text, paddingVertical: 2 }}
                       placeholderTextColor={themeColors.textMuted}
-                      placeholder={`Enter ${f.label}`}
+                      placeholder={`Enter ${f.label}...`}
                       keyboardType={f.type === 'number' ? 'numeric' : 'default'}
                       value={String(customAttributes[f.key] ?? '')}
                       onChangeText={(val) => setCustomAttributes((prev) => ({ ...prev, [f.key]: val }))}
                     />
                   </View>
                 ))}
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
-                  <TextInput
-                    style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                    placeholderTextColor={themeColors.textMuted}
-                    placeholder={editingCustomKey ? 'Edit field label...' : 'Add custom field (e.g. PO Number)'}
-                    value={newCustomLabel}
-                    onChangeText={setNewCustomLabel}
-                  />
-                  {editingCustomKey && (
-                    <TouchableOpacity
-                      style={{ paddingHorizontal: 10, paddingVertical: 12 }}
-                      onPress={() => {
-                        setEditingCustomKey(null);
-                        setNewCustomLabel('');
-                      }}
-                    >
-                      <Ionicons name="close" size={18} color={themeColors.textMuted} />
-                    </TouchableOpacity>
-                  )}
-                  <TouchableOpacity
-                    style={{ backgroundColor: themeColors.primary, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 10 }}
-                    onPress={async () => {
-                      const lbl = newCustomLabel.trim();
-                      if (!lbl) return;
-                      if (editingCustomKey) {
-                        const updatedList = ownerFields.map((x) =>
-                          x.key === editingCustomKey ? { ...x, label: lbl } : x
-                        );
-                        setExtraOwnerFields((prev) =>
-                          prev.map((x) => (x.key === editingCustomKey ? { ...x, label: lbl } : x))
-                        );
-                        setEditedLabels((prev) => ({ ...prev, [editingCustomKey]: lbl }));
-                        setEditingCustomKey(null);
-                        setNewCustomLabel('');
-                        try {
-                          await api.patch('/business/settings', { customBookingFields: updatedList });
-                        } catch {}
-                        return;
-                      }
-                      const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-                      if (!key || merged.some((m) => m.key === key)) return;
-                      const newField = { key, label: lbl, type: 'text', required: false, enabled: true };
-                      const nextList = [...(business?.customBookingFields || []), ...extraOwnerFields, newField];
-                      setExtraOwnerFields((prev) => [...prev, newField]);
-                      setNewCustomLabel('');
-                      try {
-                        await api.patch('/business/settings', { customBookingFields: nextList });
-                      } catch {}
-                    }}
-                  >
-                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
-                      {editingCustomKey ? 'Update' : '+ Add'}
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {['Site Location', 'Event Venue', 'Contact Phone', 'Operator / Driver', 'Notes'].map((preset) => {
+                      const k = preset.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+                      const exists = merged.some((m) => m.key === k);
+                      if (exists) return null;
+                      const selected = newCustomLabel === preset;
+                      return (
+                        <TouchableOpacity
+                          key={preset}
+                          onPress={() => setNewCustomLabel(preset)}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 14,
+                            backgroundColor: selected ? themeColors.primary : themeColors.bg,
+                            borderWidth: 1,
+                            borderColor: selected ? themeColors.primary : themeColors.border,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: selected ? '#fff' : themeColors.textMuted }}>
+                            + {preset}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+
+                <View style={{ gap: 8 }}>
+                  <View>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
+                      Field Name
                     </Text>
-                  </TouchableOpacity>
+                    <TextInput
+                      style={[styles.input, { marginBottom: 0, paddingVertical: 10, fontSize: 14, borderRadius: 10, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
+                      placeholderTextColor={themeColors.textMuted}
+                      placeholder={editingCustomKey ? 'Edit field label...' : 'e.g. Site Location or PO Number'}
+                      value={newCustomLabel}
+                      onChangeText={setNewCustomLabel}
+                    />
+                  </View>
+                  <View>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
+                      Value (Optional)
+                    </Text>
+                    <TextInput
+                      style={[styles.input, { marginBottom: 0, paddingVertical: 10, fontSize: 14, borderRadius: 10, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
+                      placeholderTextColor={themeColors.textMuted}
+                      placeholder="e.g. Marthandam Bypass"
+                      value={newCustomValue}
+                      onChangeText={setNewCustomValue}
+                    />
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 2 }}>
+                    {editingCustomKey && (
+                      <TouchableOpacity
+                        style={{ paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderWidth: 1, borderColor: themeColors.border, justifyContent: 'center' }}
+                        onPress={() => {
+                          setEditingCustomKey(null);
+                          setNewCustomLabel('');
+                          setNewCustomValue('');
+                        }}
+                      >
+                        <Text style={{ color: themeColors.textMuted, fontWeight: '700', fontSize: 13 }}>Cancel</Text>
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity
+                      style={{
+                        flex: 1,
+                        paddingVertical: 11,
+                        borderRadius: 12,
+                        backgroundColor: themeColors.primaryLight,
+                        borderWidth: 1,
+                        borderColor: themeColors.primary,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                      }}
+                      onPress={() => addCustomBookingField(newCustomLabel, newCustomValue)}
+                    >
+                      <Ionicons name="add-circle-outline" size={17} color={themeColors.primary} />
+                      <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 13 }}>
+                        {editingCustomKey ? 'Update Field' : 'Add Custom Field'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
             );
@@ -921,22 +1105,25 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                   {pickerItems().map((item) => (
                     <TouchableOpacity
                       key={item.id}
+                      disabled={Boolean(item.disabled)}
                       onPress={() => handleSelectPickerItem(item)}
                       style={[
                         styles.pickerItem,
                         item.selected && { backgroundColor: themeColors.primaryLight },
+                        item.disabled && { opacity: 0.45 },
                       ]}
                     >
                       <Text
                         style={[
                           styles.pickerItemText,
-                          { color: item.selected ? themeColors.primary : themeColors.text },
+                          { color: item.selected ? themeColors.primary : item.disabled ? themeColors.textMuted : themeColors.text },
                           item.selected && { fontWeight: '700' },
                         ]}
                       >
                         {item.label}
                       </Text>
                       {item.selected && <Ionicons name="checkmark-circle" size={20} color={themeColors.primary} />}
+                      {item.disabled && <Ionicons name="lock-closed-outline" size={18} color={themeColors.textMuted} />}
                     </TouchableOpacity>
                   ))}
                 </ScrollView>

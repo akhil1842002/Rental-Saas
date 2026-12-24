@@ -63,10 +63,23 @@ const assetSchema = z.object({
   notes: z.string().optional().default(''),
 });
 
+const RATE_ATTR_KEYS = [
+  'dailyRate',
+  'hourlyRate',
+  'weeklyRate',
+  'monthlyRate',
+  'perAcreRate',
+  'quantityRate',
+  'customRate',
+  'custom_rate',
+  'custom_rental_rate',
+];
+
 async function validateAndFilterAttributes(categorySlug, rawAttributes, subcategorySlug = '') {
   const category = await Category.findOne({ slug: categorySlug });
   const activeAttrs = getEffectiveAttributes(category, subcategorySlug);
   const activeKeys = new Set(activeAttrs.map((a) => a.key));
+  for (const rk of RATE_ATTR_KEYS) activeKeys.add(rk);
   const filteredAttributes = {};
 
   for (const [k, v] of Object.entries(rawAttributes || {})) {
@@ -91,6 +104,7 @@ async function validateAndFilterAttributes(categorySlug, rawAttributes, subcateg
 
   for (const attr of activeAttrs) {
     if (!attr.required) continue;
+    if (RATE_ATTR_KEYS.includes(attr.key)) continue;
     if (isIndividual && attr.key === 'totalQuantity') continue;
     if (isBulk && ['machineCode', 'registrationNumber', 'serialNumber', 'assetCode'].includes(attr.key)) continue;
     const val = filteredAttributes[attr.key];
@@ -222,6 +236,10 @@ export async function equipmentRoutes(app) {
                 ? bookedQty
                 : eqAssets.filter((a) => ['reserved', 'dispatched', 'rented'].includes(a.status)).length,
             maintenance: maintQty,
+            inactive:
+              item.trackingType === 'quantity'
+                ? 0
+                : eqAssets.filter((a) => a.status === 'inactive').length,
           },
         };
       }),

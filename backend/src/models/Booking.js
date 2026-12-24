@@ -69,6 +69,9 @@ const bookingSchema = new mongoose.Schema(
       fuelLevel: { type: String, default: '' },
       checklistPassed: { type: Boolean, default: false },
       notes: { type: String, default: '' },
+      isTimerPaused: { type: Boolean, default: false },
+      pausedAt: { type: Date },
+      totalPausedMs: { type: Number, default: 0 },
     customAttributes: { type: mongoose.Schema.Types.Mixed, default: {} },
     },
     returnInfo: {

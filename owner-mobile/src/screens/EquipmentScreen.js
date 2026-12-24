@@ -27,7 +27,7 @@ import { formatINR } from '../utils/format';
 import { DatePickerField } from '../components/DatePickerField';
 
 export function EquipmentScreen({ refreshKey }) {
-  const { themeColors, fs, t } = useAuth();
+  const { themeColors, fs, t, can } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const [items, setItems] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -873,7 +873,7 @@ export function EquipmentScreen({ refreshKey }) {
       <View style={styles.headerRow}>
         <Text style={[styles.heading, { color: themeColors.text }]}>Equipment & Assets</Text>
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          {items.length > 0 && (
+          {items.length > 0 && can('equipment.archive') && (
             <TouchableOpacity
               style={[
                 styles.addBtn,
@@ -898,21 +898,23 @@ export function EquipmentScreen({ refreshKey }) {
               </Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity
-            style={[styles.addBtn, { backgroundColor: themeColors.primary }]}
-            onPress={() => {
-              setErrors({});
-              setAttrValues({});
-              setCustomFields([]);
-              setNewCustomLabel('');
-              setNewCustomValue('');
-              setSessionAdded([]);
-              setOpenAdd(true);
-            }}
-          >
-            <Ionicons name="add" size={18} color="#fff" />
-            <Text style={styles.addBtnText}>Add</Text>
-          </TouchableOpacity>
+          {can('equipment.create') && (
+            <TouchableOpacity
+              style={[styles.addBtn, { backgroundColor: themeColors.primary }]}
+              onPress={() => {
+                setErrors({});
+                setAttrValues({});
+                setCustomFields([]);
+                setNewCustomLabel('');
+                setNewCustomValue('');
+                setSessionAdded([]);
+                setOpenAdd(true);
+              }}
+            >
+              <Ionicons name="add" size={18} color="#fff" />
+              <Text style={styles.addBtnText}>Add</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -1135,24 +1137,28 @@ export function EquipmentScreen({ refreshKey }) {
                       {eq.assetSummary?.available ?? 0} / {eq.assetSummary?.total ?? 0} Avail
                     </Text>
                   </View>
-                  <TouchableOpacity
-                    onPress={(e) => {
-                      e.stopPropagation?.();
-                      openEditModal(eq);
-                    }}
-                    style={[styles.editChip, { backgroundColor: themeColors.primaryLight }]}
-                  >
-                    <Ionicons name="create-outline" size={16} color={themeColors.primary} />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={(e) => {
-                      e.stopPropagation?.();
-                      handleDeleteEquipment(eq);
-                    }}
-                    style={[styles.editChip, { backgroundColor: themeColors.dangerLight }]}
-                  >
-                    <Ionicons name="trash-outline" size={16} color={colors.danger} />
-                  </TouchableOpacity>
+                  {can('equipment.edit') && (
+                    <TouchableOpacity
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        openEditModal(eq);
+                      }}
+                      style={[styles.editChip, { backgroundColor: themeColors.primaryLight }]}
+                    >
+                      <Ionicons name="create-outline" size={16} color={themeColors.primary} />
+                    </TouchableOpacity>
+                  )}
+                  {can('equipment.archive') && (
+                    <TouchableOpacity
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        handleDeleteEquipment(eq);
+                      }}
+                      style={[styles.editChip, { backgroundColor: themeColors.dangerLight }]}
+                    >
+                      <Ionicons name="trash-outline" size={16} color={colors.danger} />
+                    </TouchableOpacity>
+                  )}
                 </View>
               </View>
               <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(13) }]}>
@@ -1742,28 +1748,34 @@ export function EquipmentScreen({ refreshKey }) {
             const customList = detailTarget.customFields || [];
             return (
               <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
-                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
-                  <TouchableOpacity
-                    style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.primary, marginTop: 0 }]}
-                    onPress={() => {
-                      const eq = detailTarget;
-                      setDetailTarget(null);
-                      openEditModal(eq);
-                    }}
-                  >
-                    <Text style={[styles.saveText, { fontSize: 14 }]}>{t.editEquipment}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.saveBtn, { flex: 1, backgroundColor: colors.danger, marginTop: 0 }]}
-                    onPress={() => {
-                      const eq = detailTarget;
-                      setDetailTarget(null);
-                      handleDeleteEquipment(eq);
-                    }}
-                  >
-                    <Text style={[styles.saveText, { fontSize: 14 }]}>{t.deleteLabel}</Text>
-                  </TouchableOpacity>
-                </View>
+                {(can('equipment.edit') || can('equipment.archive')) && (
+                  <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+                    {can('equipment.edit') && (
+                      <TouchableOpacity
+                        style={[styles.saveBtn, { flex: 1, backgroundColor: themeColors.primary, marginTop: 0 }]}
+                        onPress={() => {
+                          const eq = detailTarget;
+                          setDetailTarget(null);
+                          openEditModal(eq);
+                        }}
+                      >
+                        <Text style={[styles.saveText, { fontSize: 14 }]}>{t.editEquipment}</Text>
+                      </TouchableOpacity>
+                    )}
+                    {can('equipment.archive') && (
+                      <TouchableOpacity
+                        style={[styles.saveBtn, { flex: 1, backgroundColor: colors.danger, marginTop: 0 }]}
+                        onPress={() => {
+                          const eq = detailTarget;
+                          setDetailTarget(null);
+                          handleDeleteEquipment(eq);
+                        }}
+                      >
+                        <Text style={[styles.saveText, { fontSize: 14 }]}>{t.deleteLabel}</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
                 <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                   <View style={[styles.rowBetween, { marginBottom: 10 }]}>
                     <Text style={[styles.name, { color: themeColors.text, fontSize: fs(18), flex: 1, paddingRight: 8 }]}>

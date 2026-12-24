@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Card,
   CardContent,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Grid,
+  IconButton,
   MenuItem,
   Stack,
   Tab,
@@ -19,7 +25,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { Download as DownloadIcon } from '@mui/icons-material';
+import { Add as AddIcon, Delete as DeleteIcon, Download as DownloadIcon, Edit as EditIcon } from '@mui/icons-material';
 import { adminApi } from '../api/client.js';
 import { exportToCsv } from '../utils/csvExport.js';
 import { StatusPill } from '../components/StatusControls.jsx';
@@ -57,6 +63,19 @@ export function SubscriptionReportsPage() {
   const [tab, setTab] = useState(0);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [expOpen, setExpOpen] = useState(false);
+  const [expSaving, setExpSaving] = useState(false);
+  const [expForm, setExpForm] = useState({
+    _id: null,
+    category: 'server_hosting',
+    title: '',
+    amountRupees: '',
+    expenseDate: new Date().toISOString().slice(0, 10),
+    dueDate: new Date().toISOString().slice(0, 10),
+    status: 'paid',
+    recurringCycle: 'one_time',
+    notes: '',
+  });
 
   const loadReport = useCallback(async () => {
     setLoading(true);
@@ -78,6 +97,56 @@ export function SubscriptionReportsPage() {
   const summary = report?.summary || {};
   const planBreakdown = report?.planBreakdown || [];
   const periodBreakdown = report?.periodBreakdown || [];
+  const platformExpenses = report?.platformExpenses || [];
+  const otpUsage = report?.otpUsage || {};
+
+  const EXP_CAT_LABELS = {
+    server_hosting: 'Render / Server Hosting',
+    database: 'MongoDB / Database',
+    whatsapp_otp: 'WhatsApp OTP',
+    sms_otp: 'SMS OTP',
+    payment_gateway: 'Razorpay / Gateway Fee',
+    domain_playstore: 'Domain / Play Store',
+    marketing: 'Marketing / Ads',
+    other: 'Other',
+  };
+
+  const handleSaveExpense = async () => {
+    const amt = Number(expForm.amountRupees || 0);
+    if (!expForm.title.trim() || amt <= 0) return;
+    setExpSaving(true);
+    try {
+      const payload = {
+        category: expForm.category,
+        title: expForm.title.trim(),
+        amountPaise: Math.round(amt * 100),
+        expenseDate: expForm.expenseDate ? new Date(`${expForm.expenseDate}T12:00:00`).toISOString() : new Date().toISOString(),
+        dueDate: expForm.dueDate ? new Date(`${expForm.dueDate}T12:00:00`).toISOString() : null,
+        status: expForm.status || 'paid',
+        recurringCycle: expForm.recurringCycle || 'one_time',
+        notes: expForm.notes.trim(),
+      };
+      if (expForm._id) {
+        await adminApi.patch(`/admin/platform-expenses/${expForm._id}`, payload);
+      } else {
+        await adminApi.post('/admin/platform-expenses', payload);
+      }
+      setExpOpen(false);
+      await loadReport();
+    } finally {
+      setExpSaving(false);
+    }
+  };
+
+  const handleDeleteExpense = async (id) => {
+    await adminApi.delete(`/admin/platform-expenses/${id}`);
+    await loadReport();
+  };
+
+  const handleMarkBillPaid = async (id) => {
+    await adminApi.post(`/admin/platform-expenses/${id}/mark-paid`);
+    await loadReport();
+  };
   const payments = report?.payments || [];
   const subscriptions = report?.subscriptions || [];
 
@@ -209,7 +278,7 @@ export function SubscriptionReportsPage() {
         </CardContent>
       </Card>
 
-      <Grid container spacing={2} mb={3}>
+      <Grid container spacing={2} mb={2}>
         {[
           { label: 'Gross Collected', value: formatINR(summary.grossCollectedPaise), sub: `${summary.paymentsCount || 0} payment(s)`, color: 'primary.main' },
           { label: 'Refunded', value: formatINR(summary.refundedPaise), sub: `${summary.refundsCount || 0} refund(s) • Pending: ${formatINR(summary.pendingRefundsPaise)}`, color: 'error.main' },
@@ -234,12 +303,48 @@ export function SubscriptionReportsPage() {
         ))}
       </Grid>
 
+      <Grid container spacing={2} mb={3}>
+        {[
+          {
+            label: 'Server & Platform Costs',
+            value: formatINR(summary.platformExpensesPaise),
+            sub: `${platformExpenses.filter((e) => e.status !== 'pending').length} paid • Due: ${formatINR(summary.pendingPlatformBillsPaise)}`,
+            color: 'warning.main',
+          },
+          { label: 'WhatsApp / SMS OTP Cost', value: formatINR(summary.totalOtpCostPaise), sub: `WA: ${otpUsage.whatsappCount || 0} • SMS: ${otpUsage.smsCount || 0}`, color: 'info.main' },
+          { label: 'Razorpay Fees (Est.)', value: formatINR(summary.gatewayFeesPaise), sub: '2.36% on live payments', color: 'text.secondary' },
+          {
+            label: `Your SaaS Net Profit (${summary.profitMarginPercent ?? 0}%)`,
+            value: formatINR(summary.saasNetProfitPaise),
+            sub: 'Net Revenue − Server − OTP − Gateway',
+            color: (summary.saasNetProfitPaise ?? 0) >= 0 ? 'success.main' : 'error.main',
+          },
+        ].map((kpi) => (
+          <Grid item xs={12} sm={6} md={3} key={kpi.label}>
+            <Card sx={{ borderLeft: 4, borderColor: kpi.color }}>
+              <CardContent>
+                <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                  {kpi.label}
+                </Typography>
+                <Typography variant="h5" fontWeight={800} sx={{ color: kpi.color, my: 0.5 }}>
+                  {kpi.value}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {kpi.sub}
+                </Typography>
+              </CardContent>
+            </Card>
+          </Grid>
+        ))}
+      </Grid>
+
       <Card>
-        <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', px: 2 }}>
+        <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', px: 2 }} variant="scrollable" scrollButtons="auto">
           <Tab label={`Plan Breakdown (${planBreakdown.length})`} />
           <Tab label={`Period Breakdown (${periodBreakdown.length})`} />
           <Tab label={`Transactions (${payments.length})`} />
           <Tab label={`Subscriptions in Range (${subscriptions.length})`} />
+          <Tab label={`Server & Platform Costs (${platformExpenses.length})`} />
         </Tabs>
 
         <CardContent>
@@ -356,7 +461,7 @@ export function SubscriptionReportsPage() {
                 </TableBody>
               </Table>
             </TableContainer>
-          ) : (
+          ) : tab === 3 ? (
             <TableContainer>
               <Table size="small">
                 <TableHead>
@@ -392,9 +497,220 @@ export function SubscriptionReportsPage() {
                 </TableBody>
               </Table>
             </TableContainer>
+          ) : (
+            <Box>
+              <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={2} mb={2}>
+                <Box>
+                  <Typography variant="subtitle1" fontWeight={800}>
+                    Server, Render, Database & Platform Costs
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    WhatsApp OTPs: {otpUsage.whatsappCount || 0} ({formatINR(otpUsage.whatsappCostPaise)}) • SMS OTPs: {otpUsage.smsCount || 0} ({formatINR(otpUsage.smsCostPaise)})
+                  </Typography>
+                </Box>
+                <Button
+                  variant="contained"
+                  startIcon={<AddIcon />}
+                  onClick={() => {
+                    setExpForm({
+                      _id: null,
+                      category: 'server_hosting',
+                      title: '',
+                      amountRupees: '',
+                      expenseDate: new Date().toISOString().slice(0, 10),
+                      dueDate: new Date().toISOString().slice(0, 10),
+                      status: 'pending',
+                      recurringCycle: 'monthly',
+                      notes: '',
+                    });
+                    setExpOpen(true);
+                  }}
+                >
+                  Add Server / Platform Cost
+                </Button>
+              </Stack>
+
+              {(summary.pendingBillsCount || 0) > 0 && (
+                <Alert severity="warning" sx={{ mb: 2 }}>
+                  <strong>{summary.pendingBillsCount} Pending Bill(s) Due: {formatINR(summary.pendingPlatformBillsPaise)}</strong> — You will also get automatic reminders in the Super Admin Bell 3 days before & on the due date.
+                </Alert>
+              )}
+
+              <TableContainer>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Date / Due</TableCell>
+                      <TableCell>Category</TableCell>
+                      <TableCell>Title</TableCell>
+                      <TableCell>Status / Cycle</TableCell>
+                      <TableCell align="right">Amount</TableCell>
+                      <TableCell align="right">Actions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {platformExpenses.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} align="center">No server/platform expenses logged in this period</TableCell>
+                      </TableRow>
+                    ) : (
+                      platformExpenses.map((ex) => {
+                        const isPending = ex.status === 'pending';
+                        return (
+                        <TableRow key={ex._id} sx={isPending ? { bgcolor: 'rgba(245, 158, 11, 0.08)' } : undefined}>
+                          <TableCell>
+                            <Typography variant="body2" fontWeight={700}>
+                              {isPending && ex.dueDate ? `Due: ${formatDate(ex.dueDate)}` : formatDate(ex.expenseDate)}
+                            </Typography>
+                            {ex.notes ? <Typography variant="caption" color="text.secondary">{ex.notes}</Typography> : null}
+                          </TableCell>
+                          <TableCell>
+                            <Chip size="small" label={EXP_CAT_LABELS[ex.category] || ex.category} />
+                          </TableCell>
+                          <TableCell><Typography variant="body2" fontWeight={700}>{ex.title}</Typography></TableCell>
+                          <TableCell>
+                            <Stack direction="row" spacing={0.5} alignItems="center">
+                              <Chip
+                                size="small"
+                                color={isPending ? 'warning' : 'success'}
+                                label={isPending ? 'PENDING DUE' : 'PAID'}
+                              />
+                              {ex.recurringCycle && ex.recurringCycle !== 'one_time' && (
+                                <Chip size="small" variant="outlined" label={ex.recurringCycle.toUpperCase()} />
+                              )}
+                            </Stack>
+                          </TableCell>
+                          <TableCell align="right">
+                            <Typography variant="body2" fontWeight={800} color={isPending ? 'warning.main' : 'error.main'}>
+                              {formatINR(ex.amountPaise)}
+                            </Typography>
+                          </TableCell>
+                          <TableCell align="right">
+                            {isPending && (
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                sx={{ mr: 0.5, py: 0.25, px: 1, fontSize: 11 }}
+                                onClick={() => handleMarkBillPaid(ex._id)}
+                              >
+                                Mark Paid
+                              </Button>
+                            )}
+                            <IconButton
+                              size="small"
+                              onClick={() => {
+                                setExpForm({
+                                  _id: ex._id,
+                                  category: ex.category || 'server_hosting',
+                                  title: ex.title || '',
+                                  amountRupees: String(Math.round((ex.amountPaise || 0) / 100)),
+                                  expenseDate: ex.expenseDate ? new Date(ex.expenseDate).toISOString().slice(0, 10) : '',
+                                  dueDate: ex.dueDate ? new Date(ex.dueDate).toISOString().slice(0, 10) : '',
+                                  status: ex.status || 'paid',
+                                  recurringCycle: ex.recurringCycle || 'one_time',
+                                  notes: ex.notes || '',
+                                });
+                                setExpOpen(true);
+                              }}
+                            >
+                              <EditIcon fontSize="small" />
+                            </IconButton>
+                            <IconButton size="small" color="error" onClick={() => handleDeleteExpense(ex._id)}>
+                              <DeleteIcon fontSize="small" />
+                            </IconButton>
+                          </TableCell>
+                        </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Box>
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={expOpen} onClose={() => setExpOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>{expForm._id ? 'Edit Platform Cost' : 'Add Server / Platform Cost'}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} mt={1}>
+            <TextField
+              select
+              label="Category"
+              size="small"
+              value={expForm.category}
+              onChange={(e) => setExpForm((p) => ({ ...p, category: e.target.value }))}
+            >
+              {Object.entries(EXP_CAT_LABELS).map(([k, lbl]) => (
+                <MenuItem key={k} value={k}>{lbl}</MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              label="Title *"
+              size="small"
+              placeholder="e.g. Render Starter Plan / MongoDB Atlas"
+              value={expForm.title}
+              onChange={(e) => setExpForm((p) => ({ ...p, title: e.target.value }))}
+            />
+            <TextField
+              label="Amount (₹) *"
+              size="small"
+              type="number"
+              value={expForm.amountRupees}
+              onChange={(e) => setExpForm((p) => ({ ...p, amountRupees: e.target.value }))}
+            />
+            <TextField
+              select
+              label="Status"
+              size="small"
+              value={expForm.status}
+              onChange={(e) => setExpForm((p) => ({ ...p, status: e.target.value }))}
+            >
+              <MenuItem value="pending">Pending Bill (Set Reminder)</MenuItem>
+              <MenuItem value="paid">Already Paid</MenuItem>
+            </TextField>
+            <TextField
+              select
+              label="Recurring Cycle"
+              size="small"
+              value={expForm.recurringCycle}
+              onChange={(e) => setExpForm((p) => ({ ...p, recurringCycle: e.target.value }))}
+            >
+              <MenuItem value="one_time">One-Time</MenuItem>
+              <MenuItem value="monthly">Monthly (Auto-renews reminder)</MenuItem>
+              <MenuItem value="yearly">Yearly (Auto-renews reminder)</MenuItem>
+            </TextField>
+            <TextField
+              label={expForm.status === 'pending' ? 'Due Date *' : 'Paid Date'}
+              size="small"
+              type="date"
+              InputLabelProps={{ shrink: true }}
+              value={expForm.status === 'pending' ? expForm.dueDate : expForm.expenseDate}
+              onChange={(e) =>
+                setExpForm((p) =>
+                  p.status === 'pending'
+                    ? { ...p, dueDate: e.target.value, expenseDate: e.target.value }
+                    : { ...p, expenseDate: e.target.value }
+                )
+              }
+            />
+            <TextField
+              label="Notes (optional)"
+              size="small"
+              value={expForm.notes}
+              onChange={(e) => setExpForm((p) => ({ ...p, notes: e.target.value }))}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setExpOpen(false)}>Cancel</Button>
+          <Button variant="contained" disabled={expSaving} onClick={handleSaveExpense}>
+            {expSaving ? 'Saving...' : 'Save'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

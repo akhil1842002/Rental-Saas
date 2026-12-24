@@ -14,7 +14,7 @@ import { SubscriptionPlan } from '../models/SubscriptionPlan.js';
 import { SubscriptionPayment } from '../models/SubscriptionPayment.js';
 import { SupportTicket } from '../models/SupportTicket.js';
 import { TENANT_PERMISSIONS } from '../constants/permissions.js';
-import { requirePermission } from '../middleware/auth.js';
+import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { recordAudit } from '../utils/audit.js';
 import { createPlatformNotification } from '../utils/notifications.js';
@@ -374,12 +374,12 @@ export async function teamRoutes(app) {
     return { business };
   });
 
-  app.get('/support', { preHandler: requirePermission('settings.view') }, async (req) => {
+  app.get('/support', { preHandler: requireAnyPermission(['support.view', 'settings.view']) }, async (req) => {
     const tickets = await SupportTicket.find({ businessId: req.businessId }).sort({ createdAt: -1 });
     return { tickets };
   });
 
-  app.post('/support', { preHandler: requirePermission('settings.view') }, async (req, reply) => {
+  app.post('/support', { preHandler: requireAnyPermission(['support.manage', 'support.view', 'settings.view']) }, async (req, reply) => {
     const schema = z.object({
       subject: z.string().min(3),
       description: z.string().optional().default(''),
@@ -404,7 +404,7 @@ export async function teamRoutes(app) {
   });
 
   // ---------------- SUBSCRIPTION LIFECYCLE ----------------
-  app.get('/subscriptions/current', { preHandler: requirePermission('settings.view') }, async (req) => {
+  app.get('/subscriptions/current', { preHandler: requireAnyPermission(['subscription.view', 'settings.view']) }, async (req) => {
     const [subDoc, plans, payments, equipmentCount, branchCount, staffCount] = await Promise.all([
       Subscription.findOne({ businessId: req.businessId }).populate('planId'),
       SubscriptionPlan.find({ isActive: true }).sort({ displayOrder: 1, monthlyPricePaise: 1 }),
@@ -425,7 +425,7 @@ export async function teamRoutes(app) {
     };
   });
 
-  app.post('/subscriptions/create-order', { preHandler: requirePermission('settings.manage') }, async (req) => {
+  app.post('/subscriptions/create-order', { preHandler: requireAnyPermission(['subscription.manage', 'settings.manage']) }, async (req) => {
     const schema = z.object({
       planId: z.string(),
       billingCycle: z.enum(['monthly', 'annual', 'trial']).default('monthly'),
@@ -464,6 +464,11 @@ export async function teamRoutes(app) {
           amount: amountPaise,
           currency: 'INR',
           receipt: `sub_${req.businessId}_${Date.now()}`,
+          notes: {
+            businessId: String(req.businessId),
+            planId: String(plan._id),
+            billingCycle: body.billingCycle,
+          },
         }),
       });
       if (!rzpRes.ok) {
@@ -492,7 +497,7 @@ export async function teamRoutes(app) {
     };
   });
 
-  app.post('/subscriptions/change-plan', { preHandler: requirePermission('settings.manage') }, async (req) => {
+  app.post('/subscriptions/change-plan', { preHandler: requireAnyPermission(['subscription.manage', 'settings.manage']) }, async (req) => {
     const schema = z.object({
       planId: z.string(),
       billingCycle: z.enum(['monthly', 'annual', 'trial']).default('monthly'),
@@ -622,7 +627,7 @@ export async function teamRoutes(app) {
     return { subscription: populated };
   });
 
-  app.post('/subscriptions/cancel', { preHandler: requirePermission('settings.manage') }, async (req) => {
+  app.post('/subscriptions/cancel', { preHandler: requireAnyPermission(['subscription.manage', 'settings.manage']) }, async (req) => {
     const schema = z.object({
       reason: z.string().optional().default('Cancelled by owner'),
       requestRefund: z.boolean().default(false),
@@ -681,6 +686,117 @@ export async function teamRoutes(app) {
     }
 
     return { subscription: sub, refund };
+  });
+
+  app.get('/razorpay/checkout', async (req, reply) => {
+    const q = req.query || {};
+    const keyId = String(q.keyId || process.env.RAZORPAY_KEY_ID || '').replace(/[<>"']/g, '');
+    const orderId = String(q.orderId || '').replace(/[<>"']/g, '');
+    const amount = Math.max(0, Number(q.amount || 0));
+    const bizName = String(q.name || 'RentFlow Subscription').replace(/[<>"']/g, '');
+    const planName = String(q.planName || 'Plan').replace(/[<>"']/g, '');
+    const phone = String(q.phone || '').replace(/[<>"']/g, '');
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RentFlow Checkout</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body style="font-family:sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;background:#F8FAFC;margin:0;padding:20px;">
+  <div id="box" style="background:#fff;border-radius:16px;padding:24px;max-width:380px;width:100%;text-align:center;box-shadow:0 6px 24px rgba(15,23,42,.08);">
+    <h2 style="margin:0 0 8px;color:#4F46E5;">${bizName}</h2>
+    <p style="margin:0 0 18px;color:#475569;font-size:14px;">${planName} • ₹${Math.round(amount / 100)}</p>
+    <button id="payBtn" style="background:#4F46E5;color:#fff;border:0;border-radius:10px;padding:12px 20px;font-weight:700;font-size:15px;width:100%;cursor:pointer;">Pay Now</button>
+    <p id="msg" style="margin:14px 0 0;color:#16A34A;font-size:13px;font-weight:700;"></p>
+  </div>
+  <script>
+    function openRzp() {
+      if (!window.Razorpay || !${JSON.stringify(keyId)} || !${JSON.stringify(orderId)}) return;
+      var rzp = new Razorpay({
+        key: ${JSON.stringify(keyId)},
+        amount: ${amount},
+        currency: 'INR',
+        name: ${JSON.stringify(bizName)},
+        description: ${JSON.stringify(planName)},
+        order_id: ${JSON.stringify(orderId)},
+        prefill: { contact: ${JSON.stringify(phone)} },
+        theme: { color: '#4F46E5' },
+        handler: function (resp) {
+          document.getElementById('msg').innerText = 'Payment successful! Ref: ' + resp.razorpay_payment_id + '. Return to RentFlow app and tap Verify Payment.';
+          document.getElementById('payBtn').style.display = 'none';
+        }
+      });
+      rzp.open();
+    }
+    document.getElementById('payBtn').onclick = openRzp;
+    window.onload = openRzp;
+  </script>
+</body>
+</html>`;
+    return reply.type('text/html').send(html);
+  });
+
+  app.post('/webhooks/razorpay', async (req, reply) => {
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+    const sig = String(req.headers['x-razorpay-signature'] || '');
+    if (webhookSecret) {
+      const expected = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(JSON.stringify(req.body || {}))
+        .digest('hex');
+      if (sig !== expected) {
+        return reply.code(400).send({ error: 'Invalid webhook signature' });
+      }
+    }
+    const event = req.body?.event;
+    if (event === 'payment.captured' || event === 'order.paid') {
+      const pay = req.body?.payload?.payment?.entity || {};
+      const orderId = pay.order_id || '';
+      const paymentId = pay.id || '';
+      const notes = pay.notes || {};
+      if (paymentId && notes.businessId && notes.planId) {
+        const exists = await SubscriptionPayment.findOne({ razorpayPaymentId: paymentId });
+        if (!exists) {
+          const plan = await SubscriptionPlan.findById(notes.planId);
+          if (plan) {
+            const billingCycle = notes.billingCycle === 'annual' ? 'annual' : 'monthly';
+            const now = new Date();
+            const renewalDate = new Date(now);
+            renewalDate.setDate(renewalDate.getDate() + (billingCycle === 'annual' ? 365 : 30));
+            const sub = await Subscription.findOneAndUpdate(
+              { businessId: notes.businessId },
+              {
+                $set: {
+                  planId: plan._id,
+                  billingCycle,
+                  status: 'active',
+                  startDate: now,
+                  renewalDate,
+                  autoRenew: true,
+                },
+              },
+              { new: true, upsert: true }
+            );
+            await SubscriptionPayment.create({
+              businessId: notes.businessId,
+              subscriptionId: sub._id,
+              planId: plan._id,
+              planName: plan.name,
+              billingCycle,
+              amountPaise: Number(pay.amount || 0),
+              gateway: 'razorpay_live',
+              razorpayOrderId: orderId,
+              razorpayPaymentId: paymentId,
+              paymentMethod: pay.method || 'upi',
+              status: 'paid',
+              paidAt: now,
+            });
+          }
+        }
+      }
+    }
+    return { received: true };
   });
 }
 

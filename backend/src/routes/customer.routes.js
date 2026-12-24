@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Customer } from '../models/Customer.js';
 import { Booking } from '../models/Booking.js';
-import { requirePermission } from '../middleware/auth.js';
+import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 
 const customerSchema = z.object({
@@ -109,7 +109,7 @@ export async function customerRoutes(app) {
     return { customer };
   });
 
-  app.delete('/customers/:id', { preHandler: requirePermission('customers.edit') }, async (req) => {
+  app.delete('/customers/:id', { preHandler: requireAnyPermission(['customers.delete', 'customers.edit']) }, async (req) => {
     const customer = assertFound(
       await Customer.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Customer not found'

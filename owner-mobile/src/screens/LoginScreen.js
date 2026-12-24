@@ -15,6 +15,7 @@ import {
 import { api, API_URL } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
+import { isValidIndianPhone, sanitizeIndianPhone } from '../utils/format';
 import { colors, shadow } from '../theme';
 import { formatINR } from '../utils/format';
 
@@ -30,6 +31,7 @@ export function LoginScreen() {
   const [loginOtpSent, setLoginOtpSent] = useState(false);
   const [loginOtpHint, setLoginOtpHint] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
+  const [showForgotPw, setShowForgotPw] = useState(false);
   const [showRegPw, setShowRegPw] = useState(false);
   const [showRegConfirmPw, setShowRegConfirmPw] = useState(false);
   const [plans, setPlans] = useState([]);
@@ -134,8 +136,8 @@ export function LoginScreen() {
     if (!reg.businessName.trim() || reg.businessName.trim().length < 2) {
       errs.businessName = 'Business / yard name is compulsory';
     }
-    if (!reg.phone.trim() || reg.phone.trim().length < 8) {
-      errs.phone = 'Valid 10-digit mobile number is compulsory';
+    if (!isValidIndianPhone(reg.phone)) {
+      errs.phone = 'Enter a valid 10-digit Indian mobile number (starts with 6-9)';
     }
     if (!reg.password || reg.password.length < 6) {
       errs.password = 'Password is compulsory (minimum 6 characters)';
@@ -166,8 +168,8 @@ export function LoginScreen() {
   };
 
   const handleSendLoginOtp = async () => {
-    if (!phone.trim() || phone.trim().length < 8) {
-      setErrors({ ...errors, loginPhone: 'Valid mobile number is required for OTP' });
+    if (!isValidIndianPhone(phone)) {
+      setErrors({ ...errors, loginPhone: 'Enter a valid 10-digit Indian mobile number (starts with 6-9)' });
       return;
     }
     setLoading(true);
@@ -206,8 +208,8 @@ export function LoginScreen() {
   };
 
   const handleSendRegOtp = async () => {
-    if (!reg.phone.trim() || reg.phone.trim().length < 8) {
-      setErrors({ ...errors, phone: 'Enter valid 10-digit mobile number first' });
+    if (!isValidIndianPhone(reg.phone)) {
+      setErrors({ ...errors, phone: 'Enter a valid 10-digit Indian mobile number (starts with 6-9)' });
       return;
     }
     try {
@@ -364,10 +366,11 @@ export function LoginScreen() {
                 style={[styles.input, errors.loginPhone && styles.inputError]}
                 placeholder="e.g. 9876543210"
                 keyboardType={loginMethod === 'otp' ? 'phone-pad' : 'default'}
+                maxLength={loginMethod === 'otp' ? 10 : undefined}
                 value={phone}
                 onChangeText={(v) => {
                   setErrors({ ...errors, loginPhone: '' });
-                  setPhone(v);
+                  setPhone(loginMethod === 'otp' ? sanitizeIndianPhone(v) : v);
                 }}
                 autoCapitalize="none"
               />
@@ -527,10 +530,11 @@ export function LoginScreen() {
                 style={[styles.input, errors.phone && styles.inputError]}
                 placeholder="10-digit mobile number"
                 keyboardType="phone-pad"
+                maxLength={10}
                 value={reg.phone}
                 onChangeText={(v) => {
                   setErrors({ ...errors, phone: '' });
-                  setReg({ ...reg, phone: v });
+                  setReg({ ...reg, phone: sanitizeIndianPhone(v) });
                 }}
               />
               {errors.phone && <Text style={styles.errorText}>{errors.phone}</Text>}
@@ -872,13 +876,19 @@ export function LoginScreen() {
                   onChangeText={setForgotOtp}
                 />
                 <Text style={styles.label}>New Password *</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Min 6 characters"
-                  secureTextEntry
-                  value={forgotNewPass}
-                  onChangeText={setForgotNewPass}
-                />
+                <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }]}>
+                  <TextInput
+                    style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
+                    placeholder="Min 6 characters"
+                    placeholderTextColor="#94A3B8"
+                    secureTextEntry={!showForgotPw}
+                    value={forgotNewPass}
+                    onChangeText={setForgotNewPass}
+                  />
+                  <TouchableOpacity onPress={() => setShowForgotPw((v) => !v)} style={{ padding: 6 }}>
+                    <Ionicons name={showForgotPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
+                  </TouchableOpacity>
+                </View>
               </>
             )}
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>

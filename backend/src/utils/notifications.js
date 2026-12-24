@@ -1,4 +1,5 @@
 import { Booking } from '../models/Booking.js';
+import { PlatformExpense } from '../models/PlatformExpense.js';
 import { BusinessMember } from '../models/BusinessMember.js';
 import { User } from '../models/User.js';
 import { Notification } from '../models/Notification.js';
@@ -212,5 +213,37 @@ export async function runBookingRemindersJob() {
         )
       : null,
   ]);
+}
+
+export async function runPlatformBillRemindersJob() {
+  const now = new Date();
+  const todayKey = now.toISOString().slice(0, 10);
+  const in3Days = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3, 23, 59, 59, 999);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  const dueBills = await PlatformExpense.find({
+    status: 'pending',
+    dueDate: { $ne: null, $lte: in3Days },
+    reminderDayKey: { $ne: todayKey },
+  });
+
+  for (const bill of dueBills) {
+    const dueDt = new Date(bill.dueDate);
+    const isOverdue = dueDt < startOfToday;
+    const isToday = dueDt.toISOString().slice(0, 10) === todayKey;
+    const rupees = Math.round((bill.amountPaise || 0) / 100);
+    await createPlatformNotification({
+      title: isOverdue
+        ? `Overdue Server/Platform Bill: ${bill.title}`
+        : isToday
+        ? `Bill Due Today: ${bill.title}`
+        : `Upcoming Bill Due: ${bill.title}`,
+      body: `₹${rupees.toLocaleString('en-IN')} due on ${dueDt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}. Mark paid in Subscription Reports.`,
+      type: 'platform_bill_due',
+      meta: { expenseId: String(bill._id), category: bill.category },
+    });
+    bill.reminderDayKey = todayKey;
+    await bill.save();
+  }
 }
 

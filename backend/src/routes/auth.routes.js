@@ -11,6 +11,26 @@ import { OtpCode } from '../models/OtpCode.js';
 import { requireAuth, signTokens } from '../middleware/auth.js';
 import { AppError } from '../utils/errors.js';
 import { createPlatformNotification } from '../utils/notifications.js';
+import { sendOtpMessage } from '../utils/messaging.js';
+import { TENANT_PERMISSIONS } from '../constants/permissions.js';
+
+function mapMembershipsToBusinesses(memberships) {
+  return memberships
+    .filter((m) => m.businessId && (m.isOwner || m.canLogin !== false))
+    .map((m) => ({
+      ...m.businessId.toObject(),
+      isOwner: m.isOwner,
+      permissions: m.isOwner
+        ? TENANT_PERMISSIONS
+        : Array.from(
+            new Set(
+              (m.roleIds || [])
+                .filter((r) => r && r.isActive !== false)
+                .flatMap((r) => r.permissionKeys || [])
+            )
+          ),
+    }));
+}
 
 const registerSchema = z.object({
   ownerName: z.string().min(2),
@@ -295,9 +315,9 @@ export async function authRoutes(app) {
     user.lastLoginAt = new Date();
     await user.save();
 
-    const memberships = await BusinessMember.find({ userId: user._id, status: 'active' }).populate(
-      'businessId'
-    );
+    const memberships = await BusinessMember.find({ userId: user._id, status: 'active' })
+      .populate('businessId')
+      .populate('roleIds', 'name permissionKeys isActive');
     if (
       user.userType === 'business_employee' &&
       memberships.length > 0 &&
@@ -318,12 +338,7 @@ export async function authRoutes(app) {
         platformPermissions: user.platformPermissions,
         preferredLanguage: user.preferredLanguage,
       },
-      businesses: memberships
-        .filter((m) => m.businessId)
-        .map((m) => ({
-          ...m.businessId.toObject(),
-          isOwner: m.isOwner,
-        })),
+      businesses: mapMembershipsToBusinesses(memberships),
     };
   });
 
@@ -364,11 +379,20 @@ export async function authRoutes(app) {
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     });
 
+    const delivery = await sendOtpMessage({
+      phone,
+      otp,
+      channel,
+      purpose: body.purpose,
+    });
+
     const showDemoOtp =
-      process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_OTP === 'true';
+      !delivery.liveSent &&
+      (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_OTP === 'true');
     return {
       sent: true,
       channel,
+      provider: delivery.provider,
       message: `OTP sent via ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} (valid 10 mins)`,
       demoOtp: showDemoOtp ? otp : undefined,
     };
@@ -400,9 +424,9 @@ export async function authRoutes(app) {
     }
     await OtpCode.deleteMany({ phone, purpose: 'login' });
 
-    const memberships = await BusinessMember.find({ userId: user._id, status: 'active' }).populate(
-      'businessId'
-    );
+    const memberships = await BusinessMember.find({ userId: user._id, status: 'active' })
+      .populate('businessId')
+      .populate('roleIds', 'name permissionKeys isActive');
     if (
       user.userType === 'business_employee' &&
       memberships.length > 0 &&
@@ -426,27 +450,24 @@ export async function authRoutes(app) {
         platformPermissions: user.platformPermissions,
         preferredLanguage: user.preferredLanguage,
       },
-      businesses: memberships
-        .filter((m) => m.businessId)
-        .map((m) => ({
-          ...m.businessId.toObject(),
-          isOwner: m.isOwner,
-        })),
+      businesses: mapMembershipsToBusinesses(memberships),
     };
   });
 
   app.get('/users/me', { preHandler: requireAuth }, async (req) => {
-    const memberships = await BusinessMember.find({ userId: req.user._id, status: 'active' }).populate(
-      'businessId'
-    );
+    const memberships = await BusinessMember.find({ userId: req.user._id, status: 'active' })
+      .populate('businessId')
+      .populate('roleIds', 'name permissionKeys isActive');
+    if (
+      req.user.userType === 'business_employee' &&
+      memberships.length > 0 &&
+      !memberships.some((m) => m.isOwner || m.canLogin !== false)
+    ) {
+      throw new AppError('App login is disabled for this staff member', 403, 'LOGIN_DISABLED');
+    }
     return {
       user: req.user,
-      businesses: memberships
-        .filter((m) => m.businessId)
-        .map((m) => ({
-          ...m.businessId.toObject(),
-          isOwner: m.isOwner,
-        })),
+      businesses: mapMembershipsToBusinesses(memberships),
     };
   });
 
@@ -489,10 +510,20 @@ export async function authRoutes(app) {
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     };
     await user.save();
+    const delivery = await sendOtpMessage({
+      phone: user.phone,
+      otp,
+      channel: user.otpChannel || 'whatsapp',
+      purpose: 'reset_password',
+    });
+    const showDemoOtp =
+      !delivery.liveSent &&
+      (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_OTP === 'true');
     return {
       sent: true,
+      provider: delivery.provider,
       message: 'OTP generated for password reset (valid 10 minutes)',
-      demoOtp: process.env.NODE_ENV === 'production' ? undefined : otp,
+      demoOtp: showDemoOtp ? otp : undefined,
     };
   });
 

@@ -29,12 +29,43 @@ function parseDateParts(value) {
   return { day: now.getDate(), month: now.getMonth() + 1, year: now.getFullYear() };
 }
 
-export function DatePickerField({ label, value, onChange, error, themeColors, style, minDate }) {
+function parseTimeParts(timeStr) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((timeStr || '').trim());
+  if (m) {
+    return {
+      hour: Math.min(23, Math.max(0, Number(m[1]))),
+      minute: Math.min(59, Math.max(0, Number(m[2]))),
+    };
+  }
+  return { hour: 9, minute: 0 };
+}
+
+function formatTime12(hour, minute) {
+  const ampm = hour >= 12 ? 'PM' : 'AM';
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  return `${h12}:${String(minute).padStart(2, '0')} ${ampm}`;
+}
+
+export function DatePickerField({
+  label,
+  value,
+  onChange,
+  error,
+  themeColors,
+  style,
+  minDate,
+  showTime = false,
+  timeValue = '09:00',
+  onTimeChange,
+}) {
   const [open, setOpen] = useState(false);
   const initial = parseDateParts(value);
+  const initTime = parseTimeParts(timeValue);
   const [day, setDay] = useState(initial.day);
   const [month, setMonth] = useState(initial.month);
   const [year, setYear] = useState(initial.year);
+  const [hour, setHour] = useState(initTime.hour);
+  const [minute, setMinute] = useState(initTime.minute);
 
   useEffect(() => {
     if (open) {
@@ -42,8 +73,11 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
       setDay(p.day);
       setMonth(p.month);
       setYear(p.year);
+      const tp = parseTimeParts(timeValue);
+      setHour(tp.hour);
+      setMinute(tp.minute);
     }
-  }, [open, value]);
+  }, [open, value, timeValue]);
 
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: 12 }, (_, i) => currentYear - 2 + i);
@@ -53,9 +87,12 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
   const selectedYmd = `${year}-${String(month).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
   const isBeforeMin = Boolean(minDate && selectedYmd < minDate);
 
+  const formattedTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+
   const confirm = () => {
     if (isBeforeMin) return;
     onChange(selectedYmd);
+    if (showTime && onTimeChange) onTimeChange(formattedTime, selectedYmd);
     setOpen(false);
   };
 
@@ -63,9 +100,13 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
     const dt = new Date();
     dt.setDate(dt.getDate() + offsetDays);
     const ymd = toYMD(dt);
-    onChange(minDate && ymd < minDate ? minDate : ymd);
+    const finalYmd = minDate && ymd < minDate ? minDate : ymd;
+    onChange(finalYmd);
+    if (showTime && onTimeChange) onTimeChange(formattedTime, finalYmd);
     setOpen(false);
   };
+
+  const btnTimeParts = parseTimeParts(timeValue);
 
   return (
     <View style={style}>
@@ -80,10 +121,10 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
           },
         ]}
       >
-        <Text style={{ color: value ? themeColors.text : themeColors.textMuted, fontSize: 14, fontWeight: '600', flex: 1 }}>
-          {value ? formatDMY(value) : 'DD-MM-YYYY'}
+        <Text style={{ color: value ? themeColors.text : themeColors.textMuted, fontSize: showTime ? 13 : 14, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+          {value ? `${formatDMY(value)}${showTime ? ` • ${formatTime12(btnTimeParts.hour, btnTimeParts.minute)}` : ''}` : 'DD-MM-YYYY'}
         </Text>
-        <Ionicons name="calendar-outline" size={18} color={themeColors.textMuted} />
+        <Ionicons name={showTime ? 'time-outline' : 'calendar-outline'} size={18} color={themeColors.textMuted} />
       </TouchableOpacity>
       {!!error && <Text style={[styles.err, { color: themeColors.danger }]}>{error}</Text>}
 
@@ -178,6 +219,59 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
               </View>
             </View>
 
+            {showTime && (
+              <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: themeColors.border }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <Text style={{ color: themeColors.textMuted, fontSize: 12, fontWeight: '700' }}>Time</Text>
+                  <Text style={{ color: themeColors.primary, fontSize: 14, fontWeight: '800' }}>
+                    {formatTime12(hour, minute)}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <TouchableOpacity
+                      onPress={() => setHour((h) => (h + 23) % 24)}
+                      style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}
+                    >
+                      <Text style={{ color: themeColors.text, fontWeight: '800', fontSize: 14 }}>-</Text>
+                    </TouchableOpacity>
+                    <Text style={{ color: themeColors.text, fontWeight: '700', fontSize: 13, minWidth: 46, textAlign: 'center' }}>
+                      {hour % 12 === 0 ? 12 : hour % 12} {hour >= 12 ? 'PM' : 'AM'}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => setHour((h) => (h + 1) % 24)}
+                      style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}
+                    >
+                      <Text style={{ color: themeColors.text, fontWeight: '800', fontSize: 14 }}>+</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: 4 }}>
+                    {[0, 15, 30, 45].map((mOpt) => {
+                      const activeMin = minute === mOpt;
+                      return (
+                        <TouchableOpacity
+                          key={mOpt}
+                          onPress={() => setMinute(mOpt)}
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                            backgroundColor: activeMin ? themeColors.primary : themeColors.bg,
+                            borderWidth: 1,
+                            borderColor: activeMin ? themeColors.primary : themeColors.border,
+                          }}
+                        >
+                          <Text style={{ color: activeMin ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 12 }}>
+                            :{String(mOpt).padStart(2, '0')}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              </View>
+            )}
+
             {isBeforeMin && (
               <Text style={{ color: themeColors.danger, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 8 }}>
                 Select {formatDMY(minDate)} or a future date
@@ -189,7 +283,8 @@ export function DatePickerField({ label, value, onChange, error, themeColors, st
               onPress={confirm}
             >
               <Text style={styles.confirmText}>
-                Confirm ({String(safeDay).padStart(2, '0')}-{String(month).padStart(2, '0')}-{year})
+                Confirm ({String(safeDay).padStart(2, '0')}-{String(month).padStart(2, '0')}-{year}
+                {showTime ? ` • ${formatTime12(hour, minute)}` : ''})
               </Text>
             </TouchableOpacity>
           </View>

@@ -14,7 +14,7 @@ import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { shadow } from '../theme';
-import { formatINR } from '../utils/format';
+import { formatINR, isValidIndianPhone, sanitizeIndianPhone } from '../utils/format';
 import { scheduleBookingReminders } from '../utils/notifications';
 import { DatePickerField } from './DatePickerField';
 
@@ -87,6 +87,8 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   const [rateRupees, setRateRupees] = useState('1000');
   const [startDateStr, setStartDateStr] = useState(() => toYMD(new Date()));
   const [endDateStr, setEndDateStr] = useState(() => toYMD(new Date(Date.now() + 86400000)));
+  const [startTimeStr, setStartTimeStr] = useState('09:00');
+  const [endTimeStr, setEndTimeStr] = useState('14:00');
   const [gstPercent, setGstPercent] = useState('');
   const [depositRupees, setDepositRupees] = useState('');
   const [advanceRupees, setAdvanceRupees] = useState('');
@@ -119,6 +121,8 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     const defaultEnd = toYMD(new Date(sy, sm - 1, sd + 1));
     setStartDateStr(defaultStart);
     setEndDateStr(defaultEnd);
+    setStartTimeStr('09:00');
+    setEndTimeStr('14:00');
     Promise.all([api.get('/customers'), api.get('/equipment')]).then(([cRes, eRes]) => {
       const custs = cRes.data.customers || [];
       const eqs = eRes.data.equipment || [];
@@ -132,6 +136,24 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   const selectedCustomer = customers.find((c) => c._id === customerId);
   const selectedEquipment = equipmentList.find((e) => e._id === equipmentId);
   const selectedAsset = (selectedEquipment?.assets || []).find((a) => a._id === assetId);
+
+  const computeAutoHours = (sDate, sTime, eDate, eTime) => {
+    const sd = parseYMD(sDate);
+    const ed = parseYMD(eDate);
+    const tm1 = /^(\d{1,2}):(\d{2})$/.exec((sTime || '').trim());
+    const tm2 = /^(\d{1,2}):(\d{2})$/.exec((eTime || '').trim());
+    if (!sd || !ed || !tm1 || !tm2) return null;
+    const h1 = Number(tm1[1]);
+    const m1 = Number(tm1[2]);
+    const h2 = Number(tm2[1]);
+    const m2 = Number(tm2[2]);
+    if (h1 > 23 || m1 > 59 || h2 > 23 || m2 > 59) return null;
+    sd.setHours(h1, m1, 0, 0);
+    ed.setHours(h2, m2, 0, 0);
+    const diffMs = ed.getTime() - sd.getTime();
+    if (diffMs <= 0) return null;
+    return String(Math.round((diffMs / 3600000) * 100) / 100);
+  };
 
   const selectEquipment = (eq) => {
     setEquipmentId(eq._id);
@@ -149,6 +171,12 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setRateRupees(String(Math.round(ratePaise / 100)));
     const avail = (eq.assets || []).find((a) => a.status === 'available');
     setAssetId(avail?._id || '');
+    if (unit === 'hour') {
+      const sameDay = startDateStr || toYMD(new Date());
+      setEndDateStr(sameDay);
+      const hrs = computeAutoHours(sameDay, startTimeStr, sameDay, endTimeStr);
+      if (hrs) setDuration(hrs);
+    }
   };
 
   const parsedDuration = Number(duration) > 0 ? Number(duration) : 1;
@@ -209,7 +237,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     const errs = {};
     if (useNewCustomer) {
       if (!newName.trim() || newName.trim().length < 2) errs.newName = 'Customer name is compulsory';
-      if (!newPhone.trim() || newPhone.trim().length < 8) errs.newPhone = 'Valid mobile number is compulsory';
+      if (!isValidIndianPhone(newPhone)) errs.newPhone = 'Enter valid 10-digit Indian mobile (starts with 6-9)';
     } else if (!customerId) {
       errs.customerId = 'Please select an existing customer';
     }
@@ -247,9 +275,19 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setSubmitting(true);
     try {
       const start = parseYMD(startDateStr) || new Date();
-      start.setHours(9, 0, 0, 0);
+      const sMatch = /^(\d{1,2}):(\d{2})$/.exec((startTimeStr || '').trim());
+      if (selectedEquipment?.defaultUnit === 'hour' && sMatch) {
+        start.setHours(Math.min(23, Number(sMatch[1])), Math.min(59, Number(sMatch[2])), 0, 0);
+      } else {
+        start.setHours(9, 0, 0, 0);
+      }
       const end = parseYMD(endDateStr) || new Date(start.getTime() + 86400000);
-      end.setHours(18, 0, 0, 0);
+      const eMatch = /^(\d{1,2}):(\d{2})$/.exec((endTimeStr || '').trim());
+      if (selectedEquipment?.defaultUnit === 'hour' && eMatch) {
+        end.setHours(Math.min(23, Number(eMatch[1])), Math.min(59, Number(eMatch[2])), 0, 0);
+      } else {
+        end.setHours(18, 0, 0, 0);
+      }
       const itemsPayload =
         cartItems.length > 0
           ? cartItems.map((it) => ({
@@ -402,12 +440,13 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                   { backgroundColor: themeColors.card, borderColor: errors.newPhone ? themeColors.danger : themeColors.border, color: themeColors.text },
                 ]}
                 placeholderTextColor={themeColors.textMuted}
-                placeholder="Mobile Number"
+                placeholder="10-digit Mobile Number"
                 keyboardType="phone-pad"
+                maxLength={10}
                 value={newPhone}
                 onChangeText={(v) => {
                   setErrors({ ...errors, newPhone: '' });
-                  setNewPhone(v);
+                  setNewPhone(sanitizeIndianPhone(v));
                 }}
               />
               {!!errors.newPhone && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.newPhone}</Text>}
@@ -567,25 +606,48 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
           <View style={styles.row}>
             <DatePickerField
               style={{ flex: 1, marginRight: 8 }}
-              label="Start Date *"
+              label={selectedEquipment?.defaultUnit === 'hour' ? 'Start Date & Time *' : 'Start Date *'}
               value={startDateStr}
               minDate={toYMD(new Date())}
+              showTime={selectedEquipment?.defaultUnit === 'hour'}
+              timeValue={startTimeStr}
+              onTimeChange={(nextTime, nextDate) => {
+                setStartTimeStr(nextTime);
+                const hrs = computeAutoHours(nextDate || startDateStr, nextTime, endDateStr, endTimeStr);
+                if (hrs) setDuration(hrs);
+              }}
               onChange={(v) => {
                 setErrors({ ...errors, startDate: '' });
                 setStartDateStr(v);
+                const nextEnd = endDateStr && v > endDateStr ? v : endDateStr;
                 if (endDateStr && v > endDateStr) setEndDateStr(v);
+                if (selectedEquipment?.defaultUnit === 'hour') {
+                  const hrs = computeAutoHours(v, startTimeStr, nextEnd, endTimeStr);
+                  if (hrs) setDuration(hrs);
+                }
               }}
               error={errors.startDate}
               themeColors={themeColors}
             />
             <DatePickerField
               style={{ flex: 1 }}
-              label="End Date *"
+              label={selectedEquipment?.defaultUnit === 'hour' ? 'End Date & Time *' : 'End Date *'}
               value={endDateStr}
               minDate={startDateStr || toYMD(new Date())}
+              showTime={selectedEquipment?.defaultUnit === 'hour'}
+              timeValue={endTimeStr}
+              onTimeChange={(nextTime, nextDate) => {
+                setEndTimeStr(nextTime);
+                const hrs = computeAutoHours(startDateStr, startTimeStr, nextDate || endDateStr, nextTime);
+                if (hrs) setDuration(hrs);
+              }}
               onChange={(v) => {
                 setErrors({ ...errors, endDate: '' });
                 setEndDateStr(v);
+                if (selectedEquipment?.defaultUnit === 'hour') {
+                  const hrs = computeAutoHours(startDateStr, startTimeStr, v, endTimeStr);
+                  if (hrs) setDuration(hrs);
+                }
               }}
               error={errors.endDate}
               themeColors={themeColors}

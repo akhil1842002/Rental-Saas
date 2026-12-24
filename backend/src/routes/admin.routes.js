@@ -15,6 +15,8 @@ import { AuditLog } from '../models/AuditLog.js';
 import { Booking } from '../models/Booking.js';
 import { SupportTicket } from '../models/SupportTicket.js';
 import { PlatformSettings } from '../models/PlatformSettings.js';
+import { PlatformExpense } from '../models/PlatformExpense.js';
+import { OtpUsageLog } from '../models/OtpUsageLog.js';
 import { requirePlatformPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { buildCategoryCsvTemplate, bulkImportEquipment, deleteEquipmentSafely, getEffectiveAttributes, resolveUniqueAssetCode } from '../utils/equipmentImport.js';
@@ -980,7 +982,7 @@ export async function adminRoutes(app) {
       const subFilter = {};
       if (status && status !== 'all') subFilter.status = status;
 
-      const [subscriptions, payments] = await Promise.all([
+      const [subscriptions, payments, platformExpenses, pendingBills, otpLogs] = await Promise.all([
         Subscription.find(subFilter)
           .populate('businessId', 'name town phone status')
           .populate('planId', 'name monthlyPricePaise annualPricePaise')
@@ -990,6 +992,14 @@ export async function adminRoutes(app) {
         })
           .populate('businessId', 'name town phone')
           .sort({ createdAt: -1 }),
+        PlatformExpense.find({
+          status: { $ne: 'pending' },
+          ...dateFilter('expenseDate'),
+        }).sort({ expenseDate: -1, createdAt: -1 }),
+        PlatformExpense.find({ status: 'pending' }).sort({ dueDate: 1, createdAt: -1 }),
+        OtpUsageLog.find({
+          ...dateFilter('createdAt'),
+        }).sort({ createdAt: -1 }),
       ]);
 
       const inRangeSubscriptions =
@@ -1074,12 +1084,44 @@ export async function adminRoutes(app) {
         .map((r) => ({ ...r, netPaise: r.collectedPaise - r.refundedPaise }))
         .sort((a, b) => b.key.localeCompare(a.key));
 
+      const netRevenuePaise = grossCollectedPaise - refundedPaise;
+      const platformExpensesPaise = platformExpenses.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
+      const pendingPlatformBillsPaise = pendingBills.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
+      let whatsappCount = 0;
+      let whatsappCostPaise = 0;
+      let smsCount = 0;
+      let smsCostPaise = 0;
+      for (const lg of otpLogs) {
+        if (lg.channel === 'whatsapp') {
+          whatsappCount += 1;
+          whatsappCostPaise += lg.estimatedCostPaise || 0;
+        } else {
+          smsCount += 1;
+          smsCostPaise += lg.estimatedCostPaise || 0;
+        }
+      }
+      const totalOtpCostPaise = whatsappCostPaise + smsCostPaise;
+      const gatewayFeesPaise = payments
+        .filter((p) => p.gateway === 'razorpay_live' && p.status === 'paid' && p.transactionType !== 'refund')
+        .reduce((acc, p) => acc + Math.round((p.amountPaise || 0) * 0.0236), 0);
+      const totalPlatformCostPaise = platformExpensesPaise + totalOtpCostPaise + gatewayFeesPaise;
+      const saasNetProfitPaise = netRevenuePaise - totalPlatformCostPaise;
+      const profitMarginPercent = netRevenuePaise > 0 ? Math.round((saasNetProfitPaise / netRevenuePaise) * 100) : 0;
+
       return {
         summary: {
           grossCollectedPaise,
           refundedPaise,
           pendingRefundsPaise,
-          netRevenuePaise: grossCollectedPaise - refundedPaise,
+          netRevenuePaise,
+          platformExpensesPaise,
+          pendingPlatformBillsPaise,
+          pendingBillsCount: pendingBills.length,
+          totalOtpCostPaise,
+          gatewayFeesPaise,
+          totalPlatformCostPaise,
+          saasNetProfitPaise,
+          profitMarginPercent,
           paymentsCount,
           refundsCount,
           newSubscriptionsCount: inRangeSubscriptions.length,
@@ -1093,6 +1135,15 @@ export async function adminRoutes(app) {
         periodBreakdown,
         payments,
         subscriptions: inRangeSubscriptions,
+        platformExpenses: [...pendingBills, ...platformExpenses],
+        otpUsage: {
+          whatsappCount,
+          whatsappCostPaise,
+          smsCount,
+          smsCostPaise,
+          totalCostPaise: totalOtpCostPaise,
+          logs: otpLogs.slice(0, 50),
+        },
       };
     }
   );
@@ -1841,5 +1892,127 @@ export async function adminRoutes(app) {
   app.post('/admin/notifications/:id/read', { preHandler: requirePlatformPermission('platform.dashboard.view') }, async (req) => {
     await Notification.updateOne({ _id: req.params.id, scope: 'platform' }, { $set: { isRead: true } });
     return { ok: true };
+  });
+
+  // ---------------- PLATFORM EXPENSES (SAAS COSTS) ----------------
+  app.get('/admin/platform-expenses', { preHandler: requirePlatformPermission('subscription.manage') }, async () => {
+    const expenses = await PlatformExpense.find().sort({ expenseDate: -1, createdAt: -1 });
+    return { expenses };
+  });
+
+  app.post('/admin/platform-expenses', { preHandler: requirePlatformPermission('subscription.manage') }, async (req, reply) => {
+    const schema = z.object({
+      category: z
+        .enum([
+          'server_hosting',
+          'database',
+          'whatsapp_otp',
+          'sms_otp',
+          'payment_gateway',
+          'domain_playstore',
+          'marketing',
+          'other',
+        ])
+        .default('server_hosting'),
+      title: z.string().min(2),
+      amountPaise: z.number().int().min(1),
+      expenseDate: z.string().optional(),
+      dueDate: z.string().optional().nullable(),
+      status: z.enum(['paid', 'pending']).default('paid'),
+      recurringCycle: z.enum(['one_time', 'monthly', 'yearly']).default('one_time'),
+      notes: z.string().optional().default(''),
+    });
+    const body = schema.parse(req.body || {});
+    const expense = await PlatformExpense.create({
+      category: body.category,
+      title: body.title.trim(),
+      amountPaise: body.amountPaise,
+      expenseDate: body.expenseDate ? new Date(body.expenseDate) : new Date(),
+      dueDate: body.dueDate ? new Date(body.dueDate) : null,
+      status: body.status,
+      recurringCycle: body.recurringCycle,
+      paidAt: body.status === 'paid' ? new Date() : null,
+      notes: body.notes.trim(),
+      createdBy: req.user._id,
+    });
+    return reply.code(201).send({ expense });
+  });
+
+  app.patch('/admin/platform-expenses/:id', { preHandler: requirePlatformPermission('subscription.manage') }, async (req) => {
+    const schema = z.object({
+      category: z
+        .enum([
+          'server_hosting',
+          'database',
+          'whatsapp_otp',
+          'sms_otp',
+          'payment_gateway',
+          'domain_playstore',
+          'marketing',
+          'other',
+        ])
+        .optional(),
+      title: z.string().min(2).optional(),
+      amountPaise: z.number().int().min(1).optional(),
+      expenseDate: z.string().optional(),
+      dueDate: z.string().optional().nullable(),
+      status: z.enum(['paid', 'pending']).optional(),
+      recurringCycle: z.enum(['one_time', 'monthly', 'yearly']).optional(),
+      notes: z.string().optional(),
+    });
+    const body = schema.parse(req.body || {});
+    const update = {};
+    if (body.category !== undefined) update.category = body.category;
+    if (body.title !== undefined) update.title = body.title.trim();
+    if (body.amountPaise !== undefined) update.amountPaise = body.amountPaise;
+    if (body.expenseDate !== undefined) update.expenseDate = new Date(body.expenseDate);
+    if (body.dueDate !== undefined) update.dueDate = body.dueDate ? new Date(body.dueDate) : null;
+    if (body.status !== undefined) {
+      update.status = body.status;
+      if (body.status === 'paid') update.paidAt = new Date();
+    }
+    if (body.recurringCycle !== undefined) update.recurringCycle = body.recurringCycle;
+    if (body.notes !== undefined) update.notes = body.notes.trim();
+    const expense = assertFound(
+      await PlatformExpense.findByIdAndUpdate(req.params.id, { $set: update }, { new: true }),
+      'Platform expense not found'
+    );
+    return { expense };
+  });
+
+  app.post('/admin/platform-expenses/:id/mark-paid', { preHandler: requirePlatformPermission('subscription.manage') }, async (req) => {
+    const exp = assertFound(await PlatformExpense.findById(req.params.id), 'Platform expense not found');
+    const now = new Date();
+    exp.status = 'paid';
+    exp.paidAt = now;
+    exp.expenseDate = now;
+    await exp.save();
+
+    let nextBill = null;
+    if (exp.recurringCycle === 'monthly' || exp.recurringCycle === 'yearly') {
+      const baseDue = exp.dueDate ? new Date(exp.dueDate) : new Date(now);
+      const nextDue = new Date(baseDue);
+      if (exp.recurringCycle === 'monthly') nextDue.setMonth(nextDue.getMonth() + 1);
+      else nextDue.setFullYear(nextDue.getFullYear() + 1);
+
+      nextBill = await PlatformExpense.create({
+        category: exp.category,
+        title: exp.title,
+        amountPaise: exp.amountPaise,
+        expenseDate: nextDue,
+        dueDate: nextDue,
+        status: 'pending',
+        recurringCycle: exp.recurringCycle,
+        notes: exp.notes,
+        createdBy: req.user._id,
+      });
+    }
+    return { expense: exp, nextBill };
+  });
+
+  app.delete('/admin/platform-expenses/:id', { preHandler: requirePlatformPermission('subscription.manage') }, async (req) => {
+    const exp = assertFound(await PlatformExpense.findById(req.params.id), 'Platform expense not found');
+    await PlatformExpense.deleteOne({ _id: exp._id });
+    return { deleted: true };
   });
 }

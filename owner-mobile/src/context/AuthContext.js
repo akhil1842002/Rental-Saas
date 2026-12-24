@@ -321,6 +321,14 @@ export function AuthProvider({ children }) {
   const themeColors = themeMode === 'dark' ? darkColors : lightColors;
   const fontScale = FONT_SCALES[fontPreset] || 1;
   const fs = (size) => Math.round(size * fontScale);
+  const isOwner = Boolean(business?.isOwner || user?.userType === 'business_owner');
+  const permissions = Array.isArray(business?.permissions) ? business.permissions : [];
+  const can = (perm) => {
+    if (!business) return false;
+    if (isOwner) return true;
+    if (Array.isArray(perm)) return perm.some((p) => permissions.includes(p));
+    return permissions.includes(perm);
+  };
 
   useEffect(() => {
     (async () => {
@@ -423,6 +431,9 @@ export function AuthProvider({ children }) {
         user,
         business,
         setBusiness,
+        isOwner,
+        permissions,
+        can,
         loading,
         lang,
         t,

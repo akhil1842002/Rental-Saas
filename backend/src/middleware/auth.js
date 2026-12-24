@@ -50,6 +50,9 @@ export async function requireTenant(req) {
   if (!membership) {
     throw new AppError('No active membership for this business', 403, 'FORBIDDEN_TENANT');
   }
+  if (!membership.isOwner && membership.canLogin === false) {
+    throw new AppError('App login is disabled for this staff member', 403, 'LOGIN_DISABLED');
+  }
 
   const business = await Business.findById(membership.businessId);
   if (!business) {
@@ -85,6 +88,16 @@ export function requirePermission(permissionKey) {
     if (req.membership.isOwner) return;
     if (!req.permissions.includes(permissionKey)) {
       throw new AppError(`Missing permission: ${permissionKey}`, 403, 'FORBIDDEN_PERMISSION');
+    }
+  };
+}
+
+export function requireAnyPermission(permissionKeys = []) {
+  return async function (req) {
+    await requireTenant(req);
+    if (req.membership.isOwner) return;
+    if (!permissionKeys.some((k) => req.permissions.includes(k))) {
+      throw new AppError(`Missing permission: ${permissionKeys[0] || 'access'}`, 403, 'FORBIDDEN_PERMISSION');
     }
   };
 }

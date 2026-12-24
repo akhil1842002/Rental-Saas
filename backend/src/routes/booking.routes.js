@@ -456,6 +456,7 @@ export async function bookingRoutes(app) {
 
   app.post('/bookings/:id/dispatch', { preHandler: requirePermission('dispatch.manage') }, async (req) => {
     const schema = z.object({
+      dispatchedAt: z.string().optional(),
       startMeterReading: z.number().optional(),
       fuelLevel: z.string().optional().default(''),
       checklistPassed: z.boolean().default(true),
@@ -471,9 +472,13 @@ export async function bookingRoutes(app) {
       throw new AppError('Booking must be confirmed before dispatch', 400, 'INVALID_STATUS');
     }
 
+    const dispatchDate = body.dispatchedAt && !Number.isNaN(new Date(body.dispatchedAt).getTime())
+      ? new Date(body.dispatchedAt)
+      : new Date();
+
     booking.status = 'active';
     booking.dispatchInfo = {
-      dispatchedAt: new Date(),
+      dispatchedAt: dispatchDate,
       startMeterReading: body.startMeterReading,
       fuelLevel: body.fuelLevel,
       checklistPassed: body.checklistPassed,
@@ -500,6 +505,8 @@ export async function bookingRoutes(app) {
 
   app.post('/bookings/:id/return', { preHandler: requirePermission('returns.manage') }, async (req) => {
     const schema = z.object({
+      returnedAt: z.string().optional(),
+      finalHours: z.number().positive().optional(),
       endMeterReading: z.number().optional(),
       condition: z.enum(['excellent', 'good', 'fair', 'needs_repair']).default('good'),
       damageDescription: z.string().optional().default(''),
@@ -578,6 +585,27 @@ export async function bookingRoutes(app) {
       (item) => (item.returnedQuantity || 0) >= (item.quantity || 1)
     );
 
+    const returnDate = body.returnedAt && !Number.isNaN(new Date(body.returnedAt).getTime())
+      ? new Date(body.returnedAt)
+      : new Date();
+
+    const prevRentalSubtotal = booking.pricing.rentalSubtotalPaise || 0;
+    if (allReturned && body.finalHours !== undefined) {
+      let updatedRentalSubtotal = 0;
+      for (const item of booking.items) {
+        if (item.rentalUnit === 'hour') {
+          item.duration = body.finalHours;
+          item.lineTotalPaise = Math.round((item.unitRatePaise || 0) * body.finalHours * (item.quantity || 1));
+        }
+        updatedRentalSubtotal += item.lineTotalPaise || 0;
+      }
+      booking.pricing.rentalSubtotalPaise = updatedRentalSubtotal;
+      booking.pricing.totalAmountPaise = Math.max(
+        0,
+        (booking.pricing.totalAmountPaise || 0) + (updatedRentalSubtotal - prevRentalSubtotal)
+      );
+    }
+
     const extraChargesPaise = body.damageChargePaise + body.lateFeePaise;
     const prevBalance = booking.pricing.balancePaise || 0;
     const heldDepositPaise = booking.pricing.securityDepositPaise || 0;
@@ -600,7 +628,7 @@ export async function bookingRoutes(app) {
     booking.partialReturns = booking.partialReturns || [];
     if (batchItems.length > 0) {
       booking.partialReturns.push({
-        returnedAt: new Date(),
+        returnedAt: returnDate,
         items: batchItems,
         condition: body.condition,
         damageDescription: body.damageDescription,
@@ -613,7 +641,7 @@ export async function bookingRoutes(app) {
     if (allReturned) {
       booking.status = 'completed';
       booking.returnInfo = {
-        returnedAt: new Date(),
+        returnedAt: returnDate,
         endMeterReading: body.endMeterReading,
         condition: body.condition,
         damageDescription: body.damageDescription,
@@ -981,6 +1009,65 @@ export async function bookingRoutes(app) {
       targetType: 'Booking',
       targetId: booking._id,
       details: { newEndDate: nextEnd, extraChargePaise: body.extraChargePaise },
+    });
+
+    return { booking };
+  });
+
+  app.patch('/bookings/:id/total', { preHandler: requirePermission('bookings.edit') }, async (req) => {
+    const schema = z.object({
+      totalAmountPaise: z.number().int().min(0),
+    });
+    const body = schema.parse(req.body || {});
+    const booking = assertFound(
+      await Booking.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Booking not found'
+    );
+    if (booking.status === 'cancelled') {
+      throw new AppError('Cancelled bookings cannot be adjusted', 400, 'INVALID_STATUS');
+    }
+
+    const prevTotal = booking.pricing.totalAmountPaise || 0;
+    const prevBalance = booking.pricing.balancePaise || 0;
+    const paid = booking.pricing.paidAmountPaise || 0;
+    const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
+    const grossPaise =
+      (booking.pricing.rentalSubtotalPaise || 0) +
+      (booking.pricing.deliveryChargePaise || 0) +
+      (booking.pricing.operatorChargePaise || 0) +
+      (booking.pricing.extraChargesPaise || 0) +
+      (booking.pricing.taxPaise || 0);
+
+    booking.pricing.totalAmountPaise = body.totalAmountPaise;
+    booking.pricing.discountPaise = Math.max(0, grossPaise - body.totalAmountPaise);
+    booking.pricing.balancePaise = Math.max(0, body.totalAmountPaise - paid - depositDeducted);
+    await booking.save();
+
+    const balanceDelta = (booking.pricing.balancePaise || 0) - prevBalance;
+    if (balanceDelta !== 0) {
+      await Customer.updateOne(
+        { _id: booking.customerId, businessId: req.businessId },
+        { $inc: { outstandingPaise: balanceDelta } }
+      );
+    }
+
+    const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });
+    if (invoice) {
+      invoice.totalPaise = booking.pricing.totalAmountPaise;
+      invoice.balancePaise = booking.pricing.balancePaise;
+      invoice.status =
+        invoice.balancePaise === 0 ? 'paid' : invoice.paidPaise > 0 ? 'partial' : 'unpaid';
+      await invoice.save();
+    }
+
+    await recordAudit({
+      scope: 'tenant',
+      businessId: req.businessId,
+      actor: req.user,
+      action: 'booking.adjust_total',
+      targetType: 'Booking',
+      targetId: booking._id,
+      details: { prevTotal, newTotal: body.totalAmountPaise },
     });
 
     return { booking };

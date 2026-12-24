@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { env } from './config/env.js';
 import { connectDB } from './config/db.js';
 import { buildApp } from './app.js';
-import { runBookingRemindersJob } from './utils/notifications.js';
+import { runBookingRemindersJob, runPlatformBillRemindersJob } from './utils/notifications.js';
 import { SubscriptionPlan } from './models/SubscriptionPlan.js';
 import { AuditLog } from './models/AuditLog.js';
 
@@ -43,9 +43,11 @@ async function start() {
 
   setTimeout(() => {
     runBookingRemindersJob().catch((err) => console.error('Reminder job error:', err.message));
+    runPlatformBillRemindersJob().catch((err) => console.error('Platform bill reminder error:', err.message));
   }, 10000);
   setInterval(() => {
     runBookingRemindersJob().catch((err) => console.error('Reminder job error:', err.message));
+    runPlatformBillRemindersJob().catch((err) => console.error('Platform bill reminder error:', err.message));
   }, 15 * 60 * 1000);
 
   const keepAliveBase = (process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');

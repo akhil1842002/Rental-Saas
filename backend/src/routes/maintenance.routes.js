@@ -3,7 +3,7 @@ import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
 import { Expense } from '../models/Expense.js';
 import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
-import { requirePermission } from '../middleware/auth.js';
+import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { assertFound } from '../utils/errors.js';
 
 const createSchema = z.object({
@@ -183,7 +183,7 @@ export async function maintenanceRoutes(app) {
     return { deleted: true };
   });
 
-  app.get('/expenses', { preHandler: requirePermission('maintenance.view') }, async (req) => {
+  app.get('/expenses', { preHandler: requireAnyPermission(['expenses.view', 'maintenance.view']) }, async (req) => {
     const filter = { businessId: req.businessId };
     if (req.query?.bookingId) filter.bookingId = req.query.bookingId;
     const expenses = await Expense.find(filter)
@@ -192,7 +192,7 @@ export async function maintenanceRoutes(app) {
     return { expenses };
   });
 
-  app.post('/expenses', { preHandler: requirePermission('maintenance.manage') }, async (req, reply) => {
+  app.post('/expenses', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req, reply) => {
     const schema = z.object({
       category: z.enum(['fuel', 'spares', 'transport', 'shop', 'other']).default('fuel'),
       title: z.string().min(2),
@@ -215,7 +215,7 @@ export async function maintenanceRoutes(app) {
     return reply.code(201).send({ expense });
   });
 
-  app.patch('/expenses/:id', { preHandler: requirePermission('maintenance.manage') }, async (req) => {
+  app.patch('/expenses/:id', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req) => {
     const schema = z.object({
       category: z.enum(['fuel', 'spares', 'transport', 'shop', 'other']).optional(),
       title: z.string().min(2).optional(),
@@ -242,7 +242,7 @@ export async function maintenanceRoutes(app) {
     return { expense };
   });
 
-  app.delete('/expenses/:id', { preHandler: requirePermission('maintenance.manage') }, async (req) => {
+  app.delete('/expenses/:id', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req) => {
     const expense = assertFound(
       await Expense.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Expense not found'

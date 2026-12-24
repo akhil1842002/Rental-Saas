@@ -25,6 +25,18 @@ export function formatDateTime(value) {
   });
 }
 
+export function sanitizeIndianPhone(val) {
+  let digits = String(val || '').replace(/\D/g, '');
+  if (digits.length > 10 && digits.startsWith('91')) {
+    digits = digits.slice(2);
+  }
+  return digits.slice(0, 10);
+}
+
+export function isValidIndianPhone(val) {
+  return /^[6-9]\d{9}$/.test(sanitizeIndianPhone(val));
+}
+
 export function shareBookingOnWhatsApp(booking, businessName = 'RentFlow Rental') {
   const phone = String(booking.customerPhone || '').replace(/\D/g, '');
   const fullPhone = phone.length === 10 ? `91${phone}` : phone;

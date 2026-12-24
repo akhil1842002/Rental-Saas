@@ -35,7 +35,7 @@ function getBookingStatusStyle(status, themeColors) {
 
 export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcomingBookings, onViewAllEquipment, refreshKey }) {
   const navigation = useNavigation();
-  const { business, lang, t, themeColors, fs, setLanguage } = useAuth();
+  const { business, can, lang, t, themeColors, fs, setLanguage } = useAuth();
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [data, setData] = useState(null);
   const [period, setPeriod] = useState('month');
@@ -255,10 +255,12 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
         );
       })()}
 
-      <TouchableOpacity style={[styles.ctaBtn, shadow]} onPress={onOpenNewBooking}>
-        <Ionicons name="add-circle" size={22} color="#fff" />
-        <Text style={styles.ctaText}>{t.newBooking}</Text>
-      </TouchableOpacity>
+      {can('bookings.create') && (
+        <TouchableOpacity style={[styles.ctaBtn, shadow]} onPress={onOpenNewBooking}>
+          <Ionicons name="add-circle" size={22} color="#fff" />
+          <Text style={styles.ctaText}>{t.newBooking}</Text>
+        </TouchableOpacity>
+      )}
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
         {[

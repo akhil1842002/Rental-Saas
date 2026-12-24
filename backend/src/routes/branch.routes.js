@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Branch } from '../models/Branch.js';
 import { BusinessMember } from '../models/BusinessMember.js';
-import { requirePermission } from '../middleware/auth.js';
+import { requireAnyPermission } from '../middleware/auth.js';
 import { assertFound } from '../utils/errors.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
 
@@ -17,12 +17,12 @@ const branchSchema = z.object({
 });
 
 export async function branchRoutes(app) {
-  app.get('/branches', { preHandler: requirePermission('settings.view') }, async (req) => {
+  app.get('/branches', { preHandler: requireAnyPermission(['branches.view', 'settings.view']) }, async (req) => {
     const branches = await Branch.find({ businessId: req.businessId }).sort({ isMain: -1, createdAt: 1 });
     return { branches };
   });
 
-  app.post('/branches', { preHandler: requirePermission('settings.manage') }, async (req, reply) => {
+  app.post('/branches', { preHandler: requireAnyPermission(['branches.manage', 'settings.manage']) }, async (req, reply) => {
     await assertPlanLimit({ businessId: req.businessId, resource: 'branches' });
     const { staffIds, ...branchData } = branchSchema.parse(req.body);
     const branch = await Branch.create({
@@ -38,7 +38,7 @@ export async function branchRoutes(app) {
     return reply.code(201).send({ branch });
   });
 
-  app.patch('/branches/:id', { preHandler: requirePermission('settings.manage') }, async (req) => {
+  app.patch('/branches/:id', { preHandler: requireAnyPermission(['branches.manage', 'settings.manage']) }, async (req) => {
     const { staffIds, ...branchData } = branchSchema.partial().parse(req.body);
     const branch = assertFound(
       await Branch.findOneAndUpdate(
@@ -63,7 +63,7 @@ export async function branchRoutes(app) {
     return { branch };
   });
 
-  app.delete('/branches/:id', { preHandler: requirePermission('settings.manage') }, async (req) => {
+  app.delete('/branches/:id', { preHandler: requireAnyPermission(['branches.manage', 'settings.manage']) }, async (req) => {
     const branch = assertFound(
       await Branch.findOneAndDelete({ _id: req.params.id, businessId: req.businessId }),
       'Branch not found'

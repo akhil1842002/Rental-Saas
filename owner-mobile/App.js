@@ -31,7 +31,7 @@ import { registerForPushNotificationsAsync } from './src/utils/notifications';
 const Tab = createBottomTabNavigator();
 
 function MainTabs() {
-  const { user, business, loading, t, themeMode, themeColors, toggleTheme } = useAuth();
+  const { user, business, can, loading, t, themeMode, themeColors, toggleTheme } = useAuth();
   const [openBooking, setOpenBooking] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [bookingFilterReq, setBookingFilterReq] = useState(null);
@@ -40,7 +40,7 @@ function MainTabs() {
   const [unreadCount, setUnreadCount] = useState(0);
 
   const loadNotifications = useCallback(async () => {
-    if (!user) return;
+    if (!user || !can('dashboard.view')) return;
     try {
       const res = await api.get('/notifications');
       setNotifications(res.data.notifications || []);
@@ -48,7 +48,7 @@ function MainTabs() {
     } catch {
       // ignore background poll errors
     }
-  }, [user]);
+  }, [user, business]);
 
   useEffect(() => {
     if (!user) return undefined;
@@ -162,25 +162,27 @@ function MainTabs() {
                   color={themeMode === 'dark' ? '#FBBF24' : themeColors.primary}
                 />
               </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  if (unreadCount > 0) {
-                    setUnreadCount(0);
-                    markAllRead();
-                  } else {
-                    loadNotifications();
-                  }
-                  setNotifOpen(true);
-                }}
-                style={[styles.topBellBtn, { marginRight: 0, backgroundColor: themeColors.primaryLight }]}
-              >
-                <Ionicons name="notifications-outline" size={20} color={themeColors.primary} />
-                {unreadCount > 0 && (
-                  <View style={styles.topBellBadge}>
-                    <Text style={styles.topBellBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
-                  </View>
-                )}
-              </TouchableOpacity>
+              {can('dashboard.view') && (
+                <TouchableOpacity
+                  onPress={() => {
+                    if (unreadCount > 0) {
+                      setUnreadCount(0);
+                      markAllRead();
+                    } else {
+                      loadNotifications();
+                    }
+                    setNotifOpen(true);
+                  }}
+                  style={[styles.topBellBtn, { marginRight: 0, backgroundColor: themeColors.primaryLight }]}
+                >
+                  <Ionicons name="notifications-outline" size={20} color={themeColors.primary} />
+                  {unreadCount > 0 && (
+                    <View style={styles.topBellBadge}>
+                      <Text style={styles.topBellBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              )}
             </View>
           ),
           tabBarActiveTintColor: ({
@@ -212,42 +214,48 @@ function MainTabs() {
           },
         })}
       >
-        <Tab.Screen
-          name="Home"
-          options={{
-            title: t.home,
-            headerTitle: business?.name || t.home,
-          }}
-        >
-          {({ navigation }) => (
-            <HomeScreen
-              onOpenNewBooking={() => setOpenBooking(true)}
-              onViewAllBookings={() => {
-                setBookingFilterReq({ status: 'all', nonce: Date.now() });
-                navigation.navigate('Bookings');
-              }}
-              onViewUpcomingBookings={() => {
-                setBookingFilterReq({ status: 'upcoming', dateRange: 'all', nonce: Date.now() });
-                navigation.navigate('Bookings');
-              }}
-              onViewAllEquipment={() => navigation.navigate('Equipment')}
-              refreshKey={refreshKey}
-            />
-          )}
-        </Tab.Screen>
-        <Tab.Screen name="Bookings" options={{ title: t.bookings }}>
-          {() => (
-            <BookingsScreen
-              onOpenNewBooking={() => setOpenBooking(true)}
-              refreshKey={refreshKey}
-              filterRequest={bookingFilterReq}
-              onMutated={() => setRefreshKey((k) => k + 1)}
-            />
-          )}
-        </Tab.Screen>
-        <Tab.Screen name="Equipment" options={{ title: t.equipment }}>
-          {() => <EquipmentScreen refreshKey={refreshKey} />}
-        </Tab.Screen>
+        {can('dashboard.view') && (
+          <Tab.Screen
+            name="Home"
+            options={{
+              title: t.home,
+              headerTitle: business?.name || t.home,
+            }}
+          >
+            {({ navigation }) => (
+              <HomeScreen
+                onOpenNewBooking={() => setOpenBooking(true)}
+                onViewAllBookings={() => {
+                  setBookingFilterReq({ status: 'all', nonce: Date.now() });
+                  navigation.navigate('Bookings');
+                }}
+                onViewUpcomingBookings={() => {
+                  setBookingFilterReq({ status: 'upcoming', dateRange: 'all', nonce: Date.now() });
+                  navigation.navigate('Bookings');
+                }}
+                onViewAllEquipment={() => navigation.navigate('Equipment')}
+                refreshKey={refreshKey}
+              />
+            )}
+          </Tab.Screen>
+        )}
+        {can('bookings.view') && (
+          <Tab.Screen name="Bookings" options={{ title: t.bookings }}>
+            {() => (
+              <BookingsScreen
+                onOpenNewBooking={() => setOpenBooking(true)}
+                refreshKey={refreshKey}
+                filterRequest={bookingFilterReq}
+                onMutated={() => setRefreshKey((k) => k + 1)}
+              />
+            )}
+          </Tab.Screen>
+        )}
+        {can('equipment.view') && (
+          <Tab.Screen name="Equipment" options={{ title: t.equipment }}>
+            {() => <EquipmentScreen refreshKey={refreshKey} />}
+          </Tab.Screen>
+        )}
         <Tab.Screen name="More" options={{ title: t.more }} component={MoreScreen} />
       </Tab.Navigator>
 

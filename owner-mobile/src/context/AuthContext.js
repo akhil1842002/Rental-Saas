@@ -345,12 +345,12 @@ export function AuthProvider({ children }) {
           return;
         }
         const res = await api.get('/users/me');
-        setUser(res.data.user);
         const list = res.data.businesses || [];
         if (list[0]) {
           await AsyncStorage.setItem('owner_business_id', list[0]._id);
           setBusiness(list[0]);
         }
+        setUser(res.data.user);
       } catch {
         await AsyncStorage.multiRemove(['owner_token', 'owner_business_id']);
       } finally {
@@ -362,35 +362,35 @@ export function AuthProvider({ children }) {
   const login = async (phoneOrEmail, password) => {
     const res = await api.post('/auth/login', { phoneOrEmail, password });
     await AsyncStorage.setItem('owner_token', res.data.accessToken);
-    setUser(res.data.user);
     const list = res.data.businesses || [];
     if (list[0]) {
       await AsyncStorage.setItem('owner_business_id', list[0]._id);
       setBusiness(list[0]);
     }
+    setUser(res.data.user);
     return res.data;
   };
 
   const loginWithOtp = async (phone, otp) => {
     const res = await api.post('/auth/otp/verify', { phone, otp });
     await AsyncStorage.setItem('owner_token', res.data.accessToken);
-    setUser(res.data.user);
     const list = res.data.businesses || [];
     if (list[0]) {
       await AsyncStorage.setItem('owner_business_id', list[0]._id);
       setBusiness(list[0]);
     }
+    setUser(res.data.user);
     return res.data;
   };
 
   const register = async (payload) => {
     const res = await api.post('/auth/register', payload);
     await AsyncStorage.setItem('owner_token', res.data.accessToken);
-    setUser(res.data.user);
     if (res.data.business) {
       await AsyncStorage.setItem('owner_business_id', res.data.business._id);
       setBusiness(res.data.business);
     }
+    setUser(res.data.user);
     return res.data;
   };
 

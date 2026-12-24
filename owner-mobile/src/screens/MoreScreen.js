@@ -1259,6 +1259,8 @@ export function MoreScreen() {
                       BUSINESS FINANCIAL SUMMARY
                     </Text>
                     {[
+                      { label: 'Gross Total (Before Discount)', value: formatINR(report.summary?.grossTotalPaise), color: themeColors.textMuted },
+                      { label: 'Discounts Given', value: `-${formatINR(report.summary?.discountPaise)}`, color: themeColors.warning },
                       { label: 'Total Billed', value: formatINR(report.summary?.totalRevenuePaise), color: themeColors.text },
                       { label: 'Collected', value: formatINR(report.summary?.collectedPaise), color: themeColors.success },
                       { label: 'Pending Due', value: formatINR(report.summary?.pendingPaise), color: themeColors.warning },
@@ -1405,14 +1407,42 @@ export function MoreScreen() {
                   (report.equipmentUtilization || []).map((eq) => (
                     <View key={eq.name} style={cardStyle}>
                       <View style={styles.rowBetween}>
-                        <Text style={[styles.itemTitle, { color: themeColors.text }]}>{eq.name}</Text>
-                        <Text style={[styles.itemTitle, { color: themeColors.success }]}>
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={[styles.itemTitle, { color: themeColors.text }]}>{eq.name}</Text>
+                          <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
+                            {eq.bookings} booking(s) ({eq.completedBookings ?? 0} done, {eq.activeBookings ?? 0} active) • {eq.totalQuantity ?? eq.bookings} qty • {eq.totalDuration ?? 0} {eq.rentalUnit || 'unit'}(s)
+                          </Text>
+                        </View>
+                        <Text style={[styles.itemTitle, { color: (eq.netProfitPaise ?? eq.revenuePaise) >= 0 ? themeColors.success : themeColors.danger }]}>
                           Net: {formatINR(eq.netProfitPaise ?? eq.revenuePaise)}
                         </Text>
                       </View>
-                      <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
-                        {eq.bookings} booking(s) • Rev: {formatINR(eq.revenuePaise)} • Maint: {formatINR(eq.maintenanceCostPaise || 0)}
-                      </Text>
+                      <View style={{ marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border, gap: 4 }}>
+                        <View style={styles.rowBetween}>
+                          <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                            Gross: <Text style={{ color: themeColors.text, fontWeight: '700' }}>{formatINR(eq.grossRevenuePaise ?? eq.revenuePaise)}</Text>
+                          </Text>
+                          <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                            Discount: <Text style={{ color: themeColors.warning, fontWeight: '700' }}>-{formatINR(eq.discountPaise || 0)}</Text>
+                          </Text>
+                        </View>
+                        <View style={styles.rowBetween}>
+                          <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                            Billed: <Text style={{ color: themeColors.text, fontWeight: '700' }}>{formatINR(eq.revenuePaise)}</Text>
+                          </Text>
+                          <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                            Collected: <Text style={{ color: themeColors.success, fontWeight: '700' }}>{formatINR(eq.collectedPaise ?? eq.revenuePaise)}</Text>
+                          </Text>
+                        </View>
+                        <View style={styles.rowBetween}>
+                          <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                            Pending: <Text style={{ color: (eq.pendingPaise || 0) > 0 ? themeColors.warning : themeColors.textMuted, fontWeight: '700' }}>{formatINR(eq.pendingPaise || 0)}</Text>
+                          </Text>
+                          <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                            Maint: <Text style={{ color: (eq.maintenanceCostPaise || 0) > 0 ? themeColors.danger : themeColors.textMuted, fontWeight: '700' }}>-{formatINR(eq.maintenanceCostPaise || 0)}</Text>
+                          </Text>
+                        </View>
+                      </View>
                     </View>
                   ))
                 )

@@ -140,10 +140,20 @@ function MainTabs() {
     return <LoginScreen />;
   }
 
+  const initialTab = can('dashboard.view')
+    ? 'Home'
+    : can('bookings.view')
+    ? 'Bookings'
+    : can('equipment.view')
+    ? 'Equipment'
+    : 'More';
+
   return (
     <>
       <StatusBar style={themeMode === 'dark' ? 'light' : 'dark'} />
       <Tab.Navigator
+        key={`${user._id || user.id || ''}:${business?._id || ''}:${initialTab}`}
+        initialRouteName={initialTab}
         screenOptions={({ route }) => ({
           headerStyle: { backgroundColor: themeColors.card },
           headerTitleStyle: { fontWeight: '800', color: themeColors.text },

@@ -1038,10 +1038,34 @@ export async function bookingRoutes(app) {
       (booking.pricing.extraChargesPaise || 0) +
       (booking.pricing.taxPaise || 0);
 
+    const effectivePaidPaise = Math.min(paid, body.totalAmountPaise);
+    const excessPaidPaise = Math.max(0, paid - body.totalAmountPaise);
+
     booking.pricing.totalAmountPaise = body.totalAmountPaise;
+    booking.pricing.paidAmountPaise = effectivePaidPaise;
     booking.pricing.discountPaise = Math.max(0, grossPaise - body.totalAmountPaise);
-    booking.pricing.balancePaise = Math.max(0, body.totalAmountPaise - paid - depositDeducted);
+    booking.pricing.balancePaise = Math.max(0, body.totalAmountPaise - effectivePaidPaise - depositDeducted);
     await booking.save();
+
+    if (excessPaidPaise > 0) {
+      let remainingReduce = excessPaidPaise;
+      const rentalPayments = await Payment.find({
+        businessId: req.businessId,
+        bookingId: booking._id,
+        paymentType: { $in: ['final', 'rental', 'advance'] },
+      }).sort({ paidAt: -1, createdAt: -1 });
+      for (const payDoc of rentalPayments) {
+        if (remainingReduce <= 0) break;
+        if (payDoc.amountPaise <= remainingReduce) {
+          remainingReduce -= payDoc.amountPaise;
+          await payDoc.deleteOne();
+        } else {
+          payDoc.amountPaise -= remainingReduce;
+          remainingReduce = 0;
+          await payDoc.save();
+        }
+      }
+    }
 
     const balanceDelta = (booking.pricing.balancePaise || 0) - prevBalance;
     if (balanceDelta !== 0) {
@@ -1054,6 +1078,7 @@ export async function bookingRoutes(app) {
     const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });
     if (invoice) {
       invoice.totalPaise = booking.pricing.totalAmountPaise;
+      invoice.paidPaise = Math.min(invoice.paidPaise || 0, body.totalAmountPaise);
       invoice.balancePaise = booking.pricing.balancePaise;
       invoice.status =
         invoice.balancePaise === 0 ? 'paid' : invoice.paidPaise > 0 ? 'partial' : 'unpaid';

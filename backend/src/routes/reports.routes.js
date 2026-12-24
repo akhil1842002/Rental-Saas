@@ -85,6 +85,8 @@ export async function reportsRoutes(app) {
 
     const totalRevenuePaise = activeBookings.reduce((acc, b) => acc + (b.pricing?.totalAmountPaise || 0), 0);
     const pendingPaise = activeBookings.reduce((acc, b) => acc + (b.pricing?.balancePaise || 0), 0);
+    const discountPaise = activeBookings.reduce((acc, b) => acc + (b.pricing?.discountPaise || 0), 0);
+    const grossTotalPaise = totalRevenuePaise + discountPaise;
     const damageChargesPaise = activeBookings.reduce((acc, b) => acc + (b.returnInfo?.damageChargePaise || 0), 0);
     const lateChargesPaise = activeBookings.reduce((acc, b) => acc + (b.returnInfo?.lateFeePaise || 0), 0);
     const extraChargesPaise = activeBookings.reduce((acc, b) => acc + (b.pricing?.extraChargesPaise || 0), 0);
@@ -151,17 +153,51 @@ export async function reportsRoutes(app) {
         }
       }
 
+      const sumLines = (b.items || []).reduce((acc, it) => acc + (it.lineTotalPaise || 0), 0);
+      const netRentalForEquip =
+        b.pricing?.totalAmountPaise != null && b.pricing.totalAmountPaise < sumLines
+          ? b.pricing.totalAmountPaise
+          : Math.max(0, sumLines - (b.pricing?.discountPaise || 0));
+      const equipScale = sumLines > 0 ? netRentalForEquip / sumLines : 1;
+      const paidRatio =
+        (b.pricing?.totalAmountPaise || 0) > 0
+          ? Math.min(1, (b.pricing?.paidAmountPaise || 0) / b.pricing.totalAmountPaise)
+          : 0;
+
       for (const item of b.items || []) {
         const key = String(item.equipmentId);
         const cur = equipRevMap.get(key) || {
           name: item.equipmentName,
           bookings: 0,
+          completedBookings: 0,
+          activeBookings: 0,
+          totalQuantity: 0,
+          totalDuration: 0,
+          rentalUnit: item.rentalUnit || 'day',
+          grossRevenuePaise: 0,
+          discountPaise: 0,
           revenuePaise: 0,
+          collectedPaise: 0,
+          pendingPaise: 0,
           maintenanceCostPaise: maintByEquip.get(key) || 0,
           netProfitPaise: 0,
         };
+        const lineGross = item.lineTotalPaise || 0;
+        const lineBilled = Math.round(lineGross * equipScale);
+        const lineDiscount = Math.max(0, lineGross - lineBilled);
+        const lineCollected = Math.round(lineBilled * paidRatio);
+        const linePending = Math.max(0, lineBilled - lineCollected);
+
         cur.bookings += 1;
-        cur.revenuePaise += item.lineTotalPaise || 0;
+        if (b.status === 'completed') cur.completedBookings += 1;
+        else cur.activeBookings += 1;
+        cur.totalQuantity += item.quantity || 1;
+        cur.totalDuration = Math.round((cur.totalDuration + (item.duration || 0)) * 100) / 100;
+        cur.grossRevenuePaise += lineGross;
+        cur.discountPaise += lineDiscount;
+        cur.revenuePaise += lineBilled;
+        cur.collectedPaise += lineCollected;
+        cur.pendingPaise += linePending;
         cur.netProfitPaise = cur.revenuePaise - cur.maintenanceCostPaise;
         equipRevMap.set(key, cur);
       }
@@ -256,9 +292,11 @@ export async function reportsRoutes(app) {
         cancelledBookings: bookings.filter((b) => b.status === 'cancelled').length,
         quotationsCount,
         overdueCount,
+        grossTotalPaise,
         totalRevenuePaise,
         collectedPaise,
         pendingPaise,
+        discountPaise,
         damageChargesPaise,
         lateChargesPaise,
         extraChargesPaise,

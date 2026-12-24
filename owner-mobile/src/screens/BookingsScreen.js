@@ -120,7 +120,14 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     };
   };
 
-  const computeReturnAutoHours = (bk, endTimeStr, endMeterStr) => {
+  const parseYMD = (ymd) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((ymd || '').trim());
+    if (!m) return new Date();
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isNaN(d.getTime()) ? new Date() : d;
+  };
+
+  const computeReturnAutoHours = (bk, endDateStr, endTimeStr, endMeterStr) => {
     if (!bk) return '';
     const hasHourly = (bk.items || []).some((it) => it.rentalUnit === 'hour');
     if (!hasHourly) return '';
@@ -131,8 +138,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     }
     if (bk.dispatchInfo?.dispatchedAt) {
       const startMs = new Date(bk.dispatchInfo.dispatchedAt).getTime();
-      const endDt = buildDateWithTime(new Date(), endTimeStr);
-      const effectiveEndMs = Math.max(endDt.getTime(), endTimeStr === formatHHMM(new Date()) ? Date.now() : endDt.getTime());
+      const now = new Date();
+      const endDt = buildDateWithTime(parseYMD(endDateStr), endTimeStr);
+      const isLiveNow =
+        (!endDateStr || endDateStr === toYMD(now)) && endTimeStr === formatHHMM(now);
+      const effectiveEndMs = Math.max(endDt.getTime(), isLiveNow ? Date.now() : endDt.getTime());
       const diffMs = Math.max(0, effectiveEndMs - startMs);
       return String(Math.max(0.25, Math.round((diffMs / 3600000) * 100) / 100));
     }
@@ -156,6 +166,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       const rem = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
       initQty[String(it.equipmentId?._id || it.equipmentId)] = String(rem);
     });
+    const nowDate = toYMD(new Date());
     const nowTime = formatHHMM(new Date());
     const firstHourly = (b.items || []).find((it) => it.rentalUnit === 'hour');
     const bookedHrs = firstHourly?.duration ? String(firstHourly.duration) : '1';
@@ -166,6 +177,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       damageRupees: '',
       lateRupees: '',
       depositDeductRupees: '',
+      endDateStr: nowDate,
       endTimeStr: nowTime,
       billingMode: 'booked',
       finalHours: bookedHrs,
@@ -187,6 +199,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     damageRupees: '',
     lateRupees: '',
     depositDeductRupees: '',
+    endDateStr: '',
     endTimeStr: '',
     finalHours: '',
   });
@@ -573,7 +586,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         })
         .filter((r) => r.quantityReturned > 0);
 
-      const returnDt = buildDateWithTime(new Date(), returnForm.endTimeStr);
+      const returnDt = buildDateWithTime(parseYMD(returnForm.endDateStr), returnForm.endTimeStr);
       const parsedFinalHrs = Number(returnForm.finalHours);
       const hasHourly = (returnTarget?.items || []).some((it) => it.rentalUnit === 'hour');
       const res = await api.post(`/bookings/${returnTarget._id}/return`, {
@@ -853,6 +866,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 <Text style={[styles.total, { color: themeColors.text, fontSize: fs(17) }]}>
                   {formatINR(b.pricing?.totalAmountPaise)}
                 </Text>
+                {(b.pricing?.discountPaise || 0) > 0 && (
+                  <Text style={{ fontSize: fs(11), fontWeight: '700', color: themeColors.warning, marginTop: 1 }}>
+                    Booking: {formatINR((b.pricing?.totalAmountPaise || 0) + (b.pricing?.discountPaise || 0))} • Disc: -{formatINR(b.pricing?.discountPaise)}
+                  </Text>
+                )}
                 <Text style={{ fontSize: fs(12), fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
                   Bal {formatINR(b.pricing?.balancePaise)}
                 </Text>
@@ -1023,16 +1041,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           <ScrollView contentContainerStyle={{ padding: 18 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
               <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 0 }]}>
-                Return Time (HH:MM)
+                Return Date & Time
               </Text>
               <TouchableOpacity
                 onPress={() => {
+                  const nowD = toYMD(new Date());
                   const nowT = formatHHMM(new Date());
                   setReturnForm((p) => ({
                     ...p,
+                    endDateStr: nowD,
                     endTimeStr: nowT,
                     ...(p.billingMode === 'estimated'
-                      ? { finalHours: computeReturnAutoHours(returnTarget, nowT, p.endMeter) || p.finalHours }
+                      ? { finalHours: computeReturnAutoHours(returnTarget, nowD, nowT, p.endMeter) || p.finalHours }
                       : {}),
                   }));
                 }}
@@ -1040,21 +1060,38 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700' }}>Set Now</Text>
               </TouchableOpacity>
             </View>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="14:30"
-              value={returnForm.endTimeStr}
-              onChangeText={(v) =>
-                setReturnForm((p) => ({
-                  ...p,
-                  endTimeStr: v,
-                  ...(p.billingMode === 'estimated'
-                    ? { finalHours: computeReturnAutoHours(returnTarget, v, p.endMeter) || p.finalHours }
-                    : {}),
-                }))
-              }
-            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TextInput
+                style={[styles.input, { flex: 1.2, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="YYYY-MM-DD"
+                value={returnForm.endDateStr}
+                onChangeText={(v) =>
+                  setReturnForm((p) => ({
+                    ...p,
+                    endDateStr: v,
+                    ...(p.billingMode === 'estimated'
+                      ? { finalHours: computeReturnAutoHours(returnTarget, v, p.endTimeStr, p.endMeter) || p.finalHours }
+                      : {}),
+                  }))
+                }
+              />
+              <TextInput
+                style={[styles.input, { flex: 1, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholderTextColor={themeColors.textMuted}
+                placeholder="HH:MM"
+                value={returnForm.endTimeStr}
+                onChangeText={(v) =>
+                  setReturnForm((p) => ({
+                    ...p,
+                    endTimeStr: v,
+                    ...(p.billingMode === 'estimated'
+                      ? { finalHours: computeReturnAutoHours(returnTarget, p.endDateStr, v, p.endMeter) || p.finalHours }
+                      : {}),
+                  }))
+                }
+              />
+            </View>
             {(returnTarget?.items || []).some((it) => it.rentalUnit === 'hour') && (() => {
               const hourlyItems = (returnTarget?.items || []).filter((it) => it.rentalUnit === 'hour');
               const bookedHrs = hourlyItems[0]?.duration ? String(hourlyItems[0].duration) : '1';
@@ -1062,7 +1099,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 (acc, it) => acc + (it.lineTotalPaise || Math.round((it.unitRatePaise || 0) * (it.duration || 1) * (it.quantity || 1))),
                 0
               );
-              const estHrs = computeReturnAutoHours(returnTarget, returnForm.endTimeStr, returnForm.endMeter) || bookedHrs;
+              const estHrs = computeReturnAutoHours(returnTarget, returnForm.endDateStr, returnForm.endTimeStr, returnForm.endMeter) || bookedHrs;
               const estPaise = hourlyItems.reduce(
                 (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(estHrs || 0) * (it.quantity || 1)),
                 0
@@ -1157,7 +1194,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       ...p,
                       endMeter: v,
                       ...(p.billingMode === 'estimated'
-                        ? { finalHours: computeReturnAutoHours(returnTarget, p.endTimeStr, v) || p.finalHours }
+                        ? { finalHours: computeReturnAutoHours(returnTarget, p.endDateStr, p.endTimeStr, v) || p.finalHours }
                         : {}),
                     }))
                   }
@@ -1888,6 +1925,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   );
                   const bookingExpPaise = (detailData.expenses || []).reduce((acc, e) => acc + (e.amountPaise || 0), 0);
                   const bookingNetProfitPaise = collectedPaise - staffPayoutPaise - bookingExpPaise;
+                  const expectedNetProfitPaise = (p.totalAmountPaise || 0) - staffPayoutPaise - bookingExpPaise;
                   return (
                     <View
                       style={[
@@ -1926,6 +1964,14 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           {formatINR(bookingNetProfitPaise)}
                         </Text>
                       </View>
+                      {(p.balancePaise || 0) > 0 && (
+                        <View style={[styles.rowBetween, { paddingTop: 4 }]}>
+                          <Text style={{ color: themeColors.textMuted, fontSize: fs(12) }}>Expected Net Profit (on Total Bill)</Text>
+                          <Text style={{ color: expectedNetProfitPaise >= 0 ? themeColors.primary : themeColors.danger, fontWeight: '700', fontSize: fs(13) }}>
+                            {formatINR(expectedNetProfitPaise)}
+                          </Text>
+                        </View>
+                      )}
                     </View>
                   );
                 })()}

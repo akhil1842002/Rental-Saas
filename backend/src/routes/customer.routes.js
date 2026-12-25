@@ -3,6 +3,7 @@ import { Customer } from '../models/Customer.js';
 import { Booking } from '../models/Booking.js';
 import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
+import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
 const customerSchema = z.object({
   name: z.string().min(2),
@@ -21,6 +22,7 @@ const customerSchema = z.object({
 export async function customerRoutes(app) {
   app.get('/customers', { preHandler: requirePermission('customers.view') }, async (req) => {
     const { search, outstandingOnly } = req.query;
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
     const filter = { businessId: req.businessId };
     if (outstandingOnly === 'true') {
       filter.outstandingPaise = { $gt: 0 };
@@ -31,8 +33,15 @@ export async function customerRoutes(app) {
         { phone: { $regex: search, $options: 'i' } },
       ];
     }
-    const customers = await Customer.find(filter).sort({ createdAt: -1 });
-    return { customers };
+    const baseQuery = Customer.find(filter).sort({ createdAt: -1 });
+    const [customers, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      Customer.countDocuments(filter),
+    ]);
+    return {
+      customers,
+      pagination: buildPaginationMeta(page, limit, total, customers.length),
+    };
   });
 
   app.post('/customers', { preHandler: requirePermission('customers.create') }, async (req, reply) => {
@@ -64,10 +73,45 @@ export async function customerRoutes(app) {
       await Customer.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Customer not found'
     );
-    const bookings = await Booking.find({ businessId: req.businessId, customerId: customer._id })
-      .sort({ createdAt: -1 })
-      .limit(20);
-    return { customer, bookings };
+    const page = Math.max(1, Number(req.query?.page || 1) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query?.limit || 20) || 20));
+    const skip = (page - 1) * limit;
+    const status = String(req.query?.status || 'all').toLowerCase();
+    const search = String(req.query?.search || '').trim();
+
+    const filter = { businessId: req.businessId, customerId: customer._id };
+    if (status === 'active') {
+      filter.status = { $in: ['confirmed', 'dispatched', 'active'] };
+    } else if (status === 'completed') {
+      filter.status = 'completed';
+    } else if (status === 'cancelled') {
+      filter.status = 'cancelled';
+    } else if (status === 'unpaid') {
+      filter.status = { $nin: ['cancelled', 'quotation'] };
+      filter['pricing.balancePaise'] = { $gt: 0 };
+    }
+    if (search) {
+      filter.$or = [
+        { bookingNumber: { $regex: search, $options: 'i' } },
+        { 'items.equipmentName': { $regex: search, $options: 'i' } },
+      ];
+    }
+
+    const [bookings, total] = await Promise.all([
+      Booking.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Booking.countDocuments(filter),
+    ]);
+
+    return {
+      customer,
+      bookings,
+      pagination: {
+        page,
+        limit,
+        total,
+        hasMore: skip + bookings.length < total,
+      },
+    };
   });
 
   app.patch('/customers/:id', { preHandler: requirePermission('customers.edit') }, async (req) => {

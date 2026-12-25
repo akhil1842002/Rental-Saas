@@ -5,6 +5,7 @@ import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { assertFound } from '../utils/errors.js';
+import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
 const createSchema = z.object({
   equipmentId: z.string(),
@@ -23,11 +24,28 @@ const createSchema = z.object({
 
 export async function maintenanceRoutes(app) {
   app.get('/maintenance', { preHandler: requirePermission('maintenance.view') }, async (req) => {
-    const records = await MaintenanceRecord.find({ businessId: req.businessId })
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
+    const search = String(req.query?.search || '').trim();
+    const filter = { businessId: req.businessId };
+    if (search) {
+      filter.$or = [
+        { title: { $regex: search, $options: 'i' } },
+        { serviceProvider: { $regex: search, $options: 'i' } },
+        { description: { $regex: search, $options: 'i' } },
+      ];
+    }
+    const baseQuery = MaintenanceRecord.find(filter)
       .sort({ createdAt: -1 })
       .populate('equipmentId', 'name')
       .populate('assetId', 'assetCode status');
-    return { records };
+    const [records, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      MaintenanceRecord.countDocuments(filter),
+    ]);
+    return {
+      records,
+      pagination: buildPaginationMeta(page, limit, total, records.length),
+    };
   });
 
   app.post('/maintenance', { preHandler: requirePermission('maintenance.manage') }, async (req, reply) => {
@@ -184,12 +202,28 @@ export async function maintenanceRoutes(app) {
   });
 
   app.get('/expenses', { preHandler: requireAnyPermission(['expenses.view', 'maintenance.view']) }, async (req) => {
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
+    const search = String(req.query?.search || '').trim();
     const filter = { businessId: req.businessId };
     if (req.query?.bookingId) filter.bookingId = req.query.bookingId;
-    const expenses = await Expense.find(filter)
+    if (search) {
+      filter.$or = [
+        { title: { $regex: search, $options: 'i' } },
+        { category: { $regex: search, $options: 'i' } },
+        { notes: { $regex: search, $options: 'i' } },
+      ];
+    }
+    const baseQuery = Expense.find(filter)
       .populate('bookingId', 'bookingNumber customerName')
       .sort({ expenseDate: -1, createdAt: -1 });
-    return { expenses };
+    const [expenses, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      Expense.countDocuments(filter),
+    ]);
+    return {
+      expenses,
+      pagination: buildPaginationMeta(page, limit, total, expenses.length),
+    };
   });
 
   app.post('/expenses', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req, reply) => {

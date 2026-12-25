@@ -5,19 +5,46 @@ import { Booking } from '../models/Booking.js';
 import { Customer } from '../models/Customer.js';
 import { requirePermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
+import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
 export async function financeRoutes(app) {
   app.get('/invoices', { preHandler: requirePermission('invoices.view') }, async (req) => {
-    const invoices = await Invoice.find({ businessId: req.businessId }).sort({ createdAt: -1 });
-    return { invoices };
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
+    const search = String(req.query?.search || '').trim();
+    const filter = { businessId: req.businessId };
+    if (search) {
+      filter.$or = [
+        { invoiceNumber: { $regex: search, $options: 'i' } },
+        { customerName: { $regex: search, $options: 'i' } },
+        { customerPhone: { $regex: search, $options: 'i' } },
+      ];
+    }
+    const baseQuery = Invoice.find(filter).sort({ createdAt: -1 });
+    const [invoices, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      Invoice.countDocuments(filter),
+    ]);
+    return {
+      invoices,
+      pagination: buildPaginationMeta(page, limit, total, invoices.length),
+    };
   });
 
   app.get('/payments', { preHandler: requirePermission('payments.view') }, async (req) => {
-    const payments = await Payment.find({ businessId: req.businessId })
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
+    const filter = { businessId: req.businessId };
+    const baseQuery = Payment.find(filter)
       .sort({ paidAt: -1 })
       .populate('customerId', 'name phone')
       .populate('bookingId', 'bookingNumber');
-    return { payments };
+    const [payments, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      Payment.countDocuments(filter),
+    ]);
+    return {
+      payments,
+      pagination: buildPaginationMeta(page, limit, total, payments.length),
+    };
   });
 
   app.post('/payments', { preHandler: requirePermission('payments.record') }, async (req, reply) => {

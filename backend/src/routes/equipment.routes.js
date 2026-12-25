@@ -9,6 +9,7 @@ import { AppError, assertFound } from '../utils/errors.js';
 import { checkAvailability } from '../utils/availability.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
 import { bulkImportEquipment, deleteEquipmentSafely, getEffectiveAttributes, resolveUniqueAssetCode } from '../utils/equipmentImport.js';
+import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
 const equipmentSchema = z.object({
   name: z.string().optional().default(''),
@@ -168,12 +169,24 @@ function sanitizeCustomFields(customFields = []) {
 export async function equipmentRoutes(app) {
   app.get('/equipment', { preHandler: requirePermission('equipment.view') }, async (req) => {
     const { category, search, branchId } = req.query;
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
     const filter = { businessId: req.businessId, status: { $ne: 'archived' } };
     if (category) filter.categorySlug = category;
     if (branchId && branchId !== 'all') filter.branchId = branchId;
-    if (search) filter.name = { $regex: search, $options: 'i' };
+    if (search) {
+      filter.$or = [
+        { name: { $regex: search, $options: 'i' } },
+        { brand: { $regex: search, $options: 'i' } },
+        { model: { $regex: search, $options: 'i' } },
+        { categorySlug: { $regex: search, $options: 'i' } },
+      ];
+    }
 
-    const items = await Equipment.find(filter).populate('branchId', 'name town').sort({ createdAt: -1 });
+    const baseQuery = Equipment.find(filter).populate('branchId', 'name town').sort({ createdAt: -1 });
+    const [items, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      Equipment.countDocuments(filter),
+    ]);
     const [assets, activeBookings, openMaint] = await Promise.all([
       EquipmentAsset.find({
         businessId: req.businessId,
@@ -214,6 +227,7 @@ export async function equipmentRoutes(app) {
     }
 
     return {
+      pagination: buildPaginationMeta(page, limit, total, items.length),
       equipment: items.map((item) => {
         const eqAssets = assetsByEquip.get(String(item._id)) || [];
         const bookedQty = bookedQtyByEquip.get(String(item._id)) || 0;

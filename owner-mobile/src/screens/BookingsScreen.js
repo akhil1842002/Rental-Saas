@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   ActivityIndicator,
@@ -61,29 +61,60 @@ function getBookingStatusStyle(status, themeColors) {
 export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, onMutated }) {
   const { business, can, isOwner, t, themeColors, fs } = useAuth();
   const { showAlert, showConfirm } = usePopup();
+  const getRangeForPreset = (preset) => {
+    const now = new Date();
+    const today = toYMD(now);
+    if (preset === 'today') return { from: today, to: today };
+    if (preset === 'week') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 6);
+      return { from: toYMD(start), to: today };
+    }
+    if (preset === 'month') {
+      const first = new Date(now.getFullYear(), now.getMonth(), 1);
+      const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      return { from: toYMD(first), to: toYMD(last) };
+    }
+    return { from: '', to: '' };
+  };
+
   const [bookings, setBookings] = useState([]);
   const [categoryMap, setCategoryMap] = useState({});
   const [status, setStatus] = useState('all');
-  const [fromDate, setFromDate] = useState(() => toYMD(new Date()));
-  const [toDate, setToDate] = useState(() => toYMD(new Date()));
+  const [dateMode, setDateMode] = useState('month');
+  const [fromDate, setFromDate] = useState(() => getRangeForPreset('month').from);
+  const [toDate, setToDate] = useState(() => getRangeForPreset('month').to);
   const [search, setSearch] = useState('');
 
   useEffect(() => {
     if (!filterRequest) return;
     if (filterRequest.status) setStatus(filterRequest.status);
     if (filterRequest.dateRange === 'all') {
+      setDateMode('all');
       setFromDate('');
       setToDate('');
     }
   }, [filterRequest]);
   const [refreshing, setRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [bkPagination, setBkPagination] = useState({ page: 1, total: 0, hasMore: false });
+  const bkPageRef = useRef(1);
+  bkPageRef.current = bkPagination?.page || 1;
 
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const hasRunningHourly = bookings.some(
+    (b) =>
+      ['active', 'dispatched'].includes(b.status) &&
+      b.dispatchInfo?.dispatchedAt &&
+      !b.dispatchInfo?.isTimerPaused &&
+      (b.items || []).some((it) => it.rentalUnit === 'hour')
+  );
   useEffect(() => {
+    if (!hasRunningHourly) return undefined;
     const timer = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [hasRunningHourly]);
 
   const formatTime12 = (dt) => {
     const d = dt ? new Date(dt) : new Date();
@@ -542,11 +573,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     });
   };
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setRefreshing(true);
+  const load = useCallback(async (silent = false, targetPage = 1, append = false) => {
+    if (!silent && !append) setRefreshing(true);
+    if (append) setLoadingMore(true);
     try {
       const apiStatus = status === 'upcoming' ? 'confirmed' : status;
-      const params = { status: apiStatus, search };
+      const params = { status: apiStatus, search, page: targetPage, limit: 20 };
       if (status !== 'upcoming') {
         if (fromDate) params.fromDate = fromDate;
         if (toDate) params.toDate = toDate;
@@ -573,12 +605,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           })
           .sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
       }
-      setBookings(list);
+      setBookings((prev) => (append ? [...prev, ...list] : list));
+      if (res.data?.pagination) {
+        setBkPagination(res.data.pagination);
+      } else {
+        setBkPagination({ page: targetPage, total: list.length, hasMore: false });
+      }
     } catch {
       // ignore silent poll errors
     } finally {
       setInitialLoading(false);
-      if (!silent) setRefreshing(false);
+      if (!silent && !append) setRefreshing(false);
+      if (append) setLoadingMore(false);
     }
   }, [status, fromDate, toDate, search]);
 
@@ -588,8 +626,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   useFocusEffect(
     useCallback(() => {
-      load(true);
-      const timer = setInterval(() => load(true), 15000);
+      load(true, 1, false);
+      const timer = setInterval(() => {
+        if (bkPageRef.current <= 1) load(true, 1, false);
+      }, 15000);
       return () => {
         clearInterval(timer);
         setDetailData(null);
@@ -818,59 +858,73 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         ))}
       </ScrollView>
 
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 6, gap: 8 }}>
-        <DatePickerField
-          value={fromDate}
-          onChange={(v) => {
-            setFromDate(v);
-            if (toDate && v > toDate) setToDate(v);
-          }}
-          themeColors={themeColors}
-          style={{ flex: 1 }}
-        />
-        <DatePickerField
-          value={toDate}
-          onChange={(v) => {
-            if (fromDate && v < fromDate) {
-              showAlert({ title: 'Invalid Date Range', message: 'To date cannot be before From date', type: 'error' });
-              return;
-            }
-            setToDate(v);
-          }}
-          themeColors={themeColors}
-          style={{ flex: 1 }}
-        />
-        <TouchableOpacity
-          onPress={() => {
-            const today = toYMD(new Date());
-            if (fromDate === today && toDate === today) {
-              setFromDate('');
-              setToDate('');
-            } else {
-              setFromDate(today);
-              setToDate(today);
-            }
-          }}
-          style={[
-            styles.chip,
-            {
-              backgroundColor: fromDate === toYMD(new Date()) && toDate === toYMD(new Date()) ? themeColors.secondary : themeColors.card,
-              borderColor: fromDate === toYMD(new Date()) && toDate === toYMD(new Date()) ? themeColors.secondary : themeColors.border,
-              marginRight: 0,
-              paddingVertical: 11,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.chipText,
-              { color: fromDate === toYMD(new Date()) && toDate === toYMD(new Date()) ? '#fff' : themeColors.textMuted },
-            ]}
-          >
-            {fromDate === toYMD(new Date()) && toDate === toYMD(new Date()) ? 'ALL' : 'TODAY'}
-          </Text>
-        </TouchableOpacity>
-      </View>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={[styles.filterRow, { marginBottom: dateMode === 'custom' ? 6 : 8 }]}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 2, gap: 8, alignItems: 'center' }}
+      >
+        {[
+          { key: 'month', label: 'This Month' },
+          { key: 'today', label: 'Today' },
+          { key: 'week', label: '7 Days' },
+          { key: 'all', label: 'All' },
+          { key: 'custom', label: 'Custom Date' },
+        ].map((dm) => {
+          const active = dateMode === dm.key;
+          return (
+            <TouchableOpacity
+              key={dm.key}
+              onPress={() => {
+                setDateMode(dm.key);
+                if (dm.key !== 'custom') {
+                  const r = getRangeForPreset(dm.key);
+                  setFromDate(r.from);
+                  setToDate(r.to);
+                }
+              }}
+              style={[
+                styles.chip,
+                {
+                  marginRight: 0,
+                  backgroundColor: active ? themeColors.secondary : themeColors.card,
+                  borderColor: active ? themeColors.secondary : themeColors.border,
+                },
+              ]}
+            >
+              <Text style={[styles.chipText, { color: active ? '#fff' : themeColors.textMuted }]}>
+                {dm.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      {dateMode === 'custom' && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 8, gap: 8 }}>
+          <DatePickerField
+            value={fromDate}
+            onChange={(v) => {
+              setFromDate(v);
+              if (toDate && v > toDate) setToDate(v);
+            }}
+            themeColors={themeColors}
+            style={{ flex: 1 }}
+          />
+          <DatePickerField
+            value={toDate}
+            onChange={(v) => {
+              if (fromDate && v < fromDate) {
+                showAlert({ title: 'Invalid Date Range', message: 'To date cannot be before From date', type: 'error' });
+                return;
+              }
+              setToDate(v);
+            }}
+            themeColors={themeColors}
+            style={{ flex: 1 }}
+          />
+        </View>
+      )}
 
       <FlatList
         data={bookings}
@@ -1062,6 +1116,26 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           </TouchableOpacity>
           );
         }}
+        ListFooterComponent={
+          bkPagination?.hasMore ? (
+            <TouchableOpacity
+              disabled={loadingMore}
+              onPress={() => load(true, (bkPagination.page || 1) + 1, true)}
+              style={{
+                marginHorizontal: 16,
+                marginVertical: 12,
+                paddingVertical: 12,
+                borderRadius: 12,
+                backgroundColor: themeColors.primaryLight,
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 13 }}>
+                {loadingMore ? 'Loading more...' : `Load More (${bookings.length} of ${bkPagination.total})`}
+              </Text>
+            </TouchableOpacity>
+          ) : null
+        }
       />
 
       {/* Dispatch Modal */}

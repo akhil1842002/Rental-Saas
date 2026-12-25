@@ -19,6 +19,7 @@ import { AppError, assertFound } from '../utils/errors.js';
 import { recordAudit } from '../utils/audit.js';
 import { createPlatformNotification } from '../utils/notifications.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
+import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
 export async function teamRoutes(app) {
   app.get('/permissions', { preHandler: requirePermission('roles.view') }, async () => {
@@ -104,11 +105,21 @@ export async function teamRoutes(app) {
   });
 
   app.get('/employees', { preHandler: requirePermission('employees.view') }, async (req) => {
-    const members = await BusinessMember.find({ businessId: req.businessId })
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
+    const filter = { businessId: req.businessId };
+    const baseQuery = BusinessMember.find(filter)
+      .sort({ isOwner: -1, createdAt: -1 })
       .populate('userId', 'name phone email status lastLoginAt')
       .populate('roleIds', 'name permissionKeys')
       .populate('branchIds', 'name town');
-    return { employees: members };
+    const [members, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      BusinessMember.countDocuments(filter),
+    ]);
+    return {
+      employees: members,
+      pagination: buildPaginationMeta(page, limit, total, members.length),
+    };
   });
 
   app.post('/employees', { preHandler: requirePermission('employees.manage') }, async (req, reply) => {
@@ -375,8 +386,25 @@ export async function teamRoutes(app) {
   });
 
   app.get('/support', { preHandler: requireAnyPermission(['support.view', 'settings.view']) }, async (req) => {
-    const tickets = await SupportTicket.find({ businessId: req.businessId }).sort({ createdAt: -1 });
-    return { tickets };
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
+    const search = String(req.query?.search || '').trim();
+    const filter = { businessId: req.businessId };
+    if (search) {
+      filter.$or = [
+        { ticketNumber: { $regex: search, $options: 'i' } },
+        { subject: { $regex: search, $options: 'i' } },
+        { description: { $regex: search, $options: 'i' } },
+      ];
+    }
+    const baseQuery = SupportTicket.find(filter).sort({ createdAt: -1 });
+    const [tickets, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      SupportTicket.countDocuments(filter),
+    ]);
+    return {
+      tickets,
+      pagination: buildPaginationMeta(page, limit, total, tickets.length),
+    };
   });
 
   app.post('/support', { preHandler: requireAnyPermission(['support.manage', 'support.view', 'settings.view']) }, async (req, reply) => {

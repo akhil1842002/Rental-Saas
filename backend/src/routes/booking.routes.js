@@ -10,6 +10,7 @@ import { AppError, assertFound } from '../utils/errors.js';
 import { checkAvailability } from '../utils/availability.js';
 import { assertActiveSubscription } from '../utils/planLimits.js';
 import { recordAudit } from '../utils/audit.js';
+import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
 const bookingItemInput = z.object({
   equipmentId: z.string(),
@@ -109,9 +110,14 @@ export async function bookingRoutes(app) {
         ],
       });
     }
-    const bookings = await Booking.find(filter)
+    const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
+    const baseQuery = Booking.find(filter)
       .sort({ createdAt: -1 })
       .populate('items.equipmentId', 'categorySlug trackingType');
+    const [bookings, total] = await Promise.all([
+      hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
+      Booking.countDocuments(filter),
+    ]);
 
     const bookingIds = bookings.map((b) => b._id);
     const expAgg = bookingIds.length
@@ -135,7 +141,10 @@ export async function bookingRoutes(app) {
       return obj;
     });
 
-    return { bookings: enrichedBookings };
+    return {
+      bookings: enrichedBookings,
+      pagination: buildPaginationMeta(page, limit, total, enrichedBookings.length),
+    };
   });
 
   app.get('/bookings/calendar', { preHandler: requirePermission('bookings.view') }, async (req) => {

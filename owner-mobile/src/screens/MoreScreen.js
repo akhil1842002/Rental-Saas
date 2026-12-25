@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import {
   ActivityIndicator,
@@ -33,6 +33,10 @@ export function MoreScreen() {
   const [maintReturnTarget, setMaintReturnTarget] = useState(null);
   const [maintReturnQty, setMaintReturnQty] = useState('1');
   const [sectionSearch, setSectionSearch] = useState('');
+  const [secPagination, setSecPagination] = useState({ page: 1, total: 0, hasMore: false });
+  const secPageRef = useRef(1);
+  secPageRef.current = secPagination?.page || 1;
+  const [loadingMoreSec, setLoadingMoreSec] = useState(false);
   const [cardOrder, setCardOrder] = useState(null);
   const [reorderMode, setReorderMode] = useState(false);
   const [selectedSwapKey, setSelectedSwapKey] = useState(null);
@@ -149,6 +153,11 @@ export function MoreScreen() {
   const [detailBranch, setDetailBranch] = useState(null);
   const [moveEqTarget, setMoveEqTarget] = useState(null);
   const [detailCust, setDetailCust] = useState(null);
+  const [custBkSearch, setCustBkSearch] = useState('');
+  const [custBkStatus, setCustBkStatus] = useState('all');
+  const [custBkLoading, setCustBkLoading] = useState(false);
+  const [custBkPagination, setCustBkPagination] = useState({ page: 1, total: 0, hasMore: false });
+  const [detailCustBooking, setDetailCustBooking] = useState(null);
   const [planPreview, setPlanPreview] = useState(null);
   const [rzpOrder, setRzpOrder] = useState(null);
   const [subBillingCycle, setSubBillingCycle] = useState('monthly');
@@ -222,45 +231,64 @@ export function MoreScreen() {
     setReport(res.data);
   };
 
-  const loadSection = async (sec, silent = false) => {
-    if (!silent) {
+  const loadSection = async (sec, silent = false, targetPage = 1, append = false, searchOverride = null) => {
+    const q = (searchOverride !== null ? searchOverride : append ? sectionSearch : '').trim();
+    if (!silent && !append) {
       setSection(sec);
-      setSectionSearch('');
+      if (searchOverride === null) setSectionSearch('');
+      setSecPagination({ page: 1, total: 0, hasMore: false });
       setSectionLoading(true);
     }
+    if (append) setLoadingMoreSec(true);
     try {
+      const pageParams = { page: targetPage, limit: 20, ...(q ? { search: q } : {}) };
       if (sec === 'customers') {
-        const res = await api.get('/customers');
-        setCustomers(res.data.customers || []);
+        const res = await api.get('/customers', { params: pageParams });
+        const list = res.data.customers || [];
+        setCustomers((prev) => (append ? [...prev, ...list] : list));
+        if (res.data?.pagination) setSecPagination(res.data.pagination);
       } else if (sec === 'maintenance') {
-        const [mRes, eRes] = await Promise.all([api.get('/maintenance'), api.get('/equipment')]);
-        setMaintenance(mRes.data.records || []);
-        const eqs = eRes.data.equipment || [];
-        setEquipmentList(eqs);
-        if (eqs[0]) setMaintForm((p) => ({ ...p, equipmentId: eqs[0]._id }));
+        const [mRes, eRes] = await Promise.all([
+          api.get('/maintenance', { params: pageParams }),
+          append ? Promise.resolve(null) : api.get('/equipment'),
+        ]);
+        const list = mRes.data.records || [];
+        setMaintenance((prev) => (append ? [...prev, ...list] : list));
+        if (mRes.data?.pagination) setSecPagination(mRes.data.pagination);
+        if (eRes) {
+          const eqs = eRes.data.equipment || [];
+          setEquipmentList(eqs);
+          if (eqs[0]) setMaintForm((p) => ({ ...p, equipmentId: eqs[0]._id }));
+        }
       } else if (sec === 'expenses') {
-        const res = await api.get('/expenses');
-        setExpenses(res.data.expenses || []);
+        const res = await api.get('/expenses', { params: pageParams });
+        const list = res.data.expenses || [];
+        setExpenses((prev) => (append ? [...prev, ...list] : list));
+        if (res.data?.pagination) setSecPagination(res.data.pagination);
       } else if (sec === 'calendar') {
         const res = await api.get('/bookings/calendar');
         setCalendar(res.data.events || []);
       } else if (sec === 'reports') {
         await loadReport(reportPeriod, reportFrom, reportTo);
       } else if (sec === 'support') {
-        const res = await api.get('/support');
-        setTickets(res.data.tickets || []);
+        const res = await api.get('/support', { params: pageParams });
+        const list = res.data.tickets || [];
+        setTickets((prev) => (append ? [...prev, ...list] : list));
+        if (res.data?.pagination) setSecPagination(res.data.pagination);
       } else if (sec === 'subscription') {
         const res = await api.get('/subscriptions/current');
         setSubData(res.data);
       } else if (sec === 'team') {
         const [eRes, rRes, bRes] = await Promise.all([
-          api.get('/employees'),
-          api.get('/roles').catch(() => ({ data: { roles: [] } })),
-          api.get('/branches').catch(() => ({ data: { branches: [] } })),
+          api.get('/employees', { params: { page: targetPage, limit: 20 } }),
+          append ? Promise.resolve(null) : api.get('/roles').catch(() => ({ data: { roles: [] } })),
+          append ? Promise.resolve(null) : api.get('/branches').catch(() => ({ data: { branches: [] } })),
         ]);
-        setEmployees(eRes.data.employees || []);
-        setRoles(rRes.data.roles || []);
-        setBranches(bRes.data.branches || []);
+        const list = eRes.data.employees || [];
+        setEmployees((prev) => (append ? [...prev, ...list] : list));
+        if (eRes.data?.pagination) setSecPagination(eRes.data.pagination);
+        if (rRes) setRoles(rRes.data.roles || []);
+        if (bRes) setBranches(bRes.data.branches || []);
       } else if (sec === 'branches') {
         const [bRes, eRes, eqRes] = await Promise.all([
           api.get('/branches'),
@@ -272,8 +300,39 @@ export function MoreScreen() {
         setEquipmentList(eqRes.data.equipment || []);
       }
     } finally {
-      setSectionLoading(false);
+      if (!silent && !append) setSectionLoading(false);
+      if (append) setLoadingMoreSec(false);
     }
+  };
+
+  useEffect(() => {
+    if (!['customers', 'maintenance', 'expenses', 'support'].includes(section)) return undefined;
+    const timer = setTimeout(() => {
+      loadSection(section, true, 1, false, sectionSearch);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [sectionSearch, section]);
+
+  const renderLoadMoreBtn = (loadedCount) => {
+    if (!secPagination?.hasMore) return null;
+    return (
+      <TouchableOpacity
+        disabled={loadingMoreSec}
+        onPress={() => loadSection(section, true, (secPagination.page || 1) + 1, true)}
+        style={{
+          marginTop: 6,
+          marginBottom: 14,
+          paddingVertical: 11,
+          borderRadius: 12,
+          backgroundColor: themeColors.primaryLight,
+          alignItems: 'center',
+        }}
+      >
+        <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 13 }}>
+          {loadingMoreSec ? 'Loading more...' : `Load More (${loadedCount} of ${secPagination.total})`}
+        </Text>
+      </TouchableOpacity>
+    );
   };
 
   const handleChangePlan = (plan, actionLabel = 'Upgrade') => {
@@ -385,19 +444,54 @@ export function MoreScreen() {
   useFocusEffect(
     useCallback(() => {
       if (['subscription', 'customers'].includes(section)) {
-        const timer = setInterval(() => loadSection(section, true), 15000);
+        const timer = setInterval(() => {
+          if (section === 'subscription' || secPageRef.current <= 1) {
+            loadSection(section, true, 1, false, sectionSearch);
+          }
+        }, 15000);
         return () => clearInterval(timer);
       }
       return undefined;
-    }, [section])
+    }, [section, sectionSearch])
   );
 
   const openCustomerDetail = async (c) => {
+    setCustBkSearch('');
+    setCustBkStatus('all');
+    setCustBkPagination({ page: 1, total: c.totalBookings || 0, hasMore: false });
     try {
-      const res = await api.get(`/customers/${c._id}`);
+      const res = await api.get(`/customers/${c._id}`, { params: { page: 1, limit: 20 } });
       setDetailCust(res.data);
+      if (res.data?.pagination) setCustBkPagination(res.data.pagination);
     } catch {
       setDetailCust({ customer: c, bookings: [] });
+    }
+  };
+
+  const fetchCustomerBookings = async (custId, { page = 1, append = false, search = custBkSearch, status = custBkStatus } = {}) => {
+    if (!custId) return;
+    setCustBkLoading(true);
+    try {
+      const res = await api.get(`/customers/${custId}`, {
+        params: { page, limit: 20, search: search.trim(), status },
+      });
+      const nextBookings = res.data?.bookings || [];
+      setDetailCust((prev) => ({
+        customer: res.data?.customer || prev?.customer,
+        bookings: append ? [...(prev?.bookings || []), ...nextBookings] : nextBookings,
+      }));
+      if (res.data?.pagination) setCustBkPagination(res.data.pagination);
+    } catch {} finally {
+      setCustBkLoading(false);
+    }
+  };
+
+  const openCustBookingDetail = async (bk) => {
+    try {
+      const res = await api.get(`/bookings/${bk._id}`);
+      setDetailCustBooking(res.data?.booking || bk);
+    } catch {
+      setDetailCustBooking(bk);
     }
   };
 
@@ -724,6 +818,7 @@ export function MoreScreen() {
                   )}
                 </TouchableOpacity>
               ))}
+              {renderLoadMoreBtn(customers.length)}
             </>
             );
           })()}
@@ -787,6 +882,7 @@ export function MoreScreen() {
                   )}
                 </TouchableOpacity>
               ))}
+              {renderLoadMoreBtn(maintenance.length)}
             </>
             );
           })()}
@@ -892,6 +988,7 @@ export function MoreScreen() {
                     </TouchableOpacity>
                   ))
                 )}
+                {renderLoadMoreBtn(expenses.length)}
               </>
             );
           })()}
@@ -1710,6 +1807,7 @@ export function MoreScreen() {
                   )}
                 </View>
               )))}
+              {teamTab === 'staff' && renderLoadMoreBtn(employees.length)}
             </>
           )}
 
@@ -1856,6 +1954,7 @@ export function MoreScreen() {
                   </View>
                 </TouchableOpacity>
               ))}
+              {renderLoadMoreBtn(tickets.length)}
             </>
             );
           })()}
@@ -3133,7 +3232,7 @@ export function MoreScreen() {
                       { label: 'Mobile Number', value: phone || '-' },
                       { label: 'Town / Area', value: cust.town || '-' },
                       { label: 'Outstanding Due', value: formatINR(cust.outstandingPaise) },
-                      { label: 'Total Bookings', value: String(cBookings.length) },
+                      { label: 'Total Bookings', value: String(custBkPagination?.total ?? cust.totalBookings ?? cBookings.length) },
                     ].map((r, idx, arr) => (
                       <View
                         key={r.label}
@@ -3176,13 +3275,67 @@ export function MoreScreen() {
                   )}
 
                   <View style={cardStyle}>
-                    <Text style={{ fontSize: 12, fontWeight: '800', color: themeColors.textMuted, marginBottom: 8 }}>
-                      RECENT BOOKINGS ({cBookings.length})
-                    </Text>
+                    <View style={[styles.rowBetween, { marginBottom: 8 }]}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: themeColors.textMuted }}>
+                        BOOKING HISTORY ({custBkPagination?.total ?? cBookings.length})
+                      </Text>
+                      {custBkLoading && <ActivityIndicator size="small" color={themeColors.primary} />}
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                      <TextInput
+                        style={[inputStyle, { flex: 1, marginBottom: 0, paddingVertical: 8, fontSize: 13 }]}
+                        placeholderTextColor={themeColors.textMuted}
+                        placeholder="Search booking # or item..."
+                        value={custBkSearch}
+                        onChangeText={setCustBkSearch}
+                        onSubmitEditing={() => fetchCustomerBookings(cust._id, { page: 1, append: false, search: custBkSearch, status: custBkStatus })}
+                      />
+                      <TouchableOpacity
+                        onPress={() => fetchCustomerBookings(cust._id, { page: 1, append: false, search: custBkSearch, status: custBkStatus })}
+                        style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, backgroundColor: themeColors.primary }}
+                      >
+                        <Ionicons name="search" size={16} color="#fff" />
+                      </TouchableOpacity>
+                    </View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        {[
+                          { key: 'all', label: 'All' },
+                          { key: 'active', label: 'Active' },
+                          { key: 'unpaid', label: 'Unpaid' },
+                          { key: 'completed', label: 'Completed' },
+                          { key: 'cancelled', label: 'Cancelled' },
+                        ].map((st) => {
+                          const active = custBkStatus === st.key;
+                          return (
+                            <TouchableOpacity
+                              key={st.key}
+                              onPress={() => {
+                                setCustBkStatus(st.key);
+                                fetchCustomerBookings(cust._id, { page: 1, append: false, search: custBkSearch, status: st.key });
+                              }}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 14,
+                                borderWidth: 1,
+                                backgroundColor: active ? themeColors.primary : themeColors.bg,
+                                borderColor: active ? themeColors.primary : themeColors.border,
+                              }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#fff' : themeColors.textMuted }}>
+                                {st.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </ScrollView>
                     {cBookings.length === 0 ? (
-                      <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>No bookings yet.</Text>
+                      <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>No matching bookings found.</Text>
                     ) : (
-                      cBookings.map((bk) => {
+                      <>
+                      {cBookings.map((bk) => {
                         const st = (bk.status || '').toLowerCase();
                         const stColor =
                           st === 'completed'
@@ -3194,13 +3347,17 @@ export function MoreScreen() {
                             : st === 'confirmed'
                             ? themeColors.secondary
                             : themeColors.primary;
+                        const itemSummary = (bk.items || []).map((it) => `${it.equipmentName} × ${it.quantity}`).join(', ');
+                        const bal = bk.pricing?.balancePaise || 0;
                         return (
-                          <View
+                          <TouchableOpacity
                             key={bk._id}
+                            activeOpacity={0.8}
+                            onPress={() => openCustBookingDetail(bk)}
                             style={[
                               styles.rowBetween,
                               {
-                                paddingVertical: 8,
+                                paddingVertical: 9,
                                 paddingHorizontal: 10,
                                 marginBottom: 6,
                                 borderRadius: 10,
@@ -3221,21 +3378,109 @@ export function MoreScreen() {
                                   </Text>
                                 </View>
                               </View>
+                              {!!itemSummary && (
+                                <Text style={{ color: themeColors.text, fontSize: 11, fontWeight: '600', marginTop: 2 }} numberOfLines={1}>
+                                  {itemSummary}
+                                </Text>
+                              )}
                               <Text style={{ color: themeColors.textMuted, fontSize: 11, marginTop: 2 }}>
                                 {formatDate(bk.startDate)} → {formatDate(bk.endDate)}
                               </Text>
                             </View>
-                            <Text style={{ color: stColor, fontWeight: '800', fontSize: 13 }}>
-                              {formatINR(bk.pricing?.totalAmountPaise)}
-                            </Text>
-                          </View>
+                            <View style={{ alignItems: 'flex-end' }}>
+                              <Text style={{ color: stColor, fontWeight: '800', fontSize: 13 }}>
+                                {formatINR(bk.pricing?.totalAmountPaise)}
+                              </Text>
+                              {bal > 0 && (
+                                <Text style={{ color: themeColors.danger, fontSize: 10, fontWeight: '700', marginTop: 1 }}>
+                                  Due: {formatINR(bal)}
+                                </Text>
+                              )}
+                            </View>
+                          </TouchableOpacity>
                         );
-                      })
+                      })}
+                      {custBkPagination?.hasMore && (
+                        <TouchableOpacity
+                          disabled={custBkLoading}
+                          onPress={() =>
+                            fetchCustomerBookings(cust._id, {
+                              page: (custBkPagination?.page || 1) + 1,
+                              append: true,
+                              search: custBkSearch,
+                              status: custBkStatus,
+                            })
+                          }
+                          style={{
+                            marginTop: 6,
+                            paddingVertical: 10,
+                            borderRadius: 10,
+                            backgroundColor: themeColors.primaryLight,
+                            alignItems: 'center',
+                          }}
+                        >
+                          <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 12 }}>
+                            {custBkLoading ? 'Loading...' : `Load More (${cBookings.length} of ${custBkPagination.total})`}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      </>
                     )}
                   </View>
                   </ScrollView>
               );
             })()}
+          </View>
+        </Modal>
+
+        {/* Customer Booking Detail Modal */}
+        <Modal visible={!!detailCustBooking} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetailCustBooking(null)}>
+          <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
+            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]}>
+                {detailCustBooking?.bookingNumber || 'Booking Details'}
+              </Text>
+              <TouchableOpacity onPress={() => setDetailCustBooking(null)}>
+                <Ionicons name="close" size={26} color={themeColors.text} />
+              </TouchableOpacity>
+            </View>
+            {detailCustBooking && (
+              <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+                <View style={cardStyle}>
+                  <Text style={[styles.itemTitle, { color: themeColors.text, fontSize: 15, marginBottom: 6 }]}>
+                    {detailCustBooking.customerName} • {detailCustBooking.customerPhone}
+                  </Text>
+                  <Text style={{ color: themeColors.textMuted, fontSize: 12, marginBottom: 8 }}>
+                    {formatDateTime(detailCustBooking.startDate)} → {formatDateTime(detailCustBooking.endDate)}
+                  </Text>
+                  {(detailCustBooking.items || []).map((it, idx) => (
+                    <View key={idx} style={[styles.rowBetween, { paddingVertical: 6, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
+                      <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '600', flex: 1 }}>
+                        {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''} × {it.quantity} ({it.duration} {it.rentalUnit})
+                      </Text>
+                      <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '700' }}>
+                        {formatINR(it.lineTotalPaise)}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                <View style={cardStyle}>
+                  {[
+                    { label: 'Rental Subtotal', val: formatINR(detailCustBooking.pricing?.rentalSubtotalPaise) },
+                    ...(detailCustBooking.pricing?.discountPaise > 0 ? [{ label: 'Discount', val: `-${formatINR(detailCustBooking.pricing.discountPaise)}`, color: themeColors.warning }] : []),
+                    ...(detailCustBooking.pricing?.extraChargesPaise > 0 ? [{ label: 'Extra / Damage / Late', val: formatINR(detailCustBooking.pricing.extraChargesPaise) }] : []),
+                    { label: 'Total Bill', val: formatINR(detailCustBooking.pricing?.totalAmountPaise), bold: true },
+                    { label: 'Total Paid', val: formatINR(detailCustBooking.pricing?.paidAmountPaise), color: themeColors.success },
+                    { label: 'Balance Due', val: formatINR(detailCustBooking.pricing?.balancePaise), color: (detailCustBooking.pricing?.balancePaise || 0) > 0 ? themeColors.danger : themeColors.success, bold: true },
+                  ].map((r, i) => (
+                    <View key={i} style={[styles.rowBetween, { paddingVertical: 6, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: themeColors.border }]}>
+                      <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>{r.label}</Text>
+                      <Text style={{ color: r.color || themeColors.text, fontSize: 13, fontWeight: r.bold ? '800' : '600' }}>{r.val}</Text>
+                    </View>
+                  ))}
+                </View>
+              </ScrollView>
+            )}
           </View>
         </Modal>
 

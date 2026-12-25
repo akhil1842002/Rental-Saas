@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   ActivityIndicator,
@@ -92,42 +92,66 @@ export function EquipmentScreen({ refreshKey }) {
   const [newCustomLabel, setNewCustomLabel] = useState('');
   const [newCustomValue, setNewCustomValue] = useState('');
   const [errors, setErrors] = useState({});
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [eqPagination, setEqPagination] = useState({ page: 1, total: 0, hasMore: false });
+  const eqPageRef = useRef(1);
+  eqPageRef.current = eqPagination?.page || 1;
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setRefreshing(true);
+  const load = useCallback(async (silent = false, targetPage = 1, append = false) => {
+    if (!silent && !append) setRefreshing(true);
+    if (append) setLoadingMore(true);
     try {
+      const params = {
+        page: targetPage,
+        limit: 20,
+        ...(branchFilter !== 'all' ? { branchId: branchFilter } : {}),
+        ...(search.trim() ? { search: search.trim() } : {}),
+      };
       const [eqRes, catRes, brRes] = await Promise.all([
-        api.get('/equipment', { params: branchFilter !== 'all' ? { branchId: branchFilter } : {} }),
-        api.get('/categories'),
-        api.get('/branches').catch(() => ({ data: { branches: [] } })),
+        api.get('/equipment', { params }),
+        append ? Promise.resolve(null) : api.get('/categories'),
+        append ? Promise.resolve(null) : api.get('/branches').catch(() => ({ data: { branches: [] } })),
       ]);
-      setItems(eqRes.data.equipment || []);
-      const cats = catRes.data.categories || [];
-      setCategories(cats);
-      if (cats[0]) {
-        setCategorySlug((prev) => (cats.find((c) => c.slug === prev) ? prev : cats[0].slug));
+      const nextList = eqRes.data.equipment || [];
+      setItems((prev) => (append ? [...prev, ...nextList] : nextList));
+      if (eqRes.data?.pagination) {
+        setEqPagination(eqRes.data.pagination);
+      } else {
+        setEqPagination({ page: targetPage, total: nextList.length, hasMore: false });
       }
-      const brs = brRes.data.branches || [];
-      setBranches(brs);
-      if (brs[0]) {
-        setBranchId((prev) => prev || brs[0]._id);
+      if (catRes) {
+        const cats = catRes.data.categories || [];
+        setCategories(cats);
+        if (cats[0]) {
+          setCategorySlug((prev) => (cats.find((c) => c.slug === prev) ? prev : cats[0].slug));
+        }
+      }
+      if (brRes) {
+        const brs = brRes.data.branches || [];
+        setBranches(brs);
+        if (brs[0]) {
+          setBranchId((prev) => prev || brs[0]._id);
+        }
       }
     } catch {
       // ignore silent poll errors
     } finally {
       setInitialLoading(false);
-      if (!silent) setRefreshing(false);
+      if (!silent && !append) setRefreshing(false);
+      if (append) setLoadingMore(false);
     }
-  }, [branchFilter]);
+  }, [branchFilter, search]);
 
   useEffect(() => {
-    load(true);
+    const timer = setTimeout(() => load(true, 1, false), search.trim() ? 300 : 0);
+    return () => clearTimeout(timer);
   }, [load, refreshKey]);
 
   useFocusEffect(
     useCallback(() => {
-      load(true);
-      const timer = setInterval(() => load(true), 15000);
+      const timer = setInterval(() => {
+        if (eqPageRef.current <= 1) load(true, 1, false);
+      }, 15000);
       return () => {
         clearInterval(timer);
       };
@@ -1347,6 +1371,26 @@ export function EquipmentScreen({ refreshKey }) {
               </Text>
             </View>
           )
+        }
+        ListFooterComponent={
+          eqPagination?.hasMore ? (
+            <TouchableOpacity
+              disabled={loadingMore}
+              onPress={() => load(true, (eqPagination.page || 1) + 1, true)}
+              style={{
+                marginHorizontal: 14,
+                marginVertical: 12,
+                paddingVertical: 12,
+                borderRadius: 12,
+                backgroundColor: themeColors.primaryLight,
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: themeColors.primary, fontWeight: '800', fontSize: 13 }}>
+                {loadingMore ? 'Loading more...' : `Load More (${items.length} of ${eqPagination.total})`}
+              </Text>
+            </TouchableOpacity>
+          ) : null
         }
         renderItem={({ item: eq }) => {
           const eqCategory = categories.find((c) => c.slug === eq.categorySlug);

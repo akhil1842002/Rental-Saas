@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { renderLabelWithStar } from './ReqStar';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -110,7 +111,7 @@ export function DatePickerField({
 
   return (
     <View style={style}>
-      {!!label && <Text style={[styles.label, { color: themeColors.text }]}>{label}</Text>}
+      {!!label && <Text style={[styles.label, { color: themeColors.text }]}>{renderLabelWithStar(label)}</Text>}
       <TouchableOpacity
         onPress={() => setOpen(true)}
         style={[

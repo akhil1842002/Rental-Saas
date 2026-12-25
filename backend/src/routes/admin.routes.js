@@ -554,7 +554,7 @@ export async function adminRoutes(app) {
         isActive: z.boolean().default(true),
         requiresMeterFuel: z.boolean().default(false),
         enabledRentalUnits: z
-          .array(z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom']))
+          .array(z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom']))
           .default(['day', 'hour']),
         subcategories: z.array(z.any()).default([]),
         attributes: z.array(z.any()).default([]),
@@ -751,8 +751,8 @@ export async function adminRoutes(app) {
       const [equipment, branches, categories, staffMembers, subscriptions, allBookings] = await Promise.all([
         businessIds.length
           ? Equipment.find({ businessId: { $in: businessIds }, status: { $ne: 'archived' } })
-              .populate('branchId', 'name town')
-              .sort({ createdAt: -1 })
+            .populate('branchId', 'name town')
+            .sort({ createdAt: -1 })
           : [],
         businessIds.length
           ? Branch.find({ businessId: { $in: businessIds } }).sort({ name: 1 })
@@ -760,18 +760,18 @@ export async function adminRoutes(app) {
         Category.find({}).select('slug name attributes'),
         businessIds.length
           ? BusinessMember.find({ businessId: { $in: businessIds } })
-              .populate('userId', 'name phone email status lastLoginAt userType')
-              .populate('roleIds', 'name key')
-              .sort({ isOwner: -1, createdAt: 1 })
+            .populate('userId', 'name phone email status lastLoginAt userType')
+            .populate('roleIds', 'name key')
+            .sort({ isOwner: -1, createdAt: 1 })
           : [],
         businessIds.length
           ? Subscription.find({ businessId: { $in: businessIds } }).populate('planId', 'name monthlyPricePaise')
           : [],
         businessIds.length
           ? Booking.find({ businessId: { $in: businessIds } })
-              .populate('customerId', 'name phone')
-              .sort({ createdAt: -1 })
-              .limit(100)
+            .populate('customerId', 'name phone')
+            .sort({ createdAt: -1 })
+            .limit(100)
           : [],
       ]);
 
@@ -1005,9 +1005,9 @@ export async function adminRoutes(app) {
       const inRangeSubscriptions =
         start && end
           ? subscriptions.filter((s) => {
-              const dt = new Date(s.startDate || s.createdAt).getTime();
-              return dt >= start.getTime() && dt <= end.getTime();
-            })
+            const dt = new Date(s.startDate || s.createdAt).getTime();
+            return dt >= start.getTime() && dt <= end.getTime();
+          })
           : subscriptions;
 
       let grossCollectedPaise = 0;
@@ -1681,10 +1681,10 @@ export async function adminRoutes(app) {
         rawTracking.includes('bulk') || rawTracking === 'quantity'
           ? 'quantity'
           : rawTracking.includes('individual') || rawTracking === 'serialized'
-          ? 'serialized'
-          : Number(filteredAttributes.totalQuantity || 0) > 1
-          ? 'quantity'
-          : 'serialized';
+            ? 'serialized'
+            : Number(filteredAttributes.totalQuantity || 0) > 1
+              ? 'quantity'
+              : 'serialized';
 
       const totalQuantity = Math.max(1, Number(filteredAttributes.totalQuantity || 1) || 1);
       const cleanedCustomFields = (body.customFields || [])
@@ -1704,10 +1704,10 @@ export async function adminRoutes(app) {
       const resolvedAssetCode =
         trackingType === 'serialized'
           ? await resolveUniqueAssetCode({
-              businessId: business._id,
-              explicitCode,
-              baseName: resolvedName,
-            })
+            businessId: business._id,
+            explicitCode,
+            baseName: resolvedName,
+          })
           : '';
 
       const equipment = await Equipment.create({

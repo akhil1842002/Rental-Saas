@@ -7,7 +7,7 @@ const invoiceSchema = new mongoose.Schema(
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: true },
     customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', required: true },
     customerName: { type: String, required: true },
-    customerPhone: { type: String, required: true },
+    customerPhone: { type: String, default: '' },
     issueDate: { type: Date, default: Date.now },
     dueDate: { type: Date },
     subtotalPaise: { type: Number, required: true },

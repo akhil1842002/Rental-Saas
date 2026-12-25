@@ -27,7 +27,7 @@ const equipmentSchema = new mongoose.Schema(
     },
     defaultUnit: {
       type: String,
-      enum: ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom'],
+      enum: ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom'],
       default: 'day',
     },
     securityDepositPaise: { type: Number, default: 0 },

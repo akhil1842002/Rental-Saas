@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ReqStar } from '../components/ReqStar';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   ActivityIndicator,
@@ -33,6 +34,7 @@ const UNIT_RATE_META = {
   month: { attrKey: 'monthlyRate', rateKey: 'monthlyPaise', label: 'Monthly Rental Rate (₹)', placeholder: 'e.g. 20000' },
   acre: { attrKey: 'perAcreRate', rateKey: 'acrePaise', label: 'Per Acre Rate (₹)', placeholder: 'e.g. 800' },
   quantity: { attrKey: 'quantityRate', rateKey: 'quantityPaise', label: 'Per Unit / Day Rate (₹)', placeholder: 'e.g. 50' },
+  fixed: { attrKey: 'customRate', rateKey: 'customPaise', label: 'Load / Fixed Rate (₹)', placeholder: 'e.g. 1500' },
   custom: { attrKey: 'customRate', rateKey: 'customPaise', label: 'Custom Unit Rate (₹)', placeholder: 'e.g. 500' },
 };
 
@@ -72,6 +74,7 @@ export function EquipmentScreen({ refreshKey }) {
   const [branchPickerTarget, setBranchPickerTarget] = useState(null);
   const [branchSearch, setBranchSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
   const [detailTarget, setDetailTarget] = useState(null);
   const [editTarget, setEditTarget] = useState(null);
   const [editForm, setEditForm] = useState({ branchId: '', subcategorySlug: '', defaultUnit: 'day' });
@@ -458,9 +461,9 @@ export function EquipmentScreen({ refreshKey }) {
           setEditTarget((prev) =>
             prev
               ? {
-                  ...prev,
-                  assets: (prev.assets || []).map((a) => (a._id === editingAssetId ? updatedAsset : a)),
-                }
+                ...prev,
+                assets: (prev.assets || []).map((a) => (a._id === editingAssetId ? updatedAsset : a)),
+              }
               : prev
           );
         }
@@ -574,7 +577,13 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const renderUnitAndRateSelector = (category, currentUnit, onSelectUnit, values, setValues, errorMsg, onClearError) => {
-    const units = category?.enabledRentalUnits?.length ? category.enabledRentalUnits : ['day'];
+    const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom', 'fixed'];
+    const rawUnits = category?.enabledRentalUnits?.length ? category.enabledRentalUnits : ['day'];
+    const units = Array.from(new Set([...rawUnits, 'fixed'])).sort((a, b) => {
+      const ia = UNIT_ORDER.indexOf(a);
+      const ib = UNIT_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
     const activeUnit = units.includes(currentUnit) ? currentUnit : units[0];
     const meta = UNIT_RATE_META[activeUnit] || UNIT_RATE_META.day;
     const rateVal = values?.[meta.attrKey];
@@ -617,14 +626,14 @@ export function EquipmentScreen({ refreshKey }) {
                 }}
               >
                 <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13, textTransform: 'capitalize' }}>
-                  {u}{hasRate && !active ? ' ✓' : ''}
+                  {u === 'fixed' ? 'Load / Fixed' : u}{hasRate && !active ? ' ✓' : ''}
                 </Text>
               </TouchableOpacity>
             );
           })}
         </View>
         <View style={{ marginTop: 12 }}>
-          <Text style={[styles.sectionLabel, { color: themeColors.text }]}>{meta.label} *</Text>
+          <Text style={[styles.sectionLabel, { color: themeColors.text }]}>{meta.label}<ReqStar /></Text>
           <TextInput
             style={[
               styles.input,
@@ -670,7 +679,7 @@ export function EquipmentScreen({ refreshKey }) {
             return (
               <View key={attr.key} style={styles.switchRow}>
                 <Text style={[styles.switchLabel, { color: themeColors.text }]}>
-                  {attr.label}{attr.required ? ' *' : ''}
+                  {attr.label}{attr.required && <ReqStar />}
                 </Text>
                 <Switch
                   value={!!val}
@@ -687,7 +696,7 @@ export function EquipmentScreen({ refreshKey }) {
             return (
               <View key={attr.key} style={{ marginBottom: 14 }}>
                 <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
-                  {attr.label}{attr.required ? ' *' : ''}
+                  {attr.label}{attr.required && <ReqStar />}
                 </Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                   {attr.options.map((opt) => (
@@ -725,7 +734,7 @@ export function EquipmentScreen({ refreshKey }) {
             return (
               <View key={attr.key} style={{ marginBottom: 14 }}>
                 <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
-                  {attr.label}{attr.required ? ' *' : ''}
+                  {attr.label}{attr.required && <ReqStar />}
                 </Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                   {attr.options.map((opt) => {
@@ -768,7 +777,7 @@ export function EquipmentScreen({ refreshKey }) {
             return (
               <DatePickerField
                 key={attr.key}
-                label={`${attr.label}${attr.required ? ' *' : ''}`}
+                label={`${attr.label}${attr.required && <ReqStar />}`}
                 value={val ? String(val) : ''}
                 onChange={(v) => {
                   setFieldErrors({ ...fieldErrors, [errKey]: '' });
@@ -787,7 +796,7 @@ export function EquipmentScreen({ refreshKey }) {
                   ? attr.label.replace(/\s*\(₹\)/g, '')
                   : attr.label)}
                 {attr.unit ? ` (${attr.unit})` : ''}
-                {attr.required ? ' *' : ''}
+                {attr.required && <ReqStar />}
               </Text>
               <TextInput
                 style={[
@@ -801,8 +810,8 @@ export function EquipmentScreen({ refreshKey }) {
                   attr.type === 'number'
                     ? 'numeric'
                     : attr.type === 'decimal'
-                    ? 'decimal-pad'
-                    : 'default'
+                      ? 'decimal-pad'
+                      : 'default'
                 }
                 value={val !== undefined ? String(val) : ''}
                 onChangeText={(v) => {
@@ -1216,125 +1225,227 @@ export function EquipmentScreen({ refreshKey }) {
         </View>
       )}
 
-      <View style={{ paddingHorizontal: 16, marginTop: 10 }}>
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            backgroundColor: themeColors.card,
-            borderColor: themeColors.border,
-            borderWidth: 1,
-            borderRadius: 12,
-            paddingHorizontal: 12,
-            height: 44,
-          }}
-        >
-          <Ionicons name="search" size={18} color={themeColors.textMuted} style={{ marginRight: 8 }} />
-          <TextInput
-            style={{ flex: 1, color: themeColors.text, fontSize: fs(14) }}
-            placeholder="Search equipment, brand, asset code..."
-            placeholderTextColor={themeColors.textMuted}
-            value={search}
-            onChangeText={setSearch}
-          />
-          {!!search && (
-            <TouchableOpacity onPress={() => setSearch('')}>
-              <Ionicons name="close-circle" size={18} color={themeColors.textMuted} />
-            </TouchableOpacity>
-          )}
-        </View>
-      </View>
-
-      {branches.length > 0 && (
-        <View style={{ paddingHorizontal: 16, marginTop: 8 }}>
-          <TouchableOpacity
-            onPress={() => {
-              setBranchSearch('');
-              setBranchPickerTarget('filter');
-            }}
+      <View style={{ paddingHorizontal: 16, marginTop: 10, marginBottom: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View
             style={{
+              flex: 1,
               flexDirection: 'row',
               alignItems: 'center',
-              justifyContent: 'space-between',
               backgroundColor: themeColors.card,
-              borderColor: branchFilter !== 'all' ? themeColors.primary : themeColors.border,
+              borderColor: themeColors.border,
               borderWidth: 1,
               borderRadius: 12,
               paddingHorizontal: 12,
-              height: 42,
+              height: 44,
             }}
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 8 }}>
-              <Ionicons
-                name="business-outline"
-                size={17}
-                color={branchFilter !== 'all' ? themeColors.primary : themeColors.textMuted}
-              />
-              <Text
+            <Ionicons name="search" size={18} color={themeColors.textMuted} style={{ marginRight: 8 }} />
+            <TextInput
+              style={{ flex: 1, color: themeColors.text, fontSize: fs(14) }}
+              placeholder="Search equipment, brand, asset code..."
+              placeholderTextColor={themeColors.textMuted}
+              value={search}
+              onChangeText={setSearch}
+            />
+            {!!search && (
+              <TouchableOpacity onPress={() => setSearch('')}>
+                <Ionicons name="close-circle" size={18} color={themeColors.textMuted} />
+              </TouchableOpacity>
+            )}
+          </View>
+          <TouchableOpacity
+            onPress={() => setFilterModalOpen(true)}
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 12,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: (statusFilter !== 'all' || branchFilter !== 'all') ? themeColors.primaryLight : themeColors.card,
+              borderWidth: 1,
+              borderColor: (statusFilter !== 'all' || branchFilter !== 'all') ? themeColors.primary : themeColors.border,
+            }}
+          >
+            <Ionicons
+              name="options-outline"
+              size={21}
+              color={(statusFilter !== 'all' || branchFilter !== 'all') ? themeColors.primary : themeColors.text}
+            />
+            {(statusFilter !== 'all' || branchFilter !== 'all') && (
+              <View
                 style={{
-                  color: branchFilter !== 'all' ? themeColors.text : themeColors.textMuted,
-                  fontSize: fs(13),
-                  fontWeight: '700',
-                  flex: 1,
+                  position: 'absolute',
+                  top: 7,
+                  right: 7,
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  backgroundColor: themeColors.primary,
                 }}
-                numberOfLines={1}
-              >
-                {branchFilter === 'all'
-                  ? 'All Branches'
-                  : branches.find((b) => b._id === branchFilter)?.name || 'All Branches'}
-              </Text>
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              {branchFilter !== 'all' && (
-                <TouchableOpacity
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    setBranchFilter('all');
-                  }}
-                >
-                  <Ionicons name="close-circle" size={18} color={themeColors.textMuted} />
-                </TouchableOpacity>
-              )}
-              <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
-            </View>
+              />
+            )}
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {(statusFilter !== 'all' || branchFilter !== 'all') && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 8 }}>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.primary, flex: 1 }} numberOfLines={1}>
+            Filter: {statusFilter !== 'all' ? statusFilter.toUpperCase() : 'All Status'}
+            {branchFilter !== 'all' ? ` • ${branches.find((b) => b._id === branchFilter)?.name || 'Branch'}` : ''}
+          </Text>
+          <TouchableOpacity
+            onPress={() => {
+              setStatusFilter('all');
+              setBranchFilter('all');
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: colors.danger }}>Reset</Text>
           </TouchableOpacity>
         </View>
       )}
 
-      <View style={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10 }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            {[
-              { key: 'all', label: 'All' },
-              { key: 'available', label: 'Available' },
-              { key: 'rented', label: 'Rented' },
-              { key: 'maintenance', label: 'Maintenance' },
-              { key: 'inactive', label: 'Inactive' },
-            ].map((st) => {
-              const active = statusFilter === st.key;
-              return (
-                <TouchableOpacity
-                  key={st.key}
-                  onPress={() => setStatusFilter(st.key)}
-                  style={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 16,
-                    borderWidth: 1,
-                    backgroundColor: active ? (st.key === 'inactive' ? '#DC2626' : themeColors.primary) : themeColors.card,
-                    borderColor: active ? (st.key === 'inactive' ? '#DC2626' : themeColors.primary) : themeColors.border,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#fff' : themeColors.text }}>
-                    {st.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </ScrollView>
-      </View>
+      <Modal
+        visible={filterModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFilterModalOpen(false)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => setFilterModalOpen(false)}
+          style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)', justifyContent: 'flex-end' }}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={() => { }}
+            style={{
+              backgroundColor: themeColors.card,
+              borderTopLeftRadius: 22,
+              borderTopRightRadius: 22,
+              padding: 18,
+              paddingBottom: 28,
+              borderTopWidth: 1,
+              borderColor: themeColors.border,
+            }}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: themeColors.text }}>Filter Equipment</Text>
+              <TouchableOpacity onPress={() => setFilterModalOpen(false)}>
+                <Ionicons name="close" size={24} color={themeColors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, marginBottom: 8 }}>Status</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+              {[
+                { key: 'all', label: 'All' },
+                { key: 'available', label: 'Available' },
+                { key: 'rented', label: 'Rented' },
+                { key: 'maintenance', label: 'Maintenance' },
+                { key: 'inactive', label: 'Inactive' },
+              ].map((st) => {
+                const active = statusFilter === st.key;
+                return (
+                  <TouchableOpacity
+                    key={st.key}
+                    onPress={() => setStatusFilter(st.key)}
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 8,
+                      borderRadius: 16,
+                      borderWidth: 1,
+                      backgroundColor: active ? (st.key === 'inactive' ? '#DC2626' : themeColors.primary) : themeColors.bg,
+                      borderColor: active ? (st.key === 'inactive' ? '#DC2626' : themeColors.primary) : themeColors.border,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#fff' : themeColors.text }}>
+                      {st.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {branches.length > 0 && (
+              <>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, marginBottom: 8 }}>Branch</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
+                  <TouchableOpacity
+                    onPress={() => setBranchFilter('all')}
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 8,
+                      borderRadius: 16,
+                      borderWidth: 1,
+                      backgroundColor: branchFilter === 'all' ? themeColors.primary : themeColors.bg,
+                      borderColor: branchFilter === 'all' ? themeColors.primary : themeColors.border,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: branchFilter === 'all' ? '#fff' : themeColors.text }}>
+                      All Branches
+                    </Text>
+                  </TouchableOpacity>
+                  {branches.map((b) => {
+                    const active = branchFilter === b._id;
+                    return (
+                      <TouchableOpacity
+                        key={b._id}
+                        onPress={() => setBranchFilter(b._id)}
+                        style={{
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          borderRadius: 16,
+                          borderWidth: 1,
+                          backgroundColor: active ? themeColors.primary : themeColors.bg,
+                          borderColor: active ? themeColors.primary : themeColors.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#fff' : themeColors.text }}>
+                          {b.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setStatusFilter('all');
+                  setBranchFilter('all');
+                }}
+                style={{
+                  flex: 1,
+                  paddingVertical: 13,
+                  borderRadius: 12,
+                  alignItems: 'center',
+                  backgroundColor: themeColors.bg,
+                  borderWidth: 1,
+                  borderColor: themeColors.border,
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '700', color: themeColors.text }}>Reset</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setFilterModalOpen(false)}
+                style={{
+                  flex: 2,
+                  paddingVertical: 13,
+                  borderRadius: 12,
+                  alignItems: 'center',
+                  backgroundColor: themeColors.primary,
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#fff' }}>Apply Filters</Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
 
       <FlatList
         data={items.filter((eq) => {
@@ -1529,8 +1640,8 @@ export function EquipmentScreen({ refreshKey }) {
                     const formattedVal = Array.isArray(v)
                       ? v.join(', ')
                       : typeof v === 'boolean'
-                      ? v ? 'Yes' : 'No'
-                      : `${v}${attrDef?.unit ? ` ${attrDef.unit}` : ''}`;
+                        ? v ? 'Yes' : 'No'
+                        : `${v}${attrDef?.unit ? ` ${attrDef.unit}` : ''}`;
                     return (
                       <View key={k} style={[styles.attrBadge, { backgroundColor: themeColors.primaryLight }]}>
                         <Text style={[styles.attrText, { color: themeColors.primary }]}>
@@ -1592,7 +1703,7 @@ export function EquipmentScreen({ refreshKey }) {
             </TouchableOpacity>
           </View>
           <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
-            <Text style={[styles.sectionLabel, { color: themeColors.text }]}>1. Select Category *</Text>
+            <Text style={[styles.sectionLabel, { color: themeColors.text }]}>1. Select Category<ReqStar /></Text>
             <TouchableOpacity
               onPress={() => {
                 setCatSearch('');
@@ -1892,60 +2003,60 @@ export function EquipmentScreen({ refreshKey }) {
                 {(editTarget.assets || []).map((a) => {
                   const isEditingUnit = editingAssetId === a._id;
                   return (
-                  <View
-                    key={a._id}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      paddingVertical: 9,
-                      paddingHorizontal: 12,
-                      borderRadius: 10,
-                      borderWidth: isEditingUnit ? 2 : 1,
-                      borderColor: isEditingUnit ? themeColors.primary : themeColors.border,
-                      backgroundColor: isEditingUnit ? themeColors.primaryLight : themeColors.card,
-                      marginBottom: 8,
-                    }}
-                  >
-                    <View style={{ flex: 1, marginRight: 8 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={{ fontSize: fs(14), fontWeight: '700', color: isEditingUnit ? themeColors.primary : themeColors.text }}>
-                          {a.assetCode}
-                        </Text>
-                        {isEditingUnit && (
-                          <Text
-                            style={{
-                              fontSize: 10,
-                              fontWeight: '800',
-                              color: '#fff',
-                              backgroundColor: themeColors.primary,
-                              paddingHorizontal: 6,
-                              paddingVertical: 1,
-                              borderRadius: 6,
-                            }}
-                          >
-                            EDITING
+                    <View
+                      key={a._id}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingVertical: 9,
+                        paddingHorizontal: 12,
+                        borderRadius: 10,
+                        borderWidth: isEditingUnit ? 2 : 1,
+                        borderColor: isEditingUnit ? themeColors.primary : themeColors.border,
+                        backgroundColor: isEditingUnit ? themeColors.primaryLight : themeColors.card,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <View style={{ flex: 1, marginRight: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={{ fontSize: fs(14), fontWeight: '700', color: isEditingUnit ? themeColors.primary : themeColors.text }}>
+                            {a.assetCode}
                           </Text>
-                        )}
+                          {isEditingUnit && (
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: '800',
+                                color: '#fff',
+                                backgroundColor: themeColors.primary,
+                                paddingHorizontal: 6,
+                                paddingVertical: 1,
+                                borderRadius: 6,
+                              }}
+                            >
+                              EDITING
+                            </Text>
+                          )}
+                        </View>
+                        <Text style={{ fontSize: fs(11), color: themeColors.textMuted }}>
+                          {String(a.status || 'available').toUpperCase()}
+                        </Text>
                       </View>
-                      <Text style={{ fontSize: fs(11), color: themeColors.textMuted }}>
-                        {String(a.status || 'available').toUpperCase()}
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        <TouchableOpacity
+                          onPress={() => {
+                            setEditingAssetId(a._id);
+                            setNewAssetCode(a.assetCode || '');
+                          }}
+                        >
+                          <Ionicons name="create-outline" size={18} color={themeColors.primary} />
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => handleDeleteAsset(a)}>
+                          <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                        </TouchableOpacity>
+                      </View>
                     </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                      <TouchableOpacity
-                        onPress={() => {
-                          setEditingAssetId(a._id);
-                          setNewAssetCode(a.assetCode || '');
-                        }}
-                      >
-                        <Ionicons name="create-outline" size={18} color={themeColors.primary} />
-                      </TouchableOpacity>
-                      <TouchableOpacity onPress={() => handleDeleteAsset(a)}>
-                        <Ionicons name="trash-outline" size={18} color={colors.danger} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
                   );
                 })}
                 <Text style={[styles.sectionLabel, { color: themeColors.text, marginTop: 8 }]}>
@@ -2036,8 +2147,8 @@ export function EquipmentScreen({ refreshKey }) {
                     branchPickerTarget === 'filter'
                       ? branchFilter
                       : branchPickerTarget === 'edit'
-                      ? editForm.branchId
-                      : branchId;
+                        ? editForm.branchId
+                        : branchId;
                   const active = br._id === selectedId;
                   return (
                     <TouchableOpacity
@@ -2164,8 +2275,8 @@ export function EquipmentScreen({ refreshKey }) {
                       const valStr = Array.isArray(v)
                         ? v.join(', ')
                         : typeof v === 'boolean'
-                        ? v ? 'Yes' : 'No'
-                        : `${v}${def?.unit ? ` ${def.unit}` : ''}`;
+                          ? v ? 'Yes' : 'No'
+                          : `${v}${def?.unit ? ` ${def.unit}` : ''}`;
                       return (
                         <View key={k} style={[styles.rowBetween, { paddingVertical: 6 }]}>
                           <Text style={{ color: themeColors.textMuted, fontSize: 13, fontWeight: '600' }}>
@@ -2204,17 +2315,17 @@ export function EquipmentScreen({ refreshKey }) {
                         const pillBg = isAvail
                           ? themeColors.successLight
                           : isMaint
-                          ? themeColors.warningLight
-                          : isInact
-                          ? themeColors.bg
-                          : themeColors.primaryLight;
+                            ? themeColors.warningLight
+                            : isInact
+                              ? themeColors.bg
+                              : themeColors.primaryLight;
                         const pillFg = isAvail
                           ? themeColors.success
                           : isMaint
-                          ? themeColors.warning
-                          : isInact
-                          ? themeColors.textMuted
-                          : themeColors.primary;
+                            ? themeColors.warning
+                            : isInact
+                              ? themeColors.textMuted
+                              : themeColors.primary;
                         return (
                           <View
                             key={a._id}

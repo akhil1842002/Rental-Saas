@@ -16,7 +16,7 @@ const bookingItemInput = z.object({
   equipmentId: z.string(),
   assetId: z.string().optional().nullable(),
   quantity: z.number().int().min(1).default(1),
-  rentalUnit: z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom']).default('day'),
+  rentalUnit: z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom']).default('day'),
   duration: z.number().positive().default(1),
   unitRatePaise: z.number().int().min(0),
 });
@@ -27,7 +27,7 @@ const createBookingSchema = z.object({
   newCustomer: z
     .object({
       name: z.string().min(2),
-      phone: z.string().min(8),
+      phone: z.string().trim().optional().default(''),
       town: z.string().optional().default(''),
     })
     .optional(),
@@ -64,7 +64,12 @@ export async function bookingRoutes(app) {
     const { status, search, dateRange, fromDate, toDate } = req.query;
     const filter = { businessId: req.businessId };
     if (status && status !== 'all') {
-      filter.status = status;
+      if (status === 'unpaid') {
+        filter['pricing.balancePaise'] = { $gt: 0 };
+        filter.status = { $nin: ['cancelled', 'quotation'] };
+      } else {
+        filter.status = status;
+      }
     }
     if (fromDate || toDate) {
       const from = fromDate ? new Date(`${fromDate}T00:00:00.000`) : new Date(0);
@@ -122,9 +127,9 @@ export async function bookingRoutes(app) {
     const bookingIds = bookings.map((b) => b._id);
     const expAgg = bookingIds.length
       ? await Expense.aggregate([
-          { $match: { businessId: bookings[0].businessId, bookingId: { $in: bookingIds } } },
-          { $group: { _id: '$bookingId', totalPaise: { $sum: '$amountPaise' } } },
-        ])
+        { $match: { businessId: bookings[0].businessId, bookingId: { $in: bookingIds } } },
+        { $group: { _id: '$bookingId', totalPaise: { $sum: '$amountPaise' } } },
+      ])
       : [];
     const expMap = new Map(expAgg.map((e) => [String(e._id), e.totalPaise || 0]));
 
@@ -168,17 +173,34 @@ export async function bookingRoutes(app) {
         'Customer not found'
       );
     } else if (body.newCustomer) {
-      customer = await Customer.findOne({
-        businessId: req.businessId,
-        phone: body.newCustomer.phone.trim(),
-      });
-      if (!customer) {
-        customer = await Customer.create({
+      const cleanPhone = String(body.newCustomer.phone || '').trim();
+      if (cleanPhone) {
+        customer = await Customer.findOne({
           businessId: req.businessId,
-          name: body.newCustomer.name.trim(),
-          phone: body.newCustomer.phone.trim(),
-          town: body.newCustomer.town || '',
+          phone: cleanPhone,
         });
+      }
+      if (!customer) {
+        try {
+          customer = await Customer.create({
+            businessId: req.businessId,
+            name: body.newCustomer.name.trim(),
+            phone: cleanPhone,
+            town: body.newCustomer.town || '',
+          });
+        } catch (err) {
+          if (err?.code === 11000 && !cleanPhone) {
+            await Customer.syncIndexes().catch(() => {});
+            customer = await Customer.create({
+              businessId: req.businessId,
+              name: body.newCustomer.name.trim(),
+              phone: '',
+              town: body.newCustomer.town || '',
+            });
+          } else {
+            throw err;
+          }
+        }
       }
     } else {
       throw new AppError('Please select or create a customer', 400, 'CUSTOMER_REQUIRED');
@@ -216,10 +238,10 @@ export async function bookingRoutes(app) {
     const totalAmountPaise = Math.max(
       0,
       rentalSubtotalPaise +
-        body.deliveryChargePaise +
-        body.operatorChargePaise +
-        body.taxPaise -
-        body.discountPaise
+      body.deliveryChargePaise +
+      body.operatorChargePaise +
+      body.taxPaise -
+      body.discountPaise
     );
     const paidAmountPaise = body.advancePaidPaise;
     const balancePaise = Math.max(0, totalAmountPaise - paidAmountPaise);

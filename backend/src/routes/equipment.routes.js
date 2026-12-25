@@ -32,7 +32,7 @@ const equipmentSchema = z.object({
       customPaise: z.number().int().min(0).default(0),
     })
     .default({}),
-  defaultUnit: z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom']).default('day'),
+  defaultUnit: z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom']).default('day'),
   securityDepositPaise: z.number().int().min(0).default(0),
   lateFeePerDayPaise: z.number().int().min(0).default(0),
   operatorRequired: z.boolean().default(false),
@@ -299,10 +299,10 @@ export async function equipmentRoutes(app) {
       rawTracking.includes('bulk') || rawTracking === 'quantity'
         ? 'quantity'
         : rawTracking.includes('individual') || rawTracking === 'serialized'
-        ? 'serialized'
-        : Number(filteredAttributes.totalQuantity || 0) > 1
-        ? 'quantity'
-        : 'serialized';
+          ? 'serialized'
+          : Number(filteredAttributes.totalQuantity || 0) > 1
+            ? 'quantity'
+            : 'serialized';
 
     const resolvedQty =
       rest.totalQuantity !== undefined
@@ -319,10 +319,10 @@ export async function equipmentRoutes(app) {
     const resolvedAssetCode =
       resolvedTracking === 'serialized'
         ? await resolveUniqueAssetCode({
-            businessId: req.businessId,
-            explicitCode,
-            baseName: resolvedName,
-          })
+          businessId: req.businessId,
+          explicitCode,
+          baseName: resolvedName,
+        })
         : '';
 
     const equipment = await Equipment.create({
@@ -343,10 +343,10 @@ export async function equipmentRoutes(app) {
           idx === 0
             ? resolvedAssetCode
             : await resolveUniqueAssetCode({
-                businessId: req.businessId,
-                explicitCode: `${resolvedAssetCode}-${idx + 1}`,
-                baseName: resolvedName,
-              });
+              businessId: req.businessId,
+              explicitCode: `${resolvedAssetCode}-${idx + 1}`,
+              baseName: resolvedName,
+            });
         await EquipmentAsset.create({
           businessId: req.businessId,
           equipmentId: equipment._id,

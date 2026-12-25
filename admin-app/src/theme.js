@@ -71,6 +71,14 @@ export function createAdminTheme(mode = 'light') {
           },
         },
       },
+      MuiFormLabel: {
+        styleOverrides: {
+          asterisk: {
+            color: '#DC2626',
+            fontWeight: 700,
+          },
+        },
+      },
       MuiButton: {
         defaultProps: {
           disableElevation: true,

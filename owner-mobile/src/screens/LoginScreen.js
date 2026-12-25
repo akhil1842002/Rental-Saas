@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ReqStar } from '../components/ReqStar';
 import { Ionicons } from '@expo/vector-icons';
 import {
   KeyboardAvoidingView,
@@ -378,7 +379,7 @@ export function LoginScreen() {
 
               {loginMethod === 'password' ? (
                 <>
-                  <Text style={styles.label}>Password *</Text>
+                  <Text style={styles.label}>Password<ReqStar /></Text>
                   <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.loginPassword && styles.inputError]}>
                     <TextInput
                       style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
@@ -456,7 +457,7 @@ export function LoginScreen() {
 
                   {loginOtpSent && (
                     <>
-                      <Text style={styles.label}>6-Digit OTP *</Text>
+                      <Text style={styles.label}>6-Digit OTP<ReqStar /></Text>
                       <TextInput
                         style={styles.input}
                         placeholder="Enter 6-digit OTP"
@@ -501,7 +502,7 @@ export function LoginScreen() {
             </>
           ) : (
             <>
-              <Text style={styles.label}>Owner Name *</Text>
+              <Text style={styles.label}>Owner Name<ReqStar /></Text>
               <TextInput
                 style={[styles.input, errors.ownerName && styles.inputError]}
                 placeholder="Your full name"
@@ -513,7 +514,7 @@ export function LoginScreen() {
               />
               {errors.ownerName && <Text style={styles.errorText}>{errors.ownerName}</Text>}
 
-              <Text style={styles.label}>Business / Yard Name *</Text>
+              <Text style={styles.label}>Business / Yard Name<ReqStar /></Text>
               <TextInput
                 style={[styles.input, errors.businessName && styles.inputError]}
                 placeholder="Shown on app & bills"
@@ -525,7 +526,7 @@ export function LoginScreen() {
               />
               {errors.businessName && <Text style={styles.errorText}>{errors.businessName}</Text>}
 
-              <Text style={styles.label}>Mobile Number *</Text>
+              <Text style={styles.label}>Mobile Number<ReqStar /></Text>
               <TextInput
                 style={[styles.input, errors.phone && styles.inputError]}
                 placeholder="10-digit mobile number"
@@ -695,7 +696,7 @@ export function LoginScreen() {
                 ))}
               </View>
 
-              <Text style={styles.label}>Password *</Text>
+              <Text style={styles.label}>Password<ReqStar /></Text>
               <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.password && styles.inputError]}>
                 <TextInput
                   style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
@@ -716,7 +717,7 @@ export function LoginScreen() {
               </View>
               {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
 
-              <Text style={styles.label}>Confirm Password *</Text>
+              <Text style={styles.label}>Confirm Password<ReqStar /></Text>
               <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.confirmPassword && styles.inputError]}>
                 <TextInput
                   style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
@@ -856,7 +857,7 @@ export function LoginScreen() {
                 {forgotHint}
               </Text>
             )}
-            <Text style={styles.label}>Phone or Email *</Text>
+            <Text style={styles.label}>Phone or Email<ReqStar /></Text>
             <TextInput
               style={styles.input}
               placeholder="9876543210"
@@ -867,7 +868,7 @@ export function LoginScreen() {
             />
             {forgotStep === 2 && (
               <>
-                <Text style={styles.label}>6-Digit OTP *</Text>
+                <Text style={styles.label}>6-Digit OTP<ReqStar /></Text>
                 <TextInput
                   style={styles.input}
                   placeholder="Enter OTP"
@@ -875,7 +876,7 @@ export function LoginScreen() {
                   value={forgotOtp}
                   onChangeText={setForgotOtp}
                 />
-                <Text style={styles.label}>New Password *</Text>
+                <Text style={styles.label}>New Password<ReqStar /></Text>
                 <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }]}>
                   <TextInput
                     style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}

@@ -9,7 +9,7 @@ const bookingItemSchema = new mongoose.Schema(
     quantity: { type: Number, default: 1, min: 1 },
     rentalUnit: {
       type: String,
-      enum: ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom'],
+      enum: ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom'],
       default: 'day',
     },
     duration: { type: Number, required: true, min: 0.01 },
@@ -27,7 +27,7 @@ const bookingSchema = new mongoose.Schema(
     isQuotation: { type: Boolean, default: false },
     customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', required: true },
     customerName: { type: String, required: true },
-    customerPhone: { type: String, required: true },
+    customerPhone: { type: String, default: '' },
     items: { type: [bookingItemSchema], required: true },
     startDate: { type: Date, required: true },
     endDate: { type: Date, required: true },
@@ -72,7 +72,7 @@ const bookingSchema = new mongoose.Schema(
       isTimerPaused: { type: Boolean, default: false },
       pausedAt: { type: Date },
       totalPausedMs: { type: Number, default: 0 },
-    customAttributes: { type: mongoose.Schema.Types.Mixed, default: {} },
+      customAttributes: { type: mongoose.Schema.Types.Mixed, default: {} },
     },
     returnInfo: {
       returnedAt: { type: Date },
@@ -85,7 +85,7 @@ const bookingSchema = new mongoose.Schema(
       depositDeductedPaise: { type: Number, default: 0 },
       checklistPassed: { type: Boolean, default: false },
       notes: { type: String, default: '' },
-    customAttributes: { type: mongoose.Schema.Types.Mixed, default: {} },
+      customAttributes: { type: mongoose.Schema.Types.Mixed, default: {} },
     },
     partialReturns: {
       type: [

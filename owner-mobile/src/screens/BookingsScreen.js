@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ReqStar } from '../components/ReqStar';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   ActivityIndicator,
@@ -165,6 +166,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const getLivePeriodInfo = (b, tickMs) => {
     if (!b || !['active', 'dispatched'].includes(b.status)) return null;
     if ((b.items || []).some((it) => it.rentalUnit === 'hour')) return null;
+    const primaryUnit = b.items?.[0]?.rentalUnit || 'day';
+    if (['fixed', 'custom'].includes(primaryUnit)) return null;
     const startRef = b.dispatchInfo?.dispatchedAt || b.startDate;
     if (!startRef || !b.endDate) return null;
     const startMs = new Date(startRef).getTime();
@@ -172,7 +175,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     const elapsedMs = Math.max(0, tickMs - startMs);
     const isOverdue = tickMs > endMs;
     const diffMs = Math.abs(endMs - tickMs);
-    const primaryUnit = b.items?.[0]?.rentalUnit || 'day';
     return {
       unit: primaryUnit,
       elapsedLabel: formatDurationSpan(elapsedMs),
@@ -343,7 +345,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const [staffList, setStaffList] = useState([]);
   const [chargeStaffPickerOpen, setChargeStaffPickerOpen] = useState(false);
   const [showExtend, setShowExtend] = useState(false);
-  const [extendForm, setExtendForm] = useState({ newEndDateStr: '', extraRupees: '0' });
+  const [extendForm, setExtendForm] = useState({ newEndDateStr: '', extraRupees: '' });
   const [editBookingTarget, setEditBookingTarget] = useState(null);
   const [editBookingForm, setEditBookingForm] = useState({
     siteLocation: '',
@@ -362,7 +364,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     const nextDay = new Date(new Date(b.endDate).getTime() + 86400000);
     setExtendForm({
       newEndDateStr: nextDay.toISOString().slice(0, 10),
-      extraRupees: '0',
+      extraRupees: '',
     });
     try {
       const [res, empRes, expRes] = await Promise.all([
@@ -732,14 +734,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       });
       const returnedId = returnTarget._id;
       setReturnTarget(null);
-      const isCompleted = res.data?.booking?.status === 'completed';
-      showAlert({
-        title: isCompleted ? 'Returned' : 'Partial Return Saved',
-        message: isCompleted
-          ? 'Return inspection & final bill updated'
-          : 'Returned quantities recorded; remaining items stay active',
-        type: 'success',
-      });
       if (detailData?.booking?._id === returnedId) {
         openBookingDetail({ _id: returnedId });
       }
@@ -767,8 +761,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         method: payForm.method,
         referenceNumber: payForm.ref,
       });
+      const paidBkId = payTarget._id;
       setPayTarget(null);
-      showAlert({ title: 'Payment Saved', message: 'Payment recorded successfully', type: 'success' });
+      if (detailData?.booking?._id === paidBkId) {
+        openBookingDetail({ _id: paidBkId });
+      }
       onMutated?.();
       load();
     } catch (err) {
@@ -813,7 +810,20 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     });
   };
 
-  const statuses = ['all', 'upcoming', 'confirmed', 'active', 'completed', 'quotation', 'cancelled'];
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+
+  const statuses = ['all', 'active', 'unpaid', 'upcoming', 'confirmed', 'completed', 'quotation', 'cancelled'];
+  const statusLabelMap = {
+    all: t.allFilter,
+    active: t.activeFilter,
+    unpaid: 'Unpaid',
+    upcoming: t.upcomingFilter,
+    confirmed: t.confirmedFilter,
+    completed: t.completedFilter,
+    quotation: t.quotations,
+    cancelled: 'Cancelled',
+  };
+  const activeFilterCount = (status !== 'all' ? 1 : 0) + (dateMode !== 'month' ? 1 : 0);
 
   return (
     <View style={[styles.container, { backgroundColor: themeColors.bg }]}>
@@ -828,6 +838,37 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           value={search}
           onChangeText={setSearch}
         />
+        <TouchableOpacity
+          onPress={() => setFilterModalOpen(true)}
+          style={[
+            styles.addIconBtn,
+            {
+              backgroundColor: activeFilterCount > 0 ? themeColors.primaryLight : themeColors.card,
+              borderWidth: 1,
+              borderColor: activeFilterCount > 0 ? themeColors.primary : themeColors.border,
+              marginRight: can('bookings.create') ? 8 : 0,
+            },
+          ]}
+        >
+          <Ionicons
+            name="options-outline"
+            size={21}
+            color={activeFilterCount > 0 ? themeColors.primary : themeColors.text}
+          />
+          {activeFilterCount > 0 && (
+            <View
+              style={{
+                position: 'absolute',
+                top: 6,
+                right: 6,
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: themeColors.primary,
+              }}
+            />
+          )}
+        </TouchableOpacity>
         {can('bookings.create') && (
           <TouchableOpacity style={[styles.addIconBtn, { backgroundColor: themeColors.primary }]} onPress={onOpenNewBooking}>
             <Ionicons name="add" size={24} color="#fff" />
@@ -835,103 +876,169 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         )}
       </View>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.filterRow}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 4, alignItems: 'center' }}
-      >
-        {statuses.map((st) => (
+      {activeFilterCount > 0 && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 6 }}>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.primary, flex: 1 }} numberOfLines={1}>
+            Filter: {status !== 'all' ? (statusLabelMap[status] || status) : 'All'}
+            {' • '}
+            {dateMode === 'custom'
+              ? `${fromDate} to ${toDate}`
+              : ({ month: 'This Month', today: 'Today', week: '7 Days', all: 'All Dates' }[dateMode] || dateMode)}
+          </Text>
           <TouchableOpacity
-            key={st}
-            onPress={() => setStatus(st)}
-            style={[
-              styles.chip,
-              { backgroundColor: themeColors.card, borderColor: themeColors.border },
-              status === st && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
-            ]}
+            onPress={() => {
+              setStatus('all');
+              setDateMode('month');
+              const r = getRangeForPreset('month');
+              setFromDate(r.from);
+              setToDate(r.to);
+            }}
           >
-            <Text style={[styles.chipText, { color: themeColors.textMuted }, status === st && styles.chipTextActive]}>
-              {({
-                all: t.allFilter,
-                upcoming: t.upcomingFilter,
-                confirmed: t.confirmedFilter,
-                active: t.activeFilter,
-                completed: t.completedFilter,
-                quotation: t.quotations,
-              }[st] || st).toUpperCase()}
-            </Text>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: themeColors.danger }}>Reset</Text>
           </TouchableOpacity>
-        ))}
-      </ScrollView>
-
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={[styles.filterRow, { marginBottom: dateMode === 'custom' ? 6 : 8 }]}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 2, gap: 8, alignItems: 'center' }}
-      >
-        {[
-          { key: 'month', label: 'This Month' },
-          { key: 'today', label: 'Today' },
-          { key: 'week', label: '7 Days' },
-          { key: 'all', label: 'All' },
-          { key: 'custom', label: 'Custom Date' },
-        ].map((dm) => {
-          const active = dateMode === dm.key;
-          return (
-            <TouchableOpacity
-              key={dm.key}
-              onPress={() => {
-                setDateMode(dm.key);
-                if (dm.key !== 'custom') {
-                  const r = getRangeForPreset(dm.key);
-                  setFromDate(r.from);
-                  setToDate(r.to);
-                }
-              }}
-              style={[
-                styles.chip,
-                {
-                  marginRight: 0,
-                  backgroundColor: active ? themeColors.secondary : themeColors.card,
-                  borderColor: active ? themeColors.secondary : themeColors.border,
-                },
-              ]}
-            >
-              <Text style={[styles.chipText, { color: active ? '#fff' : themeColors.textMuted }]}>
-                {dm.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
-
-      {dateMode === 'custom' && (
-        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 8, gap: 8 }}>
-          <DatePickerField
-            value={fromDate}
-            onChange={(v) => {
-              setFromDate(v);
-              if (toDate && v > toDate) setToDate(v);
-            }}
-            themeColors={themeColors}
-            style={{ flex: 1 }}
-          />
-          <DatePickerField
-            value={toDate}
-            onChange={(v) => {
-              if (fromDate && v < fromDate) {
-                showAlert({ title: 'Invalid Date Range', message: 'To date cannot be before From date', type: 'error' });
-                return;
-              }
-              setToDate(v);
-            }}
-            themeColors={themeColors}
-            style={{ flex: 1 }}
-          />
         </View>
       )}
+
+      <Modal
+        visible={filterModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFilterModalOpen(false)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => setFilterModalOpen(false)}
+          style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)', justifyContent: 'flex-end' }}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={() => { }}
+            style={{
+              backgroundColor: themeColors.card,
+              borderTopLeftRadius: 22,
+              borderTopRightRadius: 22,
+              padding: 18,
+              paddingBottom: 28,
+              borderTopWidth: 1,
+              borderColor: themeColors.border,
+            }}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: themeColors.text }}>Filter Bookings</Text>
+              <TouchableOpacity onPress={() => setFilterModalOpen(false)}>
+                <Ionicons name="close" size={24} color={themeColors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Status</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+              {statuses.map((st) => {
+                const active = status === st;
+                return (
+                  <TouchableOpacity
+                    key={st}
+                    onPress={() => setStatus(st)}
+                    style={[
+                      styles.chip,
+                      { marginRight: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border },
+                      active && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: themeColors.text }, active && styles.chipTextActive]}>
+                      {(statusLabelMap[st] || st).toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Date Period</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: dateMode === 'custom' ? 12 : 18 }}>
+              {[
+                { key: 'month', label: 'This Month' },
+                { key: 'today', label: 'Today' },
+                { key: 'week', label: '7 Days' },
+                { key: 'all', label: 'All' },
+                { key: 'custom', label: 'Custom Date' },
+              ].map((dm) => {
+                const active = dateMode === dm.key;
+                return (
+                  <TouchableOpacity
+                    key={dm.key}
+                    onPress={() => {
+                      setDateMode(dm.key);
+                      if (dm.key !== 'custom') {
+                        const r = getRangeForPreset(dm.key);
+                        setFromDate(r.from);
+                        setToDate(r.to);
+                      }
+                    }}
+                    style={[
+                      styles.chip,
+                      {
+                        marginRight: 0,
+                        backgroundColor: active ? themeColors.secondary : themeColors.bg,
+                        borderColor: active ? themeColors.secondary : themeColors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: active ? '#fff' : themeColors.text }]}>
+                      {dm.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {dateMode === 'custom' && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+                <DatePickerField
+                  value={fromDate}
+                  onChange={(v) => {
+                    setFromDate(v);
+                    if (toDate && v > toDate) setToDate(v);
+                  }}
+                  themeColors={themeColors}
+                  style={{ flex: 1 }}
+                />
+                <DatePickerField
+                  value={toDate}
+                  onChange={(v) => {
+                    if (fromDate && v < fromDate) {
+                      showAlert({ title: 'Invalid Date Range', message: 'To date cannot be before From date', type: 'error' });
+                      return;
+                    }
+                    setToDate(v);
+                  }}
+                  themeColors={themeColors}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setStatus('all');
+                  setDateMode('month');
+                  const r = getRangeForPreset('month');
+                  setFromDate(r.from);
+                  setToDate(r.to);
+                }}
+                style={[styles.submitBtn, { flex: 1, marginTop: 0, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }]}
+              >
+                <Text style={[styles.submitText, { color: themeColors.text }]}>Reset</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setFilterModalOpen(false)}
+                style={[styles.submitBtn, { flex: 2, marginTop: 0, backgroundColor: themeColors.primary }]}
+              >
+                <Text style={styles.submitText}>Apply Filters</Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
 
       <FlatList
         data={bookings}
@@ -973,154 +1080,154 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   <Text style={[styles.statusText, { color: stStyle.text, fontSize: fs(11) }]}>{b.status.toUpperCase()}</Text>
                 </View>
               </View>
-            <Text style={[styles.custName, { color: themeColors.text, fontSize: fs(16) }]}>
-              {b.customerName} • {b.customerPhone}
-            </Text>
-            <Text style={[styles.itemsText, { color: themeColors.textMuted, fontSize: fs(13) }]} numberOfLines={2}>
-              {(b.items || [])
-                .map((i) => `${i.equipmentName}${i.assetCode ? ` (${i.assetCode})` : ''} × ${i.quantity}`)
-                .join(', ')}
-            </Text>
-            {(() => {
-              const live = getLiveHourlyInfo(b, nowTick);
-              if (live) {
-                const bg = live.isPaused ? '#FEF3C7' : live.overtimeHrs > 0 ? '#FEE2E2' : themeColors.primaryLight;
-                const fg = live.isPaused ? '#B45309' : live.overtimeHrs > 0 ? colors.danger : themeColors.primary;
-                return (
-                  <View style={{ marginTop: 8, backgroundColor: bg, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, gap: 6 }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <Text style={{ color: fg, fontSize: fs(12), fontWeight: '800', flex: 1 }}>
-                        {live.isPaused ? 'PAUSED • ' : '⏱ '}{live.label}{live.overtimeHrs > 0 ? ` (+${live.overtimeHrs}h)` : ''}
-                      </Text>
-                      <Text style={{ color: fg, fontSize: fs(13), fontWeight: '800' }}>
-                        Est. {formatINR(live.estPaise)}
-                      </Text>
-                    </View>
-                    {can(['dispatch.manage', 'bookings.edit']) && (
-                      <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                        <TouchableOpacity
-                          onPress={(e) => {
-                            e?.stopPropagation?.();
-                            toggleBookingTimer(b);
-                          }}
-                          style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, backgroundColor: fg }}
-                        >
-                          <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
-                            {live.isPaused ? 'Resume Timer' : 'Pause Timer'}
-                          </Text>
-                        </TouchableOpacity>
+              <Text style={[styles.custName, { color: themeColors.text, fontSize: fs(16) }]}>
+                {b.customerName}{b.customerPhone ? ` • ${b.customerPhone}` : ''}
+              </Text>
+              <Text style={[styles.itemsText, { color: themeColors.textMuted, fontSize: fs(13) }]} numberOfLines={2}>
+                {(b.items || [])
+                  .map((i) => `${i.equipmentName}${i.assetCode ? ` (${i.assetCode})` : ''} × ${i.quantity}`)
+                  .join(', ')}
+              </Text>
+              {(() => {
+                const live = getLiveHourlyInfo(b, nowTick);
+                if (live) {
+                  const bg = live.isPaused ? '#FEF3C7' : live.overtimeHrs > 0 ? '#FEE2E2' : themeColors.primaryLight;
+                  const fg = live.isPaused ? '#B45309' : live.overtimeHrs > 0 ? colors.danger : themeColors.primary;
+                  return (
+                    <View style={{ marginTop: 8, backgroundColor: bg, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, gap: 6 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <Text style={{ color: fg, fontSize: fs(12), fontWeight: '800', flex: 1 }}>
+                          {live.isPaused ? 'PAUSED • ' : '⏱ '}{live.label}{live.overtimeHrs > 0 ? ` (+${live.overtimeHrs}h)` : ''}
+                        </Text>
+                        <Text style={{ color: fg, fontSize: fs(13), fontWeight: '800' }}>
+                          Est. {formatINR(live.estPaise)}
+                        </Text>
                       </View>
-                    )}
+                      {can(['dispatch.manage', 'bookings.edit']) && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+                          <TouchableOpacity
+                            onPress={(e) => {
+                              e?.stopPropagation?.();
+                              toggleBookingTimer(b);
+                            }}
+                            style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, backgroundColor: fg }}
+                          >
+                            <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                              {live.isPaused ? 'Resume Timer' : 'Pause Timer'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  );
+                }
+                const period = getLivePeriodInfo(b, nowTick);
+                if (!period) return null;
+                return (
+                  <View style={{ marginTop: 6, backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
+                      {period.isOverdue ? '⚠' : '⏱'} Elapsed: {period.elapsedLabel}
+                    </Text>
+                    <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
+                      {period.statusLabel}
+                    </Text>
                   </View>
                 );
-              }
-              const period = getLivePeriodInfo(b, nowTick);
-              if (!period) return null;
-              return (
-                <View style={{ marginTop: 6, backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                    {period.isOverdue ? '⚠' : '⏱'} Elapsed: {period.elapsedLabel}
+              })()}
+              <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
+                <View style={{ flex: 1, paddingRight: 8 }}>
+                  <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(12) }]}>
+                    {(b.items || []).some((it) => it.rentalUnit === 'hour')
+                      ? `${formatDateTime(b.startDate)} → ${formatDateTime(b.endDate)}`
+                      : `${formatDate(b.startDate)} → ${formatDate(b.endDate)}`}
                   </Text>
-                  <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                    {period.statusLabel}
+                  <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
+                    Created: {formatDateTime(b.createdAt)}
                   </Text>
                 </View>
-              );
-            })()}
-            <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
-              <View style={{ flex: 1, paddingRight: 8 }}>
-                <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(12) }]}>
-                  {(b.items || []).some((it) => it.rentalUnit === 'hour')
-                    ? `${formatDateTime(b.startDate)} → ${formatDateTime(b.endDate)}`
-                    : `${formatDate(b.startDate)} → ${formatDate(b.endDate)}`}
-                </Text>
-                <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
-                  Created: {formatDateTime(b.createdAt)}
-                </Text>
-              </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={[styles.total, { color: themeColors.text, fontSize: fs(17) }]}>
-                  {formatINR(b.pricing?.totalAmountPaise)}
-                </Text>
-                {(b.pricing?.discountPaise || 0) > 0 && (
-                  <Text style={{ fontSize: fs(11), fontWeight: '700', color: themeColors.warning, marginTop: 1 }}>
-                    Booking: {formatINR((b.pricing?.totalAmountPaise || 0) + (b.pricing?.discountPaise || 0))} • Disc: -{formatINR(b.pricing?.discountPaise)}
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={[styles.total, { color: themeColors.text, fontSize: fs(17) }]}>
+                    {formatINR(b.pricing?.totalAmountPaise)}
                   </Text>
-                )}
-                <Text style={{ fontSize: fs(12), fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
-                  Bal {formatINR(b.pricing?.balancePaise)}
-                </Text>
-                {b.status !== 'quotation' && b.status !== 'cancelled' && (() => {
-                  const staffPayout = (b.additionalCharges || []).reduce(
-                    (acc, c) => acc + (c.staffId || c.staffName ? (c.staffPayoutPaise ?? c.amountPaise ?? 0) : 0),
-                    0
-                  );
-                  const netPaise = b.netProfitPaise ?? ((b.pricing?.paidAmountPaise || 0) - staffPayout - (b.bookingExpensePaise || 0));
-                  return (
-                    <Text style={{ fontSize: fs(11), fontWeight: '800', color: netPaise >= 0 ? themeColors.success : themeColors.danger, marginTop: 2 }}>
-                      Net Profit: {formatINR(netPaise)}
+                  {(b.pricing?.discountPaise || 0) > 0 && (
+                    <Text style={{ fontSize: fs(11), fontWeight: '700', color: themeColors.warning, marginTop: 1 }}>
+                      Booking: {formatINR((b.pricing?.totalAmountPaise || 0) + (b.pricing?.discountPaise || 0))} • Disc: -{formatINR(b.pricing?.discountPaise)}
                     </Text>
-                  );
-                })()}
+                  )}
+                  <Text style={{ fontSize: fs(12), fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
+                    Bal {formatINR(b.pricing?.balancePaise)}
+                  </Text>
+                  {b.status !== 'quotation' && b.status !== 'cancelled' && (() => {
+                    const staffPayout = (b.additionalCharges || []).reduce(
+                      (acc, c) => acc + (c.staffId || c.staffName ? (c.staffPayoutPaise ?? c.amountPaise ?? 0) : 0),
+                      0
+                    );
+                    const netPaise = b.netProfitPaise ?? ((b.pricing?.paidAmountPaise || 0) - staffPayout - (b.bookingExpensePaise || 0));
+                    return (
+                      <Text style={{ fontSize: fs(11), fontWeight: '800', color: netPaise >= 0 ? themeColors.success : themeColors.danger, marginTop: 2 }}>
+                        Net Profit: {formatINR(netPaise)}
+                      </Text>
+                    );
+                  })()}
+                </View>
               </View>
-            </View>
 
-            <View style={styles.actions}>
-              {b.status === 'quotation' && can('bookings.confirm') && (
+              <View style={styles.actions}>
+                {b.status === 'quotation' && can('bookings.confirm') && (
+                  <TouchableOpacity
+                    style={[styles.actBtn, { backgroundColor: colors.primary }]}
+                    onPress={() => confirmQuotation(b)}
+                  >
+                    <Text style={styles.actText}>Confirm</Text>
+                  </TouchableOpacity>
+                )}
+                {b.status === 'confirmed' && can('dispatch.manage') && (
+                  <TouchableOpacity
+                    style={[styles.actBtn, { backgroundColor: colors.secondary }]}
+                    onPress={() => handleQuickDispatch(b)}
+                  >
+                    <Text style={styles.actText}>{t.dispatch}</Text>
+                  </TouchableOpacity>
+                )}
+                {(b.status === 'active' || b.status === 'dispatched') && can('returns.manage') && (
+                  <TouchableOpacity
+                    style={[styles.actBtn, { backgroundColor: colors.warning }]}
+                    onPress={() => openReturnModal(b)}
+                  >
+                    <Text style={styles.actText}>{t.returnItem}</Text>
+                  </TouchableOpacity>
+                )}
+                {b.pricing?.balancePaise > 0 && b.status !== 'cancelled' && can('payments.record') && (
+                  <TouchableOpacity
+                    style={[styles.actBtn, { backgroundColor: colors.primary }]}
+                    onPress={() => {
+                      setPayForm({
+                        amountRupees: (b.pricing?.balancePaise || 0) > 0 ? String(Math.round(b.pricing.balancePaise / 100)) : '',
+                        method: 'upi',
+                        ref: '',
+                      });
+                      setPayTarget(b);
+                    }}
+                  >
+                    <Text style={styles.actText}>{t.pay}</Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
-                  style={[styles.actBtn, { backgroundColor: colors.primary }]}
-                  onPress={() => confirmQuotation(b)}
+                  style={[styles.actBtn, { backgroundColor: '#16A34A' }]}
+                  onPress={() => shareBookingOnWhatsApp(b, business?.name)}
                 >
-                  <Text style={styles.actText}>Confirm</Text>
+                  <Text style={styles.actText}>{t.whatsapp}</Text>
                 </TouchableOpacity>
-              )}
-              {b.status === 'confirmed' && can('dispatch.manage') && (
-                <TouchableOpacity
-                  style={[styles.actBtn, { backgroundColor: colors.secondary }]}
-                  onPress={() => handleQuickDispatch(b)}
-                >
-                  <Text style={styles.actText}>{t.dispatch}</Text>
-                </TouchableOpacity>
-              )}
-              {(b.status === 'active' || b.status === 'dispatched') && can('returns.manage') && (
-                <TouchableOpacity
-                  style={[styles.actBtn, { backgroundColor: colors.warning }]}
-                  onPress={() => openReturnModal(b)}
-                >
-                  <Text style={styles.actText}>{t.returnItem}</Text>
-                </TouchableOpacity>
-              )}
-              {b.pricing?.balancePaise > 0 && b.status !== 'cancelled' && can('payments.record') && (
-                <TouchableOpacity
-                  style={[styles.actBtn, { backgroundColor: colors.primary }]}
-                  onPress={() => {
-                    setPayForm({
-                      amountRupees: String(Math.round((b.pricing?.balancePaise || 0) / 100)),
-                      method: 'upi',
-                      ref: '',
-                    });
-                    setPayTarget(b);
-                  }}
-                >
-                  <Text style={styles.actText}>{t.pay}</Text>
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                style={[styles.actBtn, { backgroundColor: '#16A34A' }]}
-                onPress={() => shareBookingOnWhatsApp(b, business?.name)}
-              >
-                <Text style={styles.actText}>{t.whatsapp}</Text>
-              </TouchableOpacity>
-              {!['completed', 'cancelled'].includes(b.status) && can('bookings.cancel') && (
-                <TouchableOpacity
-                  style={[styles.actBtn, { backgroundColor: themeColors.danger }]}
-                  onPress={() => cancelBooking(b)}
-                >
-                  <Text style={styles.actText}>Cancel</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          </TouchableOpacity>
+                {!['completed', 'cancelled'].includes(b.status) && can('bookings.cancel') && (
+                  <TouchableOpacity
+                    style={[styles.actBtn, { backgroundColor: themeColors.danger }]}
+                    onPress={() => cancelBooking(b)}
+                  >
+                    <Text style={styles.actText}>Cancel</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </TouchableOpacity>
           );
         }}
         ListFooterComponent={
@@ -1385,9 +1492,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               );
               const finalPaise = Number(returnForm.finalHours) > 0
                 ? hourlyItems.reduce(
-                    (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(returnForm.finalHours) * (it.quantity || 1)),
-                    0
-                  )
+                  (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(returnForm.finalHours) * (it.quantity || 1)),
+                  0
+                )
                 : bookedPaise;
               return (
                 <View style={{ backgroundColor: themeColors.primaryLight, padding: 12, borderRadius: 12, marginBottom: 12 }}>
@@ -1479,7 +1586,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 </Text>
                 <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
                   {returnTarget?.dispatchInfo?.startMeterReading !== undefined &&
-                  returnTarget?.dispatchInfo?.startMeterReading !== null
+                    returnTarget?.dispatchInfo?.startMeterReading !== null
                     ? `Start Meter: ${returnTarget.dispatchInfo.startMeterReading}`
                     : 'Optional ending meter reading'}
                 </Text>
@@ -1612,7 +1719,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             </TouchableOpacity>
           </View>
           <ScrollView contentContainerStyle={{ padding: 18 }}>
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Amount (₹) *</Text>
+            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Amount (₹)<ReqStar /></Text>
             <TextInput
               style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
               keyboardType="numeric"
@@ -1679,9 +1786,24 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
                 <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                   <View style={styles.rowBetween}>
-                    <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(16) }]}>{bk.customerName}</Text>
-                    <View style={[styles.statusPill, { backgroundColor: stStyle.bg }]}>
-                      <Text style={[styles.statusText, { color: stStyle.text, fontSize: fs(11) }]}>{bk.status.toUpperCase()}</Text>
+                    <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(16), flex: 1, paddingRight: 8 }]}>{bk.customerName}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      {(() => {
+                        const unitLabels = Array.from(
+                          new Set((bk.items || []).map((it) => String(it.rentalUnit || 'day').toUpperCase()))
+                        );
+                        if (unitLabels.length === 0) return null;
+                        return (
+                          <View style={[styles.statusPill, { backgroundColor: themeColors.primaryLight }]}>
+                            <Text style={[styles.statusText, { color: themeColors.primary, fontSize: fs(10) }]}>
+                              {unitLabels.join(' / ')}
+                            </Text>
+                          </View>
+                        );
+                      })()}
+                      <View style={[styles.statusPill, { backgroundColor: stStyle.bg }]}>
+                        <Text style={[styles.statusText, { color: stStyle.text, fontSize: fs(11) }]}>{bk.status.toUpperCase()}</Text>
+                      </View>
                     </View>
                   </View>
                   <Text style={[styles.meta, { color: themeColors.textMuted, marginTop: 4, fontSize: fs(13) }]}>
@@ -1814,10 +1936,21 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       const catSlug = item.equipmentId?.categorySlug;
                       const catName = catSlug ? (categoryMap[catSlug]?.name || catSlug) : '';
                       const brName = item.equipmentId?.branchId?.name;
+                      const unitName = item.rentalUnit || 'day';
+                      const dur = item.duration || 1;
+                      const unitLabelMap = { hour: 'hr', day: 'day', week: 'wk', month: 'mo' };
+                      const unitShort = unitLabelMap[unitName] || unitName;
+                      const unitTitleMap = { hour: 'Hourly', day: 'Daily', week: 'Weekly', month: 'Monthly' };
+                      const unitTitle = unitTitleMap[unitName] || unitName;
                       return (
-                        <View key={idx} style={{ marginBottom: 4 }}>
+                        <View key={idx} style={{ marginBottom: 6 }}>
                           <Text style={{ color: themeColors.text, fontSize: 13, fontWeight: '600' }}>
                             • {item.equipmentName}{item.assetCode ? ` (${item.assetCode})` : ''} × {item.quantity} — {formatINR(item.lineTotalPaise)}
+                          </Text>
+                          <Text style={{ color: themeColors.primary, fontSize: 11, fontWeight: '700', marginLeft: 10, marginTop: 1 }}>
+                            {unitName === 'fixed'
+                              ? `Load / Fixed • ${formatINR(item.unitRatePaise || 0)}`
+                              : `${unitTitle} • ${dur} ${unitName}${dur > 1 ? 's' : ''} × ${formatINR(item.unitRatePaise || 0)}/${unitShort}`}
                           </Text>
                           {(item.returnedQuantity || 0) > 0 && (
                             <Text style={{ color: (item.returnedQuantity || 0) >= (item.quantity || 1) ? themeColors.success : themeColors.warning, fontSize: 11, fontWeight: '700', marginLeft: 10 }}>
@@ -2084,7 +2217,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                 setEditingChargeId(row.charge._id);
                                 setChargeForm({
                                   label: row.charge.label,
-                                  amountRupees: String(Math.round((row.charge.amountPaise || 0) / 100)),
+                                  amountRupees: (row.charge.amountPaise || 0) > 0 ? String(Math.round(row.charge.amountPaise / 100)) : '',
                                   staffPayoutRupees: row.charge.staffPayoutPaise != null ? String(Math.round(row.charge.staffPayoutPaise / 100)) : '',
                                   staffId: row.charge.staffId || '',
                                   staffName: row.charge.staffName || '',
@@ -2163,7 +2296,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         onPress={() => {
                           setDetailData(null);
                           setPayForm({
-                            amountRupees: String(Math.round((p.balancePaise || 0) / 100)),
+                            amountRupees: (p.balancePaise || 0) > 0 ? String(Math.round(p.balancePaise / 100)) : '',
                             method: 'upi',
                             ref: '',
                           });
@@ -2692,7 +2825,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
                   <Text style={{ fontSize: 13, color: '#0F172A', marginBottom: 4 }}>
                     <Text style={{ fontWeight: '700' }}>Customer: </Text>
-                    {invBk.customerName} ({invBk.customerPhone})
+                    {invBk.customerName}{invBk.customerPhone ? ` (${invBk.customerPhone})` : ''}
                   </Text>
                   {!!invBk.siteLocation && (
                     <Text style={{ fontSize: 13, color: '#0F172A', marginBottom: 4 }}>

@@ -4,7 +4,7 @@ const customerSchema = new mongoose.Schema(
   {
     businessId: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true },
     name: { type: String, required: true, trim: true },
-    phone: { type: String, required: true, trim: true },
+    phone: { type: String, default: '', trim: true },
     alternatePhone: { type: String, default: '' },
     email: { type: String, default: '', lowercase: true, trim: true },
     customerType: {
@@ -25,7 +25,10 @@ const customerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-customerSchema.index({ businessId: 1, phone: 1 }, { unique: true });
+customerSchema.index(
+  { businessId: 1, phone: 1 },
+  { unique: true, partialFilterExpression: { phone: { $gt: '' } } }
+);
 customerSchema.index({ businessId: 1, name: 1 });
 
 export const Customer = mongoose.model('Customer', customerSchema);

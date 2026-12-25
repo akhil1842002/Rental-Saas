@@ -72,23 +72,6 @@ export function MoreScreen({ route }) {
   const [customers, setCustomers] = useState([]);
   const [maintenance, setMaintenance] = useState([]);
   const [expenses, setExpenses] = useState([]);
-  const [documents, setDocuments] = useState([]);
-  const [docSummary, setDocSummary] = useState({ expired: 0, expiringSoon: 0, valid: 0, total: 0 });
-  const [docStatusFilter, setDocStatusFilter] = useState('all');
-  const [openAddDoc, setOpenAddDoc] = useState(false);
-  const [docSaving, setDocSaving] = useState(false);
-  const [docForm, setDocForm] = useState({
-    _editId: null,
-    targetType: 'general',
-    assetName: '',
-    equipmentId: '',
-    staffId: '',
-    docType: 'Insurance',
-    docNumber: '',
-    expiryDate: toYMD(new Date(Date.now() + 30 * 86400000)),
-    reminderDays: '30',
-    notes: '',
-  });
   const [detailExpense, setDetailExpense] = useState(null);
   const [openAddExpense, setOpenAddExpense] = useState(false);
   const [expSaving, setExpSaving] = useState(false);
@@ -287,18 +270,6 @@ export function MoreScreen({ route }) {
         const list = res.data.expenses || [];
         setExpenses((prev) => (append ? [...prev, ...list] : list));
         if (res.data?.pagination) setSecPagination(res.data.pagination);
-      } else if (sec === 'documents') {
-        const [dRes, eqRes, empRes] = await Promise.all([
-          api.get('/documents', { params: { ...pageParams, status: docStatusFilter } }),
-          append ? Promise.resolve(null) : api.get('/equipment').catch(() => ({ data: { equipment: [] } })),
-          append ? Promise.resolve(null) : api.get('/employees').catch(() => ({ data: { employees: [] } })),
-        ]);
-        const list = dRes.data.documents || [];
-        setDocuments((prev) => (append ? [...prev, ...list] : list));
-        if (dRes.data?.summary) setDocSummary(dRes.data.summary);
-        if (dRes.data?.pagination) setSecPagination(dRes.data.pagination);
-        if (eqRes) setEquipmentList(eqRes.data.equipment || []);
-        if (empRes) setEmployees(empRes.data.employees || []);
       } else if (sec === 'calendar') {
         const res = await api.get('/bookings/calendar');
         setCalendar(res.data.events || []);
@@ -340,12 +311,12 @@ export function MoreScreen({ route }) {
   };
 
   useEffect(() => {
-    if (!['customers', 'maintenance', 'expenses', 'documents', 'support'].includes(section)) return undefined;
+    if (!['customers', 'maintenance', 'expenses', 'support'].includes(section)) return undefined;
     const timer = setTimeout(() => {
       loadSection(section, true, 1, false, sectionSearch);
     }, 350);
     return () => clearTimeout(timer);
-  }, [sectionSearch, section, docStatusFilter]);
+  }, [sectionSearch, section]);
 
   const renderLoadMoreBtn = (loadedCount) => {
     if (!secPagination?.hasMore) return null;
@@ -462,13 +433,6 @@ export function MoreScreen({ route }) {
       },
     });
   };
-
-  useEffect(() => {
-    if (route?.params?.openSection === 'documents') {
-      if (route?.params?.docFilter) setDocStatusFilter(route.params.docFilter);
-      loadSection('documents');
-    }
-  }, [route?.params?.openSection, route?.params?.docFilter]);
 
   useEffect(() => {
     if (section !== 'menu') loadSection(section);
@@ -750,7 +714,7 @@ export function MoreScreen({ route }) {
           </View>
         ) : (
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
-            {['customers', 'maintenance', 'expenses', 'documents', 'team', 'branches', 'support'].includes(section) && (
+            {['customers', 'maintenance', 'expenses', 'team', 'branches', 'support'].includes(section) && (
               <View
                 style={{
                   flexDirection: 'row',
@@ -937,219 +901,6 @@ export function MoreScreen({ route }) {
                     </TouchableOpacity>
                   ))}
                   {renderLoadMoreBtn(maintenance.length)}
-                </>
-              );
-            })()}
-
-            {section === 'documents' && (() => {
-              const getBadge = (d) => {
-                if (d.status === 'expired') {
-                  return { label: `Expired (${Math.abs(d.daysLeft || 0)}d ago)`, color: themeColors.danger, bg: 'rgba(239,68,68,0.12)' };
-                }
-                if (d.status === 'expiring_soon') {
-                  return {
-                    label: d.daysLeft === 0 ? 'Expires Today' : `Expires in ${d.daysLeft}d`,
-                    color: '#D97706',
-                    bg: 'rgba(245,158,11,0.14)',
-                  };
-                }
-                return { label: `Valid (${d.daysLeft}d left)`, color: themeColors.success, bg: 'rgba(22,163,74,0.12)' };
-              };
-              const openNewDocModal = () => {
-                setDocForm({
-                  _editId: null,
-                  targetType: 'general',
-                  assetName: '',
-                  equipmentId: '',
-                  staffId: '',
-                  docType: 'Insurance',
-                  docNumber: '',
-                  expiryDate: toYMD(new Date(Date.now() + 365 * 86400000)),
-                  reminderDays: '30',
-                  notes: '',
-                });
-                setOpenAddDoc(true);
-              };
-              return (
-                <>
-                  <View style={[cardStyle, { padding: 14 }]}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                      <View>
-                        <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text }}>Documents & Expiry</Text>
-                        <Text style={{ fontSize: 12, color: themeColors.textMuted, marginTop: 2 }}>
-                          RC, Insurance, FC, Permit & Driver Licence
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        style={[styles.primaryBtn, { backgroundColor: '#0891B2', marginBottom: 0, paddingHorizontal: 14, paddingVertical: 9 }]}
-                        onPress={openNewDocModal}
-                      >
-                        <Text style={styles.primaryBtnText}>+ Add Doc</Text>
-                      </TouchableOpacity>
-                    </View>
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      {[
-                        { key: 'expired', label: 'Expired', count: docSummary.expired || 0, color: themeColors.danger },
-                        { key: 'expiring_soon', label: 'Expiring', count: docSummary.expiringSoon || 0, color: '#D97706' },
-                        { key: 'valid', label: 'Valid', count: docSummary.valid || 0, color: themeColors.success },
-                      ].map((s) => (
-                        <TouchableOpacity
-                          key={s.key}
-                          onPress={() => setDocStatusFilter((prev) => (prev === s.key ? 'all' : s.key))}
-                          style={{
-                            flex: 1,
-                            paddingVertical: 10,
-                            borderRadius: 12,
-                            alignItems: 'center',
-                            backgroundColor: docStatusFilter === s.key ? s.color : themeColors.bg,
-                            borderWidth: 1,
-                            borderColor: docStatusFilter === s.key ? s.color : themeColors.border,
-                          }}
-                        >
-                          <Text style={{ fontSize: 16, fontWeight: '900', color: docStatusFilter === s.key ? '#fff' : s.color }}>
-                            {s.count}
-                          </Text>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: docStatusFilter === s.key ? '#fff' : themeColors.textMuted }}>
-                            {s.label}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  </View>
-
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      {[
-                        { key: 'all', label: `All (${docSummary.total || 0})` },
-                        { key: 'expiring_soon', label: 'Expiring Soon' },
-                        { key: 'expired', label: 'Expired' },
-                        { key: 'valid', label: 'Valid' },
-                      ].map((f) => {
-                        const active = docStatusFilter === f.key;
-                        return (
-                          <TouchableOpacity
-                            key={f.key}
-                            onPress={() => setDocStatusFilter(f.key)}
-                            style={{
-                              paddingHorizontal: 12,
-                              paddingVertical: 7,
-                              borderRadius: 16,
-                              backgroundColor: active ? '#0891B2' : themeColors.card,
-                              borderWidth: 1,
-                              borderColor: active ? '#0891B2' : themeColors.border,
-                            }}
-                          >
-                            <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#fff' : themeColors.text }}>
-                              {f.label}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </ScrollView>
-
-                  {documents.length === 0 ? (
-                    <View style={[cardStyle, { alignItems: 'center', paddingVertical: 32 }]}>
-                      <Ionicons name="document-text-outline" size={34} color={themeColors.textMuted} />
-                      <Text style={{ color: themeColors.textMuted, fontSize: fs(14), fontWeight: '700', marginTop: 8 }}>
-                        No documents added yet.
-                      </Text>
-                    </View>
-                  ) : (
-                    documents.map((d) => {
-                      const badge = getBadge(d);
-                      const targetLabel =
-                        d.assetName ||
-                        d.equipmentId?.name ||
-                        d.staffId?.userId?.name ||
-                        business?.name ||
-                        'General';
-                      return (
-                        <View key={d._id} style={cardStyle}>
-                          <View style={styles.rowBetween}>
-                            <View style={{ flex: 1, paddingRight: 8 }}>
-                              <Text style={[styles.itemTitle, { color: themeColors.text }]}>
-                                {d.docType}{d.docNumber ? ` • ${d.docNumber}` : ''}
-                              </Text>
-                              <Text style={[styles.itemSub, { color: themeColors.textMuted, marginTop: 2 }]}>
-                                {targetLabel}
-                              </Text>
-                            </View>
-                            <View style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10, backgroundColor: badge.bg }}>
-                              <Text style={{ fontSize: 11, fontWeight: '800', color: badge.color }}>{badge.label}</Text>
-                            </View>
-                          </View>
-                          <Text style={{ fontSize: 12, color: themeColors.textMuted, marginTop: 6, fontWeight: '600' }}>
-                            Expiry: {formatDate(d.expiryDate)}{d.notes ? `  •  ${d.notes}` : ''}
-                          </Text>
-                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-                            <TouchableOpacity
-                              style={[styles.smallBtn, { backgroundColor: '#0891B2' }]}
-                              onPress={() => {
-                                setDocForm({
-                                  _editId: d._id,
-                                  targetType: d.targetType || 'general',
-                                  assetName: d.assetName || targetLabel,
-                                  equipmentId: d.equipmentId?._id || '',
-                                  staffId: d.staffId?._id || '',
-                                  docType: d.docType || 'Insurance',
-                                  docNumber: d.docNumber || '',
-                                  expiryDate: toYMD(new Date(Date.now() + 365 * 86400000)),
-                                  reminderDays: String(d.reminderDays || 30),
-                                  notes: d.notes || '',
-                                });
-                                setOpenAddDoc(true);
-                              }}
-                            >
-                              <Text style={styles.smallBtnText}>Renew</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={[styles.smallBtn, { backgroundColor: themeColors.primary }]}
-                              onPress={() => {
-                                setDocForm({
-                                  _editId: d._id,
-                                  targetType: d.targetType || 'general',
-                                  assetName: d.assetName || targetLabel,
-                                  equipmentId: d.equipmentId?._id || '',
-                                  staffId: d.staffId?._id || '',
-                                  docType: d.docType || 'Insurance',
-                                  docNumber: d.docNumber || '',
-                                  expiryDate: toYMD(new Date(d.expiryDate)),
-                                  reminderDays: String(d.reminderDays || 30),
-                                  notes: d.notes || '',
-                                });
-                                setOpenAddDoc(true);
-                              }}
-                            >
-                              <Text style={styles.smallBtnText}>Edit</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={[styles.smallBtn, { backgroundColor: themeColors.danger }]}
-                              onPress={() => {
-                                showConfirm({
-                                  title: 'Delete Document?',
-                                  message: `Remove ${d.docType} (${targetLabel})?`,
-                                  confirmText: 'Delete',
-                                  danger: true,
-                                  onConfirm: async () => {
-                                    try {
-                                      await api.delete(`/documents/${d._id}`);
-                                      loadSection('documents');
-                                    } catch (err) {
-                                      showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not delete', type: 'error' });
-                                    }
-                                  },
-                                });
-                              }}
-                            >
-                              <Text style={styles.smallBtnText}>Delete</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      );
-                    })
-                  )}
-                  {renderLoadMoreBtn(documents.length)}
                 </>
               );
             })()}
@@ -3021,194 +2772,6 @@ export function MoreScreen({ route }) {
               >
                 <Text style={styles.primaryBtnText}>
                   {expSaving ? 'Saving...' : expForm._editId ? 'Update Expense' : 'Save Expense'}
-                </Text>
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </Modal>
-
-        <Modal visible={openAddDoc} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenAddDoc(false)}>
-          <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
-            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-              <Text style={[styles.modalTitle, { color: themeColors.text }]}>
-                {docForm._editId ? 'Update / Renew Document' : 'Add Document & Expiry'}
-              </Text>
-              <TouchableOpacity onPress={() => setOpenAddDoc(false)}>
-                <Ionicons name="close" size={26} color={themeColors.text} />
-              </TouchableOpacity>
-            </View>
-            <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
-              <Text style={[styles.label, { color: themeColors.textMuted }]}>Asset / Vehicle / Person Name<ReqStar /></Text>
-              <TextInput
-                style={inputStyle}
-                placeholderTextColor={themeColors.textMuted}
-                placeholder="e.g. TN 74 AB 1234, JCB-01, Driver Kumar, Shop"
-                value={docForm.assetName}
-                onChangeText={(v) => setDocForm((p) => ({ ...p, assetName: v }))}
-              />
-
-              {(equipmentList.length > 0 || employees.length > 0) && (
-                <>
-                  <Text style={[styles.label, { color: themeColors.textMuted, fontSize: 11 }]}>
-                    Quick Fill from Equipment / Staff (Optional)
-                  </Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      {equipmentList.map((eq) => {
-                        const active = docForm.equipmentId === eq._id && docForm.assetName === eq.name;
-                        return (
-                          <TouchableOpacity
-                            key={`eq-${eq._id}`}
-                            onPress={() =>
-                              setDocForm((p) => ({
-                                ...p,
-                                targetType: 'equipment',
-                                equipmentId: eq._id,
-                                staffId: '',
-                                assetName: eq.name,
-                              }))
-                            }
-                            style={[
-                              styles.pill,
-                              { backgroundColor: themeColors.card, borderColor: themeColors.border, marginRight: 0 },
-                              active && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
-                            ]}
-                          >
-                            <Text style={[styles.pillText, { color: themeColors.text }, active && styles.pillTextActive]}>
-                              {eq.name}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                      {employees.map((emp) => {
-                        const empName = emp.userId?.name || emp.name || 'Staff';
-                        const active = docForm.staffId === emp._id && docForm.assetName === empName;
-                        return (
-                          <TouchableOpacity
-                            key={`st-${emp._id}`}
-                            onPress={() =>
-                              setDocForm((p) => ({
-                                ...p,
-                                targetType: 'staff',
-                                staffId: emp._id,
-                                equipmentId: '',
-                                assetName: empName,
-                              }))
-                            }
-                            style={[
-                              styles.pill,
-                              { backgroundColor: themeColors.card, borderColor: themeColors.border, marginRight: 0 },
-                              active && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
-                            ]}
-                          >
-                            <Text style={[styles.pillText, { color: themeColors.text }, active && styles.pillTextActive]}>
-                              {empName}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </ScrollView>
-                </>
-              )}
-
-              <Text style={[styles.label, { color: themeColors.textMuted }]}>Document Type<ReqStar /></Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
-                <View style={{ flexDirection: 'row', gap: 6 }}>
-                  {['RC', 'Insurance', 'FC (Fitness)', 'Permit', 'PUC', 'Driving Licence', 'Calibration'].map((dt) => {
-                    const active = docForm.docType === dt;
-                    return (
-                      <TouchableOpacity
-                        key={dt}
-                        onPress={() => setDocForm((p) => ({ ...p, docType: dt }))}
-                        style={[
-                          styles.pill,
-                          { backgroundColor: themeColors.card, borderColor: themeColors.border, marginRight: 0 },
-                          active && { backgroundColor: '#0891B2', borderColor: '#0891B2' },
-                        ]}
-                      >
-                        <Text style={[styles.pillText, { color: themeColors.text }, active && styles.pillTextActive]}>
-                          {dt}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-              <TextInput
-                style={inputStyle}
-                placeholderTextColor={themeColors.textMuted}
-                placeholder="e.g. Insurance, RC, Licence..."
-                value={docForm.docType}
-                onChangeText={(v) => setDocForm((p) => ({ ...p, docType: v }))}
-              />
-
-              <Text style={[styles.label, { color: themeColors.textMuted }]}>Document / Policy Number (Optional)</Text>
-              <TextInput
-                style={inputStyle}
-                placeholderTextColor={themeColors.textMuted}
-                placeholder="e.g. TN74AB1234 / POL-9988"
-                value={docForm.docNumber}
-                onChangeText={(v) => setDocForm((p) => ({ ...p, docNumber: v }))}
-              />
-
-              <DatePickerField
-                label="Expiry Date *"
-                value={docForm.expiryDate}
-                onChange={(v) => setDocForm((p) => ({ ...p, expiryDate: v }))}
-                themeColors={themeColors}
-              />
-
-              <Text style={[styles.label, { color: themeColors.textMuted }]}>Notes (Optional)</Text>
-              <TextInput
-                style={inputStyle}
-                placeholderTextColor={themeColors.textMuted}
-                placeholder="e.g. New India Assurance / Agent phone"
-                value={docForm.notes}
-                onChangeText={(v) => setDocForm((p) => ({ ...p, notes: v }))}
-              />
-
-              <TouchableOpacity
-                disabled={docSaving}
-                style={[styles.primaryBtn, { backgroundColor: '#0891B2', opacity: docSaving ? 0.6 : 1 }]}
-                onPress={async () => {
-                  if (!docForm.assetName.trim()) {
-                    showAlert({ title: 'Required', message: 'Enter asset / person name', type: 'warning' });
-                    return;
-                  }
-                  if (!docForm.docType.trim()) {
-                    showAlert({ title: 'Required', message: 'Enter document type', type: 'warning' });
-                    return;
-                  }
-                  setDocSaving(true);
-                  try {
-                    const payload = {
-                      targetType: docForm.targetType || 'general',
-                      assetName: docForm.assetName.trim(),
-                      equipmentId: docForm.equipmentId || null,
-                      staffId: docForm.staffId || null,
-                      docType: docForm.docType.trim(),
-                      docNumber: docForm.docNumber.trim(),
-                      expiryDate: docForm.expiryDate ? new Date(`${docForm.expiryDate}T12:00:00`).toISOString() : new Date().toISOString(),
-                      reminderDays: Number(docForm.reminderDays || 30),
-                      notes: docForm.notes.trim(),
-                    };
-                    if (docForm._editId) {
-                      await api.patch(`/documents/${docForm._editId}`, payload);
-                    } else {
-                      await api.post('/documents', payload);
-                    }
-                    setOpenAddDoc(false);
-                    loadSection('documents');
-                  } catch (err) {
-                    showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save document', type: 'error' });
-                  } finally {
-                    setDocSaving(false);
-                  }
-                }}
-              >
-                <Text style={styles.primaryBtnText}>
-                  {docSaving ? 'Saving...' : docForm._editId ? 'Update Document' : 'Save Document'}
                 </Text>
               </TouchableOpacity>
             </ScrollView>
@@ -5947,7 +5510,6 @@ export function MoreScreen({ route }) {
     can('bookings.view') && { key: 'calendar', title: t.calendar, sub: t.calendarSub, icon: 'calendar', color: '#0D9488' },
     can('maintenance.view') && { key: 'maintenance', title: t.maintenance, sub: t.maintenanceSub, icon: 'build', color: '#D97706' },
     can(['expenses.view', 'maintenance.view']) && { key: 'expenses', title: 'Expenses', sub: 'Petrol, spares & shop bills', icon: 'wallet', color: '#EA580C' },
-    { key: 'documents', title: 'Documents & Expiry', sub: 'RC, Insurance, FC & Licence reminders', icon: 'document-text', color: '#0891B2' },
     can('reports.view') && { key: 'reports', title: t.reports, sub: t.reportsSub, icon: 'bar-chart', color: '#2563EB' },
     can(['subscription.view', 'settings.view']) && { key: 'subscription', title: t.subscription, sub: t.subscriptionSub, icon: 'card', color: '#16A34A' },
     can(['employees.view', 'roles.view']) && { key: 'team', title: t.teamStaff, sub: t.teamStaffSub, icon: 'person-add', color: '#0EA5E9' },

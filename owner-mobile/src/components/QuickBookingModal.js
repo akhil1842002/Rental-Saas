@@ -76,6 +76,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   const [editingCustomKey, setEditingCustomKey] = useState(null);
   const [editedLabels, setEditedLabels] = useState({});
   const [extraOwnerFields, setExtraOwnerFields] = useState([]);
+  const [activeOptionalKeys, setActiveOptionalKeys] = useState([]);
   const [equipmentList, setEquipmentList] = useState([]);
   const [cartItems, setCartItems] = useState([]);
   const [useNewCustomer, setUseNewCustomer] = useState(false);
@@ -107,7 +108,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setErrors({});
     setCartItems([]);
     setCustomAttributes({});
+    setExtraOwnerFields([]);
+    setActiveOptionalKeys([]);
     setNewCustomLabel('');
+    setNewCustomValue('');
     setEditingCustomKey(null);
     setSiteLocation('');
     setDepositRupees('');
@@ -342,6 +346,9 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               },
             ];
 
+      const cleanedCustomAttrs = Object.fromEntries(
+        Object.entries(customAttributes || {}).filter(([, v]) => String(v ?? '').trim() !== '')
+      );
       const res = await api.post('/bookings', {
         ...(useNewCustomer
           ? { newCustomer: { name: newName.trim(), phone: newPhone.trim() } }
@@ -349,12 +356,12 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
         items: itemsPayload,
         startDate: start.toISOString(),
         endDate: end.toISOString(),
-        siteLocation: siteLocation || customAttributes.site_location || '',
+        siteLocation: siteLocation || cleanedCustomAttrs.site_location || '',
         taxPaise,
         securityDepositPaise: Math.round(Number(depositRupees || 0) * 100),
         advancePaidPaise: Math.round(Number(advanceRupees || 0) * 100),
         isQuotation,
-        customAttributes,
+        customAttributes: cleanedCustomAttrs,
       });
       await scheduleBookingReminders(res.data?.booking);
       onCreated?.();
@@ -784,12 +791,30 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             const catSlug = selectedEquipment?.categorySlug || business?.primaryCategorySlug;
             const catObj = categoryList.find((c) => c.slug === catSlug);
             const catFields = (catObj?.bookingAttributes || []).filter((f) => f.isActive !== false);
+            const requiredCatFields = catFields.filter((f) => f.required === true);
+            const optionalCatFields = catFields.filter((f) => f.required !== true);
             const ownerFields = [
               ...(business?.customBookingFields || []).filter((f) => f.enabled !== false),
               ...extraOwnerFields,
             ];
             const ownerKeys = new Set(ownerFields.map((f) => f.key));
-            const merged = [...catFields, ...ownerFields];
+            const presetDefs = ['Site Location', 'Event Venue', 'Contact Phone', 'Operator / Driver', 'Notes'].map((label) => ({
+              key: label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
+              label,
+              type: 'text',
+              required: false,
+            }));
+
+            const poolMap = new Map();
+            [...optionalCatFields, ...ownerFields, ...presetDefs].forEach((f) => {
+              if (f?.key && !poolMap.has(f.key) && !requiredCatFields.some((r) => r.key === f.key)) {
+                poolMap.set(f.key, f);
+              }
+            });
+            const optionalPool = Array.from(poolMap.values());
+            const activeSet = new Set(activeOptionalKeys);
+            const activeOptionalFields = optionalPool.filter((f) => activeSet.has(f.key));
+            const merged = [...requiredCatFields, ...activeOptionalFields];
 
             const addCustomBookingField = async (lblInput, valInput = '') => {
               const lbl = String(lblInput || '').trim();
@@ -815,10 +840,11 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               }
               const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
               if (!key) return;
+              setActiveOptionalKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
               if (String(valInput).trim()) {
                 setCustomAttributes((prev) => ({ ...prev, [key]: String(valInput).trim() }));
               }
-              if (!merged.some((m) => m.key === key)) {
+              if (!poolMap.has(key) && !requiredCatFields.some((r) => r.key === key)) {
                 const newField = { key, label: lbl, type: 'text', required: false, enabled: true };
                 const nextList = [...(business?.customBookingFields || []), ...extraOwnerFields, newField];
                 setExtraOwnerFields((prev) => [...prev, newField]);
@@ -857,12 +883,12 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                     }}
                   >
                     <Text style={{ fontSize: 11, fontWeight: '700', color: merged.length > 0 ? themeColors.primary : themeColors.textMuted }}>
-                      {merged.length > 0 ? `${merged.length} active` : 'Optional'}
+                      {merged.length > 0 ? `${merged.length} selected` : 'Optional'}
                     </Text>
                   </View>
                 </View>
                 <Text style={{ fontSize: 12, color: themeColors.textMuted, marginBottom: 10 }}>
-                  Add site location, venue, contact phone, or notes (saved for future bookings)
+                  Tap any optional field below only if needed for this booking
                 </Text>
 
                 {merged.map((f) => (
@@ -884,8 +910,8 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                       <Text style={{ fontSize: 11, fontWeight: '800', color: themeColors.primary, textTransform: 'uppercase', letterSpacing: 0.4 }}>
                         {editedLabels[f.key] || f.label}
                       </Text>
-                      {ownerKeys.has(f.key) && (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {ownerKeys.has(f.key) && (
                           <TouchableOpacity
                             onPress={() => {
                               setEditingCustomKey(f.key);
@@ -895,10 +921,11 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                           >
                             <Ionicons name="create-outline" size={14} color={themeColors.primary} />
                           </TouchableOpacity>
+                        )}
+                        {!f.required && (
                           <TouchableOpacity
-                            onPress={async () => {
-                              const nextList = ownerFields.filter((x) => x.key !== f.key);
-                              setExtraOwnerFields((prev) => prev.filter((x) => x.key !== f.key));
+                            onPress={() => {
+                              setActiveOptionalKeys((prev) => prev.filter((k) => k !== f.key));
                               if (editingCustomKey === f.key) {
                                 setEditingCustomKey(null);
                                 setNewCustomLabel('');
@@ -908,16 +935,13 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                                 delete copy[f.key];
                                 return copy;
                               });
-                              try {
-                                await api.patch('/business/settings', { customBookingFields: nextList });
-                              } catch {}
                             }}
                             style={{ padding: 5, borderRadius: 8, backgroundColor: 'rgba(239,68,68,0.12)' }}
                           >
-                            <Ionicons name="trash-outline" size={14} color={themeColors.danger} />
+                            <Ionicons name="close-outline" size={15} color={themeColors.danger} />
                           </TouchableOpacity>
-                        </View>
-                      )}
+                        )}
+                      </View>
                     </View>
                     <TextInput
                       style={{ fontSize: 14, fontWeight: '700', color: themeColors.text, paddingVertical: 2 }}
@@ -932,26 +956,23 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
 
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
                   <View style={{ flexDirection: 'row', gap: 6 }}>
-                    {['Site Location', 'Event Venue', 'Contact Phone', 'Operator / Driver', 'Notes'].map((preset) => {
-                      const k = preset.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-                      const exists = merged.some((m) => m.key === k);
-                      if (exists) return null;
-                      const selected = newCustomLabel === preset;
+                    {optionalPool.map((opt) => {
+                      if (activeSet.has(opt.key)) return null;
                       return (
                         <TouchableOpacity
-                          key={preset}
-                          onPress={() => setNewCustomLabel(preset)}
+                          key={opt.key}
+                          onPress={() => setActiveOptionalKeys((prev) => (prev.includes(opt.key) ? prev : [...prev, opt.key]))}
                           style={{
                             paddingHorizontal: 10,
-                            paddingVertical: 5,
+                            paddingVertical: 6,
                             borderRadius: 14,
-                            backgroundColor: selected ? themeColors.primary : themeColors.bg,
+                            backgroundColor: themeColors.bg,
                             borderWidth: 1,
-                            borderColor: selected ? themeColors.primary : themeColors.border,
+                            borderColor: themeColors.border,
                           }}
                         >
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: selected ? '#fff' : themeColors.textMuted }}>
-                            + {preset}
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted }}>
+                            + {editedLabels[opt.key] || opt.label}
                           </Text>
                         </TouchableOpacity>
                       );

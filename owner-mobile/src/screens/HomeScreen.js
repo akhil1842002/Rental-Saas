@@ -582,13 +582,11 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                     ● {t.maintShort}: {maintCount}
                   </Text>
                 </View>
-                {inactCount > 0 && (
-                  <View style={[styles.miniPill, { backgroundColor: themeColors.dangerLight || '#FEE2E2' }]}>
-                    <Text style={[styles.miniPillText, { color: '#DC2626' }]}>
-                      ● Inactive: {inactCount}
-                    </Text>
-                  </View>
-                )}
+                <View style={[styles.miniPill, { backgroundColor: themeColors.dangerLight || '#FEE2E2' }]}>
+                  <Text style={[styles.miniPillText, { color: '#DC2626' }]}>
+                    ● Inactive: {inactCount}
+                  </Text>
+                </View>
               </View>
             </View>
           );

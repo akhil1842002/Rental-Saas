@@ -7,6 +7,7 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -268,6 +269,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       fuelLevel: 'Full',
       notes: '',
       startTimeStr: formatTime12(new Date()),
+      showMeterFuel: needsMeterAndFuel(b, categoryMap),
     });
     setDispatchTarget(b);
   };
@@ -282,6 +284,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     const nowTime = formatTime12(new Date());
     const firstHourly = (b.items || []).find((it) => it.rentalUnit === 'hour');
     const bookedHrs = firstHourly?.duration ? String(firstHourly.duration) : '1';
+    const hadStartMeter =
+      b.dispatchInfo?.startMeterReading !== undefined && b.dispatchInfo?.startMeterReading !== null;
     setReturnQtyMap(initQty);
     setReturnForm({
       endMeter: '',
@@ -293,12 +297,13 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       endTimeStr: nowTime,
       billingMode: 'booked',
       finalHours: bookedHrs,
+      showMeterFuel: needsMeterAndFuel(b, categoryMap) || hadStartMeter,
     });
     setReturnTarget(b);
   };
 
   const [dispatchTarget, setDispatchTarget] = useState(null);
-  const [dispatchForm, setDispatchForm] = useState({ startMeter: '', fuelLevel: 'Full', notes: '', startTimeStr: '' });
+  const [dispatchForm, setDispatchForm] = useState({ startMeter: '', fuelLevel: 'Full', notes: '', startTimeStr: '', showMeterFuel: false });
 
   const [returnTarget, setReturnTarget] = useState(null);
   const [returnQtyMap, setReturnQtyMap] = useState({});
@@ -642,12 +647,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   );
 
   const handleQuickDispatch = (b) => {
-    if (needsMeterAndFuel(b, categoryMap)) {
-      setDispatchForm({
-        startMeter: '',
-        fuelLevel: 'Full',
-        notes: '',
-      });
+    const hasHourly = (b.items || []).some((it) => it.rentalUnit === 'hour');
+    if (needsMeterAndFuel(b, categoryMap) || hasHourly) {
       openDispatchModal(b);
       return;
     }
@@ -677,8 +678,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       const dispatchDt = buildDateWithTime(new Date(), dispatchForm.startTimeStr);
       await api.post(`/bookings/${dispatchTarget._id}/dispatch`, {
         dispatchedAt: dispatchDt.toISOString(),
-        startMeterReading: dispatchForm.startMeter ? Number(dispatchForm.startMeter) : undefined,
-        fuelLevel: dispatchForm.fuelLevel,
+        startMeterReading:
+          dispatchForm.showMeterFuel && dispatchForm.startMeter
+            ? Number(dispatchForm.startMeter)
+            : undefined,
+        fuelLevel: dispatchForm.showMeterFuel ? dispatchForm.fuelLevel : undefined,
         checklistPassed: true,
         notes: dispatchForm.notes,
       });
@@ -715,7 +719,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         ...(hasHourly && Number.isFinite(parsedFinalHrs) && parsedFinalHrs > 0
           ? { finalHours: parsedFinalHrs }
           : {}),
-        endMeterReading: returnForm.endMeter ? Number(returnForm.endMeter) : undefined,
+        endMeterReading:
+          returnForm.showMeterFuel && returnForm.endMeter
+            ? Number(returnForm.endMeter)
+            : undefined,
         condition: returnForm.condition,
         damageChargePaise: Math.round(Number(returnForm.damageRupees || 0) * 100),
         lateFeePaise: Math.round(Number(returnForm.lateRupees || 0) * 100),
@@ -1193,7 +1200,36 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 );
               })}
             </View>
-            {needsMeterAndFuel(dispatchTarget, categoryMap) && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingVertical: 10,
+                paddingHorizontal: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: themeColors.border,
+                backgroundColor: themeColors.card,
+                marginBottom: 12,
+              }}
+            >
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
+                  Track Meter & Fuel
+                </Text>
+                <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
+                  Optional odometer / hour-meter & fuel check
+                </Text>
+              </View>
+              <Switch
+                value={!!dispatchForm.showMeterFuel}
+                onValueChange={(v) => setDispatchForm((p) => ({ ...p, showMeterFuel: v }))}
+                trackColor={{ false: themeColors.border, true: themeColors.primary }}
+                thumbColor="#fff"
+              />
+            </View>
+            {dispatchForm.showMeterFuel && (
               <>
                 <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Starting Meter Reading (optional)</Text>
                 <TextInput
@@ -1423,7 +1459,39 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 </View>
               );
             })()}
-            {needsMeterAndFuel(returnTarget, categoryMap) && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingVertical: 10,
+                paddingHorizontal: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: themeColors.border,
+                backgroundColor: themeColors.card,
+                marginBottom: 12,
+              }}
+            >
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
+                  Track Meter & Fuel
+                </Text>
+                <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
+                  {returnTarget?.dispatchInfo?.startMeterReading !== undefined &&
+                  returnTarget?.dispatchInfo?.startMeterReading !== null
+                    ? `Start Meter: ${returnTarget.dispatchInfo.startMeterReading}`
+                    : 'Optional ending meter reading'}
+                </Text>
+              </View>
+              <Switch
+                value={!!returnForm.showMeterFuel}
+                onValueChange={(v) => setReturnForm((p) => ({ ...p, showMeterFuel: v }))}
+                trackColor={{ false: themeColors.border, true: themeColors.primary }}
+                thumbColor="#fff"
+              />
+            </View>
+            {returnForm.showMeterFuel && (
               <>
                 <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Ending Meter Reading</Text>
                 <TextInput

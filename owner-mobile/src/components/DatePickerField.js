@@ -220,7 +220,7 @@ export function DatePickerField({
             </View>
 
             {showTime && (
-              <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: themeColors.border }}>
+              <View style={{ marginTop: 10, paddingTop: 12, paddingBottom: 4, borderTopWidth: 1, borderTopColor: themeColors.border }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                   <Text style={{ color: themeColors.textMuted, fontSize: 12, fontWeight: '700' }}>Time</Text>
                   <Text style={{ color: themeColors.primary, fontSize: 14, fontWeight: '800' }}>
@@ -318,7 +318,7 @@ const styles = StyleSheet.create({
   colTitle: { fontSize: 11, fontWeight: '700', textAlign: 'center', marginBottom: 6 },
   list: { maxHeight: 190 },
   item: { paddingVertical: 8, borderRadius: 8, alignItems: 'center', marginBottom: 3 },
-  confirmBtn: { paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
+  confirmBtn: { marginTop: 14, paddingVertical: 13, borderRadius: 12, alignItems: 'center' },
   confirmText: { color: '#fff', fontWeight: '800', fontSize: 14 },
 });
 

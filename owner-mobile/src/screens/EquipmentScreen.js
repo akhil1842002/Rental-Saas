@@ -1512,13 +1512,11 @@ export function EquipmentScreen({ refreshKey }) {
                           ● {t.maintShort}: {maintCount}
                         </Text>
                       </View>
-                      {inactCount > 0 && (
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: themeColors.dangerLight || '#FEE2E2' }}>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
-                            ● Inactive: {inactCount}
-                          </Text>
-                        </View>
-                      )}
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: themeColors.dangerLight || '#FEE2E2' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
+                          ● Inactive: {inactCount}
+                        </Text>
+                      </View>
                     </View>
                   </View>
                 );

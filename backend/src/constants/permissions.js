@@ -28,6 +28,8 @@ export const TENANT_PERMISSIONS = [
   'reports.view',
   'employees.view',
   'employees.manage',
+  'attendance.view',
+  'attendance.manage',
   'roles.view',
   'roles.manage',
   'branches.view',

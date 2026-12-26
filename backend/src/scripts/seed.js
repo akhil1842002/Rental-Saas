@@ -685,6 +685,8 @@ async function seed() {
         'dispatch.manage',
         'returns.manage',
         'payments.record',
+        'attendance.view',
+        'attendance.manage',
       ],
       createdBy: owner1._id,
     });

@@ -81,6 +81,7 @@ export function MoreScreen({ route }) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
   const [attRecords, setAttRecords] = useState({});
+  const [attStaff, setAttStaff] = useState([]);
   const [attSummary, setAttSummary] = useState([]);
   const [attExpandedStaffId, setAttExpandedStaffId] = useState(null);
   const [attBusyId, setAttBusyId] = useState(null);
@@ -316,12 +317,11 @@ export function MoreScreen({ route }) {
         const res = await api.get('/bookings/calendar');
         setCalendar(res.data.events || []);
       } else if (sec === 'attendance') {
-        const [empRes, dayRes, sumRes] = await Promise.all([
-          api.get('/employees').catch(() => ({ data: { employees: [] } })),
-          api.get('/attendance', { params: { date: attDate } }).catch(() => ({ data: { records: [] } })),
+        const [dayRes, sumRes] = await Promise.all([
+          api.get('/attendance', { params: { date: attDate } }).catch(() => ({ data: { records: [], staff: [] } })),
           api.get('/attendance/summary', { params: { month: attMonth } }).catch(() => ({ data: { summary: [] } })),
         ]);
-        setEmployees(empRes.data.employees || []);
+        setAttStaff(dayRes.data.staff || []);
         const map = {};
         (dayRes.data.records || []).forEach((r) => {
           map[String(r.staffId)] = r.status;
@@ -979,6 +979,7 @@ export function MoreScreen({ route }) {
                 setAttDate(nextDate);
                 try {
                   const res = await api.get('/attendance', { params: { date: nextDate } });
+                  if (Array.isArray(res.data.staff)) setAttStaff(res.data.staff);
                   const map = {};
                   (res.data.records || []).forEach((r) => {
                     map[String(r.staffId)] = r.status;
@@ -998,7 +999,7 @@ export function MoreScreen({ route }) {
               };
               const [my, mm] = attMonth.split('-').map(Number);
               const monthLabel = `${MONTHS_SHORT[(mm || 1) - 1]} ${my}`;
-              const activeStaff = employees.filter((m) => m.status !== 'inactive' && !m.excludeFromBookingStaff);
+              const activeStaff = attStaff.filter((m) => m.status !== 'inactive' && !m.excludeFromBookingStaff);
               const markStatus = async (emp, clickedStatus) => {
                 const empId = String(emp._id);
                 const current = attRecords[empId];
@@ -1103,6 +1104,7 @@ export function MoreScreen({ route }) {
                                 setAttDate(today);
                                 try {
                                   const res = await api.get('/attendance', { params: { date: today } });
+                                  if (Array.isArray(res.data.staff)) setAttStaff(res.data.staff);
                                   const map = {};
                                   (res.data.records || []).forEach((r) => {
                                     map[String(r.staffId)] = r.status;
@@ -1149,7 +1151,7 @@ export function MoreScreen({ route }) {
                                   { key: 'absent', label: 'Absent', bg: '#DC2626' },
                                 ].map((opt) => {
                                   const active = st === opt.key;
-                                  const canMark = can('employees.manage');
+                                  const canMark = can('attendance.manage');
                                   return (
                                     <TouchableOpacity
                                       key={opt.key}
@@ -5339,6 +5341,7 @@ export function MoreScreen({ route }) {
                         'invoices.view': 'View Invoices', 'invoices.create': 'Create Invoices',
                         'payments.view': 'View Payments', 'payments.record': 'Record Payments',
                         'employees.view': 'View Staff', 'employees.manage': 'Manage Staff',
+                        'attendance.view': 'View Attendance', 'attendance.manage': 'Manage Attendance',
                         'roles.view': 'View Roles', 'roles.manage': 'Manage Roles',
                         'branches.view': 'View Branches', 'branches.manage': 'Manage Branches',
                         'support.view': 'View Support', 'support.manage': 'Manage Support',
@@ -5834,6 +5837,8 @@ export function MoreScreen({ route }) {
                     items: [
                       { key: 'employees.view', label: 'View Staff' },
                       { key: 'employees.manage', label: 'Manage Staff' },
+                      { key: 'attendance.view', label: 'View Attendance' },
+                      { key: 'attendance.manage', label: 'Manage Attendance' },
                       { key: 'roles.view', label: 'View Roles' },
                       { key: 'roles.manage', label: 'Manage Roles' },
                       { key: 'branches.view', label: 'View Branches' },
@@ -5873,7 +5878,7 @@ export function MoreScreen({ route }) {
                       'dashboard.view', 'equipment.view', 'equipment.create', 'equipment.edit', 'assets.view', 'assets.manage',
                       'bookings.view', 'bookings.create', 'bookings.edit', 'bookings.confirm', 'dispatch.manage', 'returns.manage',
                       'maintenance.view', 'maintenance.manage', 'expenses.view', 'expenses.manage',
-                      'customers.view', 'customers.create', 'employees.view',
+                      'customers.view', 'customers.create', 'employees.view', 'attendance.view', 'attendance.manage',
                     ],
                   },
                   { label: 'Full Access', keys: allKeys },
@@ -6403,7 +6408,7 @@ export function MoreScreen({ route }) {
     can('bookings.view') && { key: 'calendar', title: t.calendar, sub: t.calendarSub, icon: 'calendar', color: '#0D9488' },
     can('maintenance.view') && { key: 'maintenance', title: t.maintenance, sub: t.maintenanceSub, icon: 'build', color: '#D97706' },
     can(['expenses.view', 'maintenance.view']) && { key: 'expenses', title: 'Expenses', sub: 'Petrol, spares & shop bills', icon: 'wallet', color: '#EA580C' },
-    can(['employees.view', 'employees.manage']) && { key: 'attendance', title: 'Attendance', sub: 'Track staff Full / Half / Absent days', icon: 'checkbox', color: '#0F766E' },
+    can(['attendance.view', 'attendance.manage']) && { key: 'attendance', title: 'Attendance', sub: 'Track staff Full / Half / Absent days', icon: 'checkbox', color: '#0F766E' },
     can('reports.view') && { key: 'reports', title: t.reports, sub: t.reportsSub, icon: 'bar-chart', color: '#2563EB' },
     can(['subscription.view', 'settings.view']) && { key: 'subscription', title: t.subscription, sub: t.subscriptionSub, icon: 'card', color: '#16A34A' },
     can(['employees.view', 'roles.view']) && { key: 'team', title: t.teamStaff, sub: t.teamStaffSub, icon: 'person-add', color: '#0EA5E9' },

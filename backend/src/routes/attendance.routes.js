@@ -16,19 +16,34 @@ const markSchema = z.object({
 });
 
 export async function attendanceRoutes(app) {
-  app.get('/attendance', { preHandler: requireAnyPermission(['employees.view', 'employees.manage']) }, async (req) => {
+  app.get('/attendance', { preHandler: requireAnyPermission(['attendance.view', 'attendance.manage']) }, async (req) => {
     const date = String(req.query?.date || '').trim();
     if (!DATE_RE.test(date)) {
       throw new AppError('Invalid date format (use YYYY-MM-DD)', 400, 'INVALID_DATE');
     }
-    const records = await StaffAttendance.find({
-      businessId: req.businessId,
-      date,
-    }).lean();
-    return { date, records };
+    const [records, members] = await Promise.all([
+      StaffAttendance.find({
+        businessId: req.businessId,
+        date,
+      }).lean(),
+      BusinessMember.find({ businessId: req.businessId, status: 'active' })
+        .populate('userId', 'name phone')
+        .lean(),
+    ]);
+    const staff = members
+      .filter((m) => !m.excludeFromBookingStaff)
+      .map((m) => ({
+        _id: m._id,
+        name: m.userId?.name || 'Staff',
+        phone: m.userId?.phone || '',
+        status: m.status,
+        excludeFromBookingStaff: !!m.excludeFromBookingStaff,
+        userId: { name: m.userId?.name || 'Staff', phone: m.userId?.phone || '' },
+      }));
+    return { date, records, staff };
   });
 
-  app.post('/attendance', { preHandler: requirePermission('employees.manage') }, async (req) => {
+  app.post('/attendance', { preHandler: requirePermission('attendance.manage') }, async (req) => {
     const body = markSchema.parse(req.body || {});
     if (body.status === 'off') {
       await StaffAttendance.deleteOne({
@@ -63,7 +78,7 @@ export async function attendanceRoutes(app) {
     return { record };
   });
 
-  app.get('/attendance/summary', { preHandler: requireAnyPermission(['employees.view', 'employees.manage']) }, async (req) => {
+  app.get('/attendance/summary', { preHandler: requireAnyPermission(['attendance.view', 'attendance.manage']) }, async (req) => {
     const now = new Date();
     const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const month = String(req.query?.month || fallbackMonth).trim();

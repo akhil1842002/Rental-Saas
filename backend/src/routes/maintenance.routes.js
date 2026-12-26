@@ -226,19 +226,23 @@ export async function maintenanceRoutes(app) {
     };
   });
 
-  app.post('/expenses', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req, reply) => {
+  app.post('/expenses', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage', 'bookings.create', 'bookings.edit']) }, async (req, reply) => {
     const schema = z.object({
-      category: z.enum(['fuel', 'spares', 'transport', 'shop', 'other']).default('fuel'),
+      category: z.enum(['fuel', 'spares', 'transport', 'staff', 'food', 'shop', 'other']).default('fuel'),
       title: z.string().min(2),
       amountPaise: z.number().int().min(1),
       expenseDate: z.string().optional(),
       notes: z.string().optional().default(''),
       bookingId: z.string().optional().nullable(),
+      staffId: z.string().optional().nullable(),
+      staffName: z.string().optional().default(''),
     });
     const body = schema.parse(req.body || {});
     const expense = await Expense.create({
       businessId: req.businessId,
       bookingId: body.bookingId || null,
+      staffId: body.staffId || null,
+      staffName: body.staffName?.trim() || '',
       category: body.category,
       title: body.title.trim(),
       amountPaise: body.amountPaise,
@@ -251,11 +255,13 @@ export async function maintenanceRoutes(app) {
 
   app.patch('/expenses/:id', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req) => {
     const schema = z.object({
-      category: z.enum(['fuel', 'spares', 'transport', 'shop', 'other']).optional(),
+      category: z.enum(['fuel', 'spares', 'transport', 'staff', 'food', 'shop', 'other']).optional(),
       title: z.string().min(2).optional(),
       amountPaise: z.number().int().min(1).optional(),
       expenseDate: z.string().optional(),
       notes: z.string().optional(),
+      staffId: z.string().optional().nullable(),
+      staffName: z.string().optional(),
     });
     const body = schema.parse(req.body || {});
     const update = {};
@@ -264,6 +270,8 @@ export async function maintenanceRoutes(app) {
     if (body.amountPaise !== undefined) update.amountPaise = body.amountPaise;
     if (body.expenseDate !== undefined) update.expenseDate = new Date(body.expenseDate);
     if (body.notes !== undefined) update.notes = body.notes.trim();
+    if (body.staffId !== undefined) update.staffId = body.staffId || null;
+    if (body.staffName !== undefined) update.staffName = body.staffName.trim();
 
     const expense = assertFound(
       await Expense.findOneAndUpdate(

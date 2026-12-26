@@ -915,8 +915,10 @@ export function MoreScreen({ route }) {
               const totalExpPaise = filteredExp.reduce((acc, ex) => acc + (ex.amountPaise || 0), 0);
               const CAT_LABELS = {
                 fuel: 'Fuel / Petrol',
-                spares: 'Spare Parts',
+                staff: 'Staff Payout',
                 transport: 'Transport',
+                food: 'Food',
+                spares: 'Spare Parts',
                 shop: 'Shop / EB',
                 other: 'Other',
               };
@@ -2596,8 +2598,10 @@ export function MoreScreen({ route }) {
             {detailExpense && (() => {
               const CAT_LABELS = {
                 fuel: 'Fuel / Petrol',
-                spares: 'Spare Parts',
+                staff: 'Staff Payout',
                 transport: 'Transport',
+                food: 'Food',
+                spares: 'Spare Parts',
                 shop: 'Shop / EB',
                 other: 'Other',
               };
@@ -2707,8 +2711,10 @@ export function MoreScreen({ route }) {
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
                 {[
                   { key: 'fuel', label: 'Fuel / Petrol' },
-                  { key: 'spares', label: 'Spare Parts' },
+                  { key: 'staff', label: 'Staff Payout' },
                   { key: 'transport', label: 'Transport' },
+                  { key: 'food', label: 'Food' },
+                  { key: 'spares', label: 'Spare Parts' },
                   { key: 'shop', label: 'Shop / EB' },
                   { key: 'other', label: 'Other' },
                 ].map((c) => {

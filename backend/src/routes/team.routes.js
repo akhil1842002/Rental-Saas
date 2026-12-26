@@ -5,6 +5,7 @@ import { User } from '../models/User.js';
 import { Business } from '../models/Business.js';
 import { BusinessMember } from '../models/BusinessMember.js';
 import { Booking } from '../models/Booking.js';
+import { Expense } from '../models/Expense.js';
 import { StaffSalary } from '../models/StaffSalary.js';
 import { Equipment } from '../models/Equipment.js';
 import { Branch } from '../models/Branch.js';
@@ -266,38 +267,29 @@ export async function teamRoutes(app) {
   });
 
   app.get('/employees/:id/salaries', { preHandler: requirePermission('employees.view') }, async (req) => {
-    const [salaries, bookings] = await Promise.all([
+    const [salaries, payoutExpenses] = await Promise.all([
       StaffSalary.find({
         businessId: req.businessId,
         staffId: req.params.id,
       }).sort({ paidDate: -1, createdAt: -1 }),
-      Booking.find({
+      Expense.find({
         businessId: req.businessId,
-        status: { $nin: ['cancelled', 'quotation'] },
-        'additionalCharges.staffId': req.params.id,
+        staffId: req.params.id,
       })
-        .select('bookingNumber customerName startDate status additionalCharges createdAt')
-        .sort({ createdAt: -1 }),
+        .populate('bookingId', 'bookingNumber customerName')
+        .sort({ expenseDate: -1, createdAt: -1 }),
     ]);
 
-    const bookingPayouts = [];
-    for (const b of bookings) {
-      for (const ch of b.additionalCharges || []) {
-        if (String(ch.staffId) === String(req.params.id)) {
-          bookingPayouts.push({
-            _id: ch._id,
-            bookingId: b._id,
-            bookingNumber: b.bookingNumber,
-            customerName: b.customerName,
-            date: ch.addedAt || b.startDate || b.createdAt,
-            label: ch.label,
-            customerChargePaise: ch.amountPaise || 0,
-            payoutPaise: ch.staffPayoutPaise ?? ch.amountPaise ?? 0,
-          });
-        }
-      }
-    }
-    bookingPayouts.sort((a, b) => new Date(b.date) - new Date(a.date));
+    const bookingPayouts = payoutExpenses.map((ex) => ({
+      _id: ex._id,
+      bookingId: ex.bookingId?._id || ex.bookingId,
+      bookingNumber: ex.bookingId?.bookingNumber || 'General',
+      customerName: ex.bookingId?.customerName || '',
+      date: ex.expenseDate || ex.createdAt,
+      label: ex.title,
+      customerChargePaise: 0,
+      payoutPaise: ex.amountPaise || 0,
+    }));
 
     return { salaries, bookingPayouts };
   });

@@ -71,7 +71,7 @@ export async function reportsRoutes(app) {
       Expense.find({
         businessId,
         ...dateFilter('expenseDate'),
-      }).select('category title amountPaise expenseDate createdAt'),
+      }).select('category staffId staffName title amountPaise expenseDate createdAt'),
     ]);
 
     const now = new Date();
@@ -132,7 +132,6 @@ export async function reportsRoutes(app) {
 
       for (const ch of b.additionalCharges || []) {
         if (ch.staffId || ch.staffName) {
-          const payoutPaise = ch.staffPayoutPaise ?? ch.amountPaise ?? 0;
           const billedPaise = ch.amountPaise || 0;
           const sKey = String(ch.staffId || ch.staffName);
           const sCur = staffMap.get(sKey) || {
@@ -144,12 +143,8 @@ export async function reportsRoutes(app) {
             salaryPaise: 0,
             totalPaise: 0,
           };
-          sCur.bookingsCount += 1;
-          sCur.bookingPaise += payoutPaise;
           sCur.customerBilledPaise += billedPaise;
-          sCur.totalPaise += payoutPaise;
           staffMap.set(sKey, sCur);
-          staffChargesPaise += payoutPaise;
         }
       }
 
@@ -222,8 +217,30 @@ export async function reportsRoutes(app) {
       staffSalariesPaise += s.amountPaise || 0;
     }
 
+    // Staff payouts from Booking Expenses (no double deduction with additionalCharges)
+    for (const ex of expenses) {
+      if (ex.staffId || ex.category === 'staff') {
+        const sKey = String(ex.staffId || ex.staffName || ex.title || 'Staff');
+        const sCur = staffMap.get(sKey) || {
+          staffName: ex.staffName || ex.title || 'Staff',
+          bookingsCount: 0,
+          bookingPaise: 0,
+          customerBilledPaise: 0,
+          salaryCount: 0,
+          salaryPaise: 0,
+          totalPaise: 0,
+        };
+        sCur.bookingsCount += 1;
+        sCur.bookingPaise += ex.amountPaise || 0;
+        sCur.totalPaise += ex.amountPaise || 0;
+        staffMap.set(sKey, sCur);
+        staffChargesPaise += ex.amountPaise || 0;
+      }
+    }
+
     const expensesCostPaise = expenses.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
-    const netProfitPaise = collectedPaise - maintenanceCostPaise - staffChargesPaise - staffSalariesPaise - expensesCostPaise;
+    // staffChargesPaise from expenses is already included inside expensesCostPaise
+    const netProfitPaise = collectedPaise - maintenanceCostPaise - staffSalariesPaise - expensesCostPaise;
     const spanDays = start && end ? Math.ceil((end.getTime() - start.getTime()) / 86400000) : 365;
     const byMonth = period === 'year' || period === 'all' || spanDays > 45;
     const bucketMap = new Map();
@@ -257,11 +274,6 @@ export async function reportsRoutes(app) {
       const row = getBucket(refDt);
       row.bookings += 1;
       row.billedPaise += b.pricing?.totalAmountPaise || 0;
-      for (const ch of b.additionalCharges || []) {
-        if (ch.staffId || ch.staffName) {
-          row.staffPaise += ch.staffPayoutPaise ?? ch.amountPaise ?? 0;
-        }
-      }
     }
     for (const p of payments) {
       if (p.paymentType === 'deposit_refund') continue;
@@ -281,7 +293,7 @@ export async function reportsRoutes(app) {
       row.expensesPaise += ex.amountPaise || 0;
     }
     const periodBreakdown = Array.from(bucketMap.values())
-      .map((r) => ({ ...r, netPaise: r.collectedPaise - r.maintenancePaise - r.expensesPaise - r.staffPaise - r.salaryPaise }))
+      .map((r) => ({ ...r, netPaise: r.collectedPaise - r.maintenancePaise - r.expensesPaise - r.salaryPaise }))
       .sort((a, b) => b.key.localeCompare(a.key));
 
     return {

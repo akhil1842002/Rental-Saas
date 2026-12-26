@@ -188,7 +188,7 @@ export async function ownerDashboardRoutes(app) {
         Expense.find({
           businessId,
           ...(since ? { expenseDate: { $gte: since } } : {}),
-        }).select('amountPaise'),
+        }).select('amountPaise category staffId staffName'),
       ]);
 
       const assetCounts = {
@@ -313,18 +313,16 @@ export async function ownerDashboardRoutes(app) {
       }
 
       const maintenanceCostPaise = periodMaintenanceRecords.reduce((acc, m) => acc + (m.costPaise || 0), 0);
-      let staffBookingPayoutPaise = 0;
-      for (const b of periodChargeBookings) {
-        for (const ch of b.additionalCharges || []) {
-          if (ch.staffId || ch.staffName) {
-            staffBookingPayoutPaise += ch.staffPayoutPaise ?? ch.amountPaise ?? 0;
-          }
-        }
-      }
+      // Top booking charges only increase customer bill; actual staff payouts are recorded in Expenses/Salaries
+      const staffBookingPayoutPaise = periodExpenses.reduce(
+        (acc, e) => acc + (e.category === 'staff' || e.staffId ? (e.amountPaise || 0) : 0),
+        0
+      );
       const staffSalaryPaise = periodSalaries.reduce((acc, s) => acc + (s.amountPaise || 0), 0);
       const staffTotalPaidPaise = staffBookingPayoutPaise + staffSalaryPaise;
       const expensesCostPaise = periodExpenses.reduce((acc, e) => acc + (e.amountPaise || 0), 0);
-      const netProfitPaise = periodRevenuePaise - maintenanceCostPaise - staffTotalPaidPaise - expensesCostPaise;
+      // staffBookingPayoutPaise is already included inside expensesCostPaise (no double deduction)
+      const netProfitPaise = periodRevenuePaise - maintenanceCostPaise - staffSalaryPaise - expensesCostPaise;
 
       let subscriptionSummary = null;
       if (subDoc) {

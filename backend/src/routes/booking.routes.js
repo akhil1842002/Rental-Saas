@@ -141,13 +141,9 @@ export async function bookingRoutes(app) {
     const enrichedBookings = bookings.map((b) => {
       const obj = b.toObject();
       const collectedPaise = obj.pricing?.paidAmountPaise || 0;
-      const staffPayoutPaise = (obj.additionalCharges || []).reduce(
-        (acc, c) => acc + (c.staffId || c.staffName ? (c.staffPayoutPaise ?? c.amountPaise ?? 0) : 0),
-        0
-      );
       const bookingExpensePaise = expMap.get(String(obj._id)) || 0;
       obj.bookingExpensePaise = bookingExpensePaise;
-      obj.netProfitPaise = collectedPaise - staffPayoutPaise - bookingExpensePaise;
+      obj.netProfitPaise = collectedPaise - bookingExpensePaise;
       return obj;
     });
 

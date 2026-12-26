@@ -337,6 +337,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const [bkExpForm, setBkExpForm] = useState({
     _editId: null,
     category: 'fuel',
+    staffId: '',
+    staffName: '',
     title: '',
     amountRupees: '',
     expenseDate: toYMD(new Date()),
@@ -344,6 +346,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   });
   const [staffList, setStaffList] = useState([]);
   const [chargeStaffPickerOpen, setChargeStaffPickerOpen] = useState(false);
+  const [expStaffPickerOpen, setExpStaffPickerOpen] = useState(false);
   const [showExtend, setShowExtend] = useState(false);
   const [extendForm, setExtendForm] = useState({ newEndDateStr: '', extraRupees: '' });
   const [editBookingTarget, setEditBookingTarget] = useState(null);
@@ -513,19 +516,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       showAlert({ title: 'Invalid Amount', message: 'Enter an amount of at least ₹1', type: 'error' });
       return;
     }
-    const hasStaff = Boolean(chargeForm.staffId || chargeForm.staffName);
-    const staffPayoutPaise =
-      hasStaff && String(chargeForm.staffPayoutRupees).trim() !== ''
-        ? Math.max(0, Math.round(Number(chargeForm.staffPayoutRupees || 0) * 100))
-        : null;
-    if (staffPayoutPaise !== null && staffPayoutPaise > amountPaise) {
-      showAlert({
-        title: 'Invalid Staff Payout',
-        message: 'Staff payout cannot exceed the customer charge amount.',
-        type: 'error',
-      });
-      return;
-    }
     if (submitting) return;
     setSubmitting(true);
     try {
@@ -533,7 +523,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         await api.patch(`/bookings/${bk._id}/charges/${editingChargeId}`, {
           label: chargeForm.label.trim(),
           amountPaise,
-          staffPayoutPaise,
+          staffPayoutPaise: 0,
           staffId: chargeForm.staffId || null,
           staffName: chargeForm.staffName || '',
         });
@@ -541,7 +531,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         await api.post(`/bookings/${bk._id}/charges`, {
           label: chargeForm.label.trim(),
           amountPaise,
-          staffPayoutPaise,
+          staffPayoutPaise: 0,
           staffId: chargeForm.staffId || null,
           staffName: chargeForm.staffName || '',
         });
@@ -1189,11 +1179,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     Bal {formatINR(b.pricing?.balancePaise)}
                   </Text>
                   {b.status !== 'quotation' && b.status !== 'cancelled' && (() => {
-                    const staffPayout = (b.additionalCharges || []).reduce(
-                      (acc, c) => acc + (c.staffId || c.staffName ? (c.staffPayoutPaise ?? c.amountPaise ?? 0) : 0),
-                      0
-                    );
-                    const netPaise = b.netProfitPaise ?? ((b.pricing?.paidAmountPaise || 0) - staffPayout - (b.bookingExpensePaise || 0));
+                    const netPaise = b.netProfitPaise ?? ((b.pricing?.paidAmountPaise || 0) - (b.bookingExpensePaise || 0));
                     return (
                       <Text style={{ fontSize: fs(11), fontWeight: '800', color: netPaise >= 0 ? themeColors.success : themeColors.danger, marginTop: 2 }}>
                         Net Profit: {formatINR(netPaise)}
@@ -2157,14 +2143,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         onChangeText={(v) => setChargeForm((p) => ({ ...p, amountRupees: v }))}
                       />
                       {!!(chargeForm.staffId || chargeForm.staffName) && (
-                        <TextInput
-                          style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
-                          placeholder="Staff Payout (₹) — blank = same as customer charge"
-                          placeholderTextColor={themeColors.textMuted}
-                          keyboardType="numeric"
-                          value={chargeForm.staffPayoutRupees}
-                          onChangeText={(v) => setChargeForm((p) => ({ ...p, staffPayoutRupees: v }))}
-                        />
+                        <Text style={{ fontSize: 11, color: themeColors.textMuted, marginBottom: 8, fontWeight: '600' }}>
+                          Added to customer bill (+). Record actual staff payout in Booking Expenses below so it is not double-deducted.
+                        </Text>
                       )}
                       <TouchableOpacity
                         disabled={submitting}
@@ -2189,7 +2170,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     ...(p.taxPaise > 0 ? [{ label: 'GST / Tax', val: formatINR(p.taxPaise) }] : []),
                     ...(bk.additionalCharges || []).map((c, idx) => ({
                       key: `chg-${c._id || idx}`,
-                      label: `+ ${c.label}${c.staffName ? ` (${c.staffName}${c.staffPayoutPaise != null && c.staffPayoutPaise !== c.amountPaise ? ` • Payout ${formatINR(c.staffPayoutPaise)}` : ''})` : ''}`,
+                      label: `+ ${c.label}${c.staffName ? ` (${c.staffName})` : ''}`,
                       val: formatINR(c.amountPaise),
                       color: themeColors.primary,
                       charge: c,
@@ -2447,13 +2428,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
                 {(isOwner || can('reports.view')) && (() => {
                   const collectedPaise = p.paidAmountPaise || 0;
-                  const staffPayoutPaise = (bk.additionalCharges || []).reduce(
-                    (acc, c) => acc + (c.staffId || c.staffName ? (c.staffPayoutPaise ?? c.amountPaise ?? 0) : 0),
-                    0
-                  );
                   const bookingExpPaise = (detailData.expenses || []).reduce((acc, e) => acc + (e.amountPaise || 0), 0);
-                  const bookingNetProfitPaise = collectedPaise - staffPayoutPaise - bookingExpPaise;
-                  const expectedNetProfitPaise = (p.totalAmountPaise || 0) - staffPayoutPaise - bookingExpPaise;
+                  const bookingNetProfitPaise = collectedPaise - bookingExpPaise;
+                  const expectedNetProfitPaise = (p.totalAmountPaise || 0) - bookingExpPaise;
                   return (
                     <View
                       style={[
@@ -2473,12 +2450,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       <View style={[styles.rowBetween, { paddingVertical: 3 }]}>
                         <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Collected</Text>
                         <Text style={{ color: themeColors.success, fontWeight: '700', fontSize: fs(13) }}>{formatINR(collectedPaise)}</Text>
-                      </View>
-                      <View style={[styles.rowBetween, { paddingVertical: 3 }]}>
-                        <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Staff Payout</Text>
-                        <Text style={{ color: staffPayoutPaise > 0 ? themeColors.danger : themeColors.textMuted, fontWeight: '700', fontSize: fs(13) }}>
-                          {staffPayoutPaise > 0 ? `-${formatINR(staffPayoutPaise)}` : formatINR(0)}
-                        </Text>
                       </View>
                       <View style={[styles.rowBetween, { paddingVertical: 3 }]}>
                         <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>Booking Expenses</Text>
@@ -2511,7 +2482,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         Booking Expenses (Owner Cost)
                       </Text>
                       <Text style={{ color: themeColors.textMuted, fontSize: fs(11) }}>
-                        Your petrol/delivery cost — does not bill the customer
+                        Staff payout, petrol, food & transport — reduces Net Profit only
                       </Text>
                     </View>
                     {bk.status !== 'cancelled' && can(['bookings.create', 'bookings.edit']) && (
@@ -2520,6 +2491,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           setBkExpForm({
                             _editId: null,
                             category: 'fuel',
+                            staffId: '',
+                            staffName: '',
                             title: '',
                             amountRupees: '',
                             expenseDate: toYMD(new Date()),
@@ -2540,8 +2513,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
                         {[
                           { key: 'fuel', label: 'Fuel' },
-                          { key: 'spares', label: 'Spares' },
+                          { key: 'staff', label: 'Staff' },
                           { key: 'transport', label: 'Transport' },
+                          { key: 'food', label: 'Food' },
+                          { key: 'spares', label: 'Spares' },
                           { key: 'shop', label: 'Shop' },
                           { key: 'other', label: 'Other' },
                         ].map((c) => {
@@ -2566,9 +2541,86 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           );
                         })}
                       </View>
+                      {bkExpForm.category === 'staff' && (
+                        <>
+                          <TouchableOpacity
+                            onPress={() => setExpStaffPickerOpen(true)}
+                            style={[
+                              styles.input,
+                              {
+                                backgroundColor: themeColors.card,
+                                borderColor: bkExpForm.staffId ? '#EA580C' : themeColors.border,
+                                marginBottom: 8,
+                                flexDirection: 'row',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                              },
+                            ]}
+                          >
+                            <Text style={{ color: bkExpForm.staffName ? themeColors.text : themeColors.textMuted, fontWeight: '600' }}>
+                              {bkExpForm.staffName || 'Select Staff / Driver...'}
+                            </Text>
+                            <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
+                          </TouchableOpacity>
+                          <Modal
+                            visible={expStaffPickerOpen}
+                            transparent
+                            animationType="fade"
+                            onRequestClose={() => setExpStaffPickerOpen(false)}
+                          >
+                            <TouchableOpacity
+                              activeOpacity={1}
+                              onPress={() => setExpStaffPickerOpen(false)}
+                              style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
+                            >
+                              <View style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}>
+                                <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
+                                  Select Staff Payout
+                                </Text>
+                                <ScrollView>
+                                  {staffList.filter((m) => !m.excludeFromBookingStaff).map((m) => {
+                                    const sName = m.userId?.name || m.name || 'Staff';
+                                    const rNames = (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ');
+                                    const active = bkExpForm.staffId === m._id;
+                                    return (
+                                      <TouchableOpacity
+                                        key={m._id}
+                                        onPress={() => {
+                                          setBkExpForm((p) => ({
+                                            ...p,
+                                            staffId: m._id,
+                                            staffName: sName,
+                                            title: p.title || `Staff Payout (${sName})`,
+                                          }));
+                                          setExpStaffPickerOpen(false);
+                                        }}
+                                        style={{
+                                          paddingVertical: 11,
+                                          borderBottomWidth: 1,
+                                          borderBottomColor: themeColors.border,
+                                          flexDirection: 'row',
+                                          justifyContent: 'space-between',
+                                          alignItems: 'center',
+                                        }}
+                                      >
+                                        <Text style={{ color: active ? '#EA580C' : themeColors.text, fontWeight: '700' }}>
+                                          {sName}
+                                        </Text>
+                                        <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
+                                          {m.isOwner ? 'Owner' : rNames || 'Staff'}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    );
+                                  })}
+                                </ScrollView>
+                              </View>
+                            </TouchableOpacity>
+                          </Modal>
+                        </>
+                      )}
                       <TextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
-                        placeholder="Expense Title * (e.g. Delivery Petrol)"
+                        placeholder={bkExpForm.category === 'staff' ? 'Expense Title * (e.g. Driver Bata / Helper)' : 'Expense Title * (e.g. Delivery Petrol)'}
                         placeholderTextColor={themeColors.textMuted}
                         value={bkExpForm.title}
                         onChangeText={(v) => setBkExpForm((p) => ({ ...p, title: v }))}
@@ -2612,6 +2664,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           try {
                             const payload = {
                               category: bkExpForm.category,
+                              staffId: bkExpForm.category === 'staff' ? (bkExpForm.staffId || null) : null,
+                              staffName: bkExpForm.category === 'staff' ? (bkExpForm.staffName || '') : '',
                               title,
                               amountPaise: Math.round(amt * 100),
                               expenseDate: bkExpForm.expenseDate ? new Date(`${bkExpForm.expenseDate}T12:00:00`).toISOString() : new Date().toISOString(),
@@ -2626,7 +2680,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                             await openBookingDetail(bk);
                             onMutated?.();
                           } catch (err) {
-                            showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save expense', type: 'error' });
+                            const detailMsg = err.response?.data?.details?.[0]?.message;
+                            const msg = detailMsg
+                              ? `${err.response?.data?.error || 'Validation failed'}: ${detailMsg}`
+                              : err.response?.data?.error || err.message || 'Could not save expense';
+                            showAlert({ title: 'Failed', message: msg, type: 'error' });
                           } finally {
                             setBkExpSaving(false);
                           }
@@ -2654,7 +2712,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           <View style={{ flex: 1, paddingRight: 8 }}>
                             <Text style={{ color: themeColors.text, fontWeight: '700', fontSize: fs(13) }}>{ex.title}</Text>
                             <Text style={{ color: themeColors.textMuted, fontSize: fs(11) }}>
-                              {ex.category} • {formatDate(ex.expenseDate)}
+                              {ex.category}{ex.staffName ? ` • ${ex.staffName}` : ''} • {formatDate(ex.expenseDate)}
                             </Text>
                           </View>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -2670,6 +2728,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                     setBkExpForm({
                                       _editId: ex._id,
                                       category: ex.category || 'fuel',
+                                      staffId: ex.staffId || '',
+                                      staffName: ex.staffName || '',
                                       title: ex.title || '',
                                       amountRupees: String(Math.round((ex.amountPaise || 0) / 100)),
                                       expenseDate: ymd,

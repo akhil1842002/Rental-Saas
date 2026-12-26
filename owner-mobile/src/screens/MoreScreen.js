@@ -1086,14 +1086,42 @@ export function MoreScreen({ route }) {
                         const isToday = ymd === todayKey;
                         const hasEvents = count > 0;
                         const isPast = ymd < todayKey;
-                        const hasReturnDue = dayBookings.some(
-                          (ev) =>
-                            toDayKey(ev.endDate) === ymd &&
-                            !['returned', 'completed', 'cancelled'].includes(ev.status)
-                        );
-                        const activeAccent = isPast ? '#DC2626' : hasReturnDue ? '#D97706' : '#16A34A';
-                        const softTint = isPast ? '#FECACA' : hasReturnDue ? '#FDE68A' : '#BBF7D0';
-                        const softText = isPast ? '#991B1B' : hasReturnDue ? '#92400E' : '#166534';
+                        const hasOverdue =
+                          isPast &&
+                          dayBookings.some(
+                            (ev) => !['returned', 'completed', 'cancelled'].includes(ev.status)
+                          );
+                        const hasReturnDue =
+                          !isPast &&
+                          dayBookings.some(
+                            (ev) =>
+                              toDayKey(ev.endDate) === ymd &&
+                              !['returned', 'completed', 'cancelled'].includes(ev.status)
+                          );
+                        const allDone =
+                          hasEvents &&
+                          dayBookings.every((ev) => ['returned', 'completed'].includes(ev.status));
+                        const activeAccent = hasOverdue
+                          ? '#DC2626'
+                          : hasReturnDue
+                            ? '#D97706'
+                            : allDone
+                              ? '#64748B'
+                              : '#16A34A';
+                        const softTint = hasOverdue
+                          ? '#FECACA'
+                          : hasReturnDue
+                            ? '#FDE68A'
+                            : allDone
+                              ? '#E2E8F0'
+                              : '#BBF7D0';
+                        const softText = hasOverdue
+                          ? '#991B1B'
+                          : hasReturnDue
+                            ? '#92400E'
+                            : allDone
+                              ? '#334155'
+                              : '#166534';
                         return (
                           <TouchableOpacity
                             key={ymd}

@@ -67,6 +67,11 @@ export async function bookingRoutes(app) {
       if (status === 'unpaid') {
         filter['pricing.balancePaise'] = { $gt: 0 };
         filter.status = { $nin: ['cancelled', 'quotation'] };
+      } else if (status === 'upcoming') {
+        const endOfToday = new Date();
+        endOfToday.setHours(23, 59, 59, 999);
+        filter.status = 'confirmed';
+        filter.startDate = { $gt: endOfToday };
       } else {
         filter.status = status;
       }
@@ -155,7 +160,7 @@ export async function bookingRoutes(app) {
   app.get('/bookings/calendar', { preHandler: requirePermission('bookings.view') }, async (req) => {
     const bookings = await Booking.find({
       businessId: req.businessId,
-      status: { $in: ['confirmed', 'dispatched', 'active', 'returned'] },
+      status: { $in: ['confirmed', 'dispatched', 'active', 'returned', 'completed'] },
     })
       .sort({ startDate: 1 })
       .select('bookingNumber customerName items startDate endDate status');
@@ -385,6 +390,14 @@ export async function bookingRoutes(app) {
   });
 
   app.patch('/bookings/:id', { preHandler: requirePermission('bookings.create') }, async (req) => {
+    const editItemSchema = z.object({
+      equipmentId: z.string(),
+      assetId: z.string().optional().nullable(),
+      quantity: z.number().int().min(1),
+      rentalUnit: z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom']),
+      duration: z.number().positive(),
+      unitRatePaise: z.number().int().min(0),
+    });
     const schema = z.object({
       siteLocation: z.string().optional(),
       startDate: z.string().optional(),
@@ -392,6 +405,10 @@ export async function bookingRoutes(app) {
       deliveryMode: z.enum(['pickup', 'delivery']).optional(),
       notes: z.string().optional(),
       securityDepositPaise: z.number().int().min(0).optional(),
+      deliveryChargePaise: z.number().int().min(0).optional(),
+      discountPaise: z.number().int().min(0).optional(),
+      taxPaise: z.number().int().min(0).optional(),
+      items: z.array(editItemSchema).min(1).optional(),
       customAttributes: z.record(z.string(), z.any()).optional(),
     });
     const body = schema.parse(req.body);
@@ -403,18 +420,114 @@ export async function bookingRoutes(app) {
       throw new AppError('Only quotation or confirmed bookings can be edited', 400, 'INVALID_STATUS');
     }
 
+    const nextStart = body.startDate ? new Date(body.startDate) : booking.startDate;
+    const nextEnd = body.endDate ? new Date(body.endDate) : booking.endDate;
+    if (Number.isNaN(nextStart.getTime()) || Number.isNaN(nextEnd.getTime()) || nextEnd <= nextStart) {
+      throw new AppError('End date must be after start date', 400, 'INVALID_DATES');
+    }
+
+    const oldBalance = booking.pricing?.balancePaise || 0;
+
+    if (body.items) {
+      const builtItems = [];
+      let rentalSubtotalPaise = 0;
+      for (const item of body.items) {
+        const check = await checkAvailability({
+          businessId: req.businessId,
+          equipmentId: item.equipmentId,
+          assetId: item.assetId || null,
+          quantity: item.quantity,
+          startDate: nextStart,
+          endDate: nextEnd,
+          excludeBookingId: booking._id,
+        });
+        const lineTotalPaise = Math.round(item.unitRatePaise * item.duration * item.quantity);
+        rentalSubtotalPaise += lineTotalPaise;
+        builtItems.push({
+          equipmentId: check.equipment._id,
+          equipmentName: check.equipment.name,
+          assetId: check.asset ? check.asset._id : undefined,
+          assetCode: check.asset ? check.asset.assetCode : '',
+          quantity: item.quantity,
+          rentalUnit: item.rentalUnit,
+          duration: item.duration,
+          unitRatePaise: item.unitRatePaise,
+          lineTotalPaise,
+        });
+      }
+      booking.items = builtItems;
+      booking.pricing.rentalSubtotalPaise = rentalSubtotalPaise;
+    } else if (body.startDate || body.endDate) {
+      for (const item of booking.items) {
+        await checkAvailability({
+          businessId: req.businessId,
+          equipmentId: item.equipmentId,
+          assetId: item.assetId || null,
+          quantity: item.quantity,
+          startDate: nextStart,
+          endDate: nextEnd,
+          excludeBookingId: booking._id,
+        });
+      }
+    }
+
     if (body.siteLocation !== undefined) booking.siteLocation = body.siteLocation.trim();
     if (body.deliveryMode !== undefined) booking.deliveryMode = body.deliveryMode;
     if (body.notes !== undefined) booking.notes = body.notes;
-    if (body.startDate) booking.startDate = new Date(body.startDate);
-    if (body.endDate) booking.endDate = new Date(body.endDate);
+    booking.startDate = nextStart;
+    booking.endDate = nextEnd;
     if (body.securityDepositPaise !== undefined && booking.pricing) {
       booking.pricing.securityDepositPaise = body.securityDepositPaise;
+    }
+    if (body.deliveryChargePaise !== undefined && booking.pricing) {
+      booking.pricing.deliveryChargePaise = body.deliveryChargePaise;
+    }
+    if (body.discountPaise !== undefined && booking.pricing) {
+      booking.pricing.discountPaise = body.discountPaise;
+    }
+    if (body.taxPaise !== undefined && booking.pricing) {
+      booking.pricing.taxPaise = body.taxPaise;
     }
     if (body.customAttributes !== undefined) {
       booking.customAttributes = { ...(booking.customAttributes || {}), ...body.customAttributes };
     }
+
+    const p = booking.pricing;
+    const newTotal = Math.max(
+      0,
+      (p.rentalSubtotalPaise || 0) +
+        (p.deliveryChargePaise || 0) +
+        (p.operatorChargePaise || 0) +
+        (p.extraChargesPaise || 0) +
+        (p.taxPaise || 0) -
+        (p.discountPaise || 0)
+    );
+    p.totalAmountPaise = newTotal;
+    p.balancePaise = Math.max(0, newTotal - (p.paidAmountPaise || 0));
+
     await booking.save();
+
+    if (booking.status === 'confirmed') {
+      const balanceDelta = p.balancePaise - oldBalance;
+      if (balanceDelta !== 0) {
+        await Customer.updateOne(
+          { _id: booking.customerId, businessId: req.businessId },
+          { $inc: { outstandingPaise: balanceDelta } }
+        );
+      }
+      const invoice = await Invoice.findOne({ bookingId: booking._id, businessId: req.businessId });
+      if (invoice) {
+        invoice.subtotalPaise = p.rentalSubtotalPaise || 0;
+        invoice.extraChargesPaise = (p.deliveryChargePaise || 0) + (p.operatorChargePaise || 0) + (p.extraChargesPaise || 0);
+        invoice.discountPaise = p.discountPaise || 0;
+        invoice.taxPaise = p.taxPaise || 0;
+        invoice.totalPaise = newTotal;
+        invoice.balancePaise = p.balancePaise;
+        invoice.status = p.balancePaise === 0 ? 'paid' : (p.paidAmountPaise || 0) > 0 ? 'partial' : 'unpaid';
+        await invoice.save();
+      }
+    }
+
     return { booking };
   });
 

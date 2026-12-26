@@ -14,7 +14,7 @@ import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { shadow } from '../theme';
-import { formatINR, isValidIndianPhone, sanitizeIndianPhone } from '../utils/format';
+import { formatDate, formatINR, isValidIndianPhone, sanitizeIndianPhone } from '../utils/format';
 import { scheduleBookingReminders } from '../utils/notifications';
 import { DatePickerField } from './DatePickerField';
 import { ReqStar, renderLabelWithStar } from './ReqStar';
@@ -100,6 +100,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   const [advanceRupees, setAdvanceRupees] = useState('');
   const [siteLocation, setSiteLocation] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [availInfo, setAvailInfo] = useState(null);
   const [errors, setErrors] = useState({});
 
   const [pickerType, setPickerType] = useState(null); // 'customer' | 'equipment' | 'asset' | null
@@ -116,6 +117,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setNewCustomValue('');
     setEditingCustomKey(null);
     setSiteLocation('');
+    setAvailInfo(null);
     setNewName('');
     setNewPhone('');
     setNewTown('');
@@ -150,6 +152,40 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   const selectedCustomer = customers.find((c) => c._id === customerId);
   const selectedEquipment = equipmentList.find((e) => e._id === equipmentId);
   const selectedAsset = (selectedEquipment?.assets || []).find((a) => a._id === assetId);
+
+  useEffect(() => {
+    if (!visible || !equipmentId) {
+      setAvailInfo(null);
+      return undefined;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const s = parseYMD(startDateStr) || new Date();
+        const e = parseYMD(endDateStr) || new Date(s.getTime() + 86400000);
+        if (rentalUnit === 'hour') {
+          const sm = /^(\d{1,2}):(\d{2})$/.exec((startTimeStr || '').trim());
+          const em = /^(\d{1,2}):(\d{2})$/.exec((endTimeStr || '').trim());
+          if (sm) s.setHours(Math.min(23, Number(sm[1])), Math.min(59, Number(sm[2])), 0, 0);
+          if (em) e.setHours(Math.min(23, Number(em[1])), Math.min(59, Number(em[2])), 0, 0);
+        } else {
+          s.setHours(9, 0, 0, 0);
+          e.setHours(18, 0, 0, 0);
+        }
+        const res = await api.get(`/equipment/${equipmentId}/availability`, {
+          params: {
+            ...(selectedEquipment?.trackingType === 'serialized' && assetId ? { assetId } : {}),
+            quantity: Number(quantity) || 1,
+            startDate: s.toISOString(),
+            endDate: e.toISOString(),
+          },
+        });
+        setAvailInfo(res.data || null);
+      } catch {
+        setAvailInfo(null);
+      }
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [visible, equipmentId, assetId, quantity, startDateStr, endDateStr, startTimeStr, endTimeStr, rentalUnit]);
   const selectedEqCategory = categoryList.find((c) => c.slug === selectedEquipment?.categorySlug);
   const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom', 'fixed'];
   const availableUnits = Array.from(
@@ -216,6 +252,25 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     return toYMD(d);
   };
 
+  const computeDurationFromDates = (sDate, eDate, unit) => {
+    if (unit === 'fixed' || unit === 'custom') return '1';
+    const sd = parseYMD(sDate);
+    const ed = parseYMD(eDate);
+    if (!sd || !ed) return '1';
+    const diffDays = Math.max(1, Math.round((ed.getTime() - sd.getTime()) / 86400000));
+    if (unit === 'week') {
+      return String(Math.max(1, Math.round((diffDays / 7) * 10) / 10));
+    }
+    if (unit === 'month') {
+      if (sd.getDate() === ed.getDate()) {
+        const months = (ed.getFullYear() - sd.getFullYear()) * 12 + (ed.getMonth() - sd.getMonth());
+        if (months >= 1) return String(months);
+      }
+      return String(Math.max(1, Math.round((diffDays / 30) * 10) / 10));
+    }
+    return String(diffDays);
+  };
+
   const applyRentalUnit = (unit, eq = selectedEquipment) => {
     setRentalUnit(unit);
     if (eq) {
@@ -239,7 +294,9 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setRentalUnit(unit);
     const ratePaise = getRateForUnit(eq, unit);
     setRateRupees(ratePaise > 0 ? String(Math.round(ratePaise / 100)) : '');
-    const avail = (eq.assets || []).find((a) => a.status === 'available');
+    const avail =
+      (eq.assets || []).find((a) => a.status === 'available') ||
+      (eq.assets || []).find((a) => !['maintenance', 'inactive'].includes(a.status));
     setAssetId(avail?._id || '');
     const baseStart = startDateStr || toYMD(new Date());
     if (unit === 'hour') {
@@ -273,7 +330,6 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
       errs.assetId = 'Please select a physical machine';
     }
-    if (!duration || Number(duration) <= 0) errs.duration = 'Duration must be greater than 0';
     if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
     if (Object.keys(errs).length > 0) {
       setErrors((prev) => ({ ...prev, ...errs }));
@@ -298,7 +354,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
         assetCode: selectedAsset?.assetCode || '',
         quantity: Number(quantity) || 1,
         rentalUnit: rentalUnit || 'day',
-        duration: Number(duration) || 1,
+        duration: parsedDuration,
         unitRatePaise: Math.round(Number(rateRupees || 0) * 100),
       },
     ]);
@@ -319,7 +375,6 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
         errs.assetId = 'Please select a physical machine';
       }
-      if (!duration || Number(duration) <= 0) errs.duration = 'Duration must be greater than 0';
       if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
     }
     const parsedStart = parseYMD(startDateStr);
@@ -338,8 +393,16 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     base.setDate(base.getDate() + offsetDays);
     const end = new Date(base);
     end.setDate(end.getDate() + spanDays);
-    setStartDateStr(toYMD(base));
-    setEndDateStr(toYMD(end));
+    const sYmd = toYMD(base);
+    const eYmd = toYMD(end);
+    setStartDateStr(sYmd);
+    setEndDateStr(eYmd);
+    if (rentalUnit === 'hour') {
+      const hrs = computeAutoHours(sYmd, startTimeStr, eYmd, endTimeStr);
+      if (hrs) setDuration(hrs);
+    } else {
+      setDuration(computeDurationFromDates(sYmd, eYmd, rentalUnit));
+    }
     setErrors((prev) => ({ ...prev, startDate: '', endDate: '' }));
   };
 
@@ -442,13 +505,20 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     if (pickerType === 'asset') {
       return (selectedEquipment?.assets || [])
         .filter((a) => !q || a.assetCode.toLowerCase().includes(q))
-        .map((a) => ({
-          id: a._id,
-          label: `${a.assetCode} (${String(a.status || '').toUpperCase()})`,
-          selected: assetId === a._id,
-          disabled: a.status !== 'available',
-          raw: a,
-        }));
+        .map((a) => {
+          const isOutOfService = ['maintenance', 'inactive'].includes(a.status);
+          const statusNote =
+            a.status === 'rented' || a.status === 'reserved'
+              ? `${String(a.status).toUpperCase()} NOW — ok for free dates`
+              : String(a.status || '').toUpperCase();
+          return {
+            id: a._id,
+            label: `${a.assetCode} (${statusNote})`,
+            selected: assetId === a._id,
+            disabled: isOutOfService,
+            raw: a,
+          };
+        });
     }
     return [];
   };
@@ -599,6 +669,46 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             </>
           )}
 
+          {selectedEquipment && (
+            <View
+              style={{
+                borderRadius: 12,
+                padding: 10,
+                marginBottom: 12,
+                borderWidth: 1,
+                borderColor: availInfo?.available === false ? themeColors.danger : (availInfo?.bookedSlots?.length ? '#D97706' : themeColors.success),
+                backgroundColor: availInfo?.available === false ? 'rgba(239,68,68,0.08)' : (availInfo?.bookedSlots?.length ? 'rgba(245,158,11,0.08)' : 'rgba(22,163,74,0.08)'),
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '800',
+                  color: availInfo?.available === false ? themeColors.danger : themeColors.success,
+                }}
+              >
+                {availInfo?.available === false
+                  ? `⚠️ ${availInfo.conflictMessage}`
+                  : selectedEquipment.trackingType === 'quantity'
+                    ? `✓ Available for selected dates: ${availInfo?.availableQuantity ?? selectedEquipment.assetSummary?.available ?? selectedEquipment.totalQuantity ?? 0} / ${selectedEquipment.assetSummary?.total ?? selectedEquipment.totalQuantity ?? 0}`
+                    : `✓ Available Units Now: ${selectedEquipment.assetSummary?.available ?? 0} / ${selectedEquipment.assetSummary?.total ?? (selectedEquipment.assets?.length || 0)}`}
+              </Text>
+              {availInfo?.bookedSlots?.length > 0 && (
+                <View style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: 'rgba(148,163,184,0.3)' }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309', marginBottom: 2 }}>
+                    Already Booked Dates:
+                  </Text>
+                  {availInfo.bookedSlots.slice(0, 4).map((sl, idx) => (
+                    <Text key={`${sl.bookingNumber}-${idx}`} style={{ fontSize: 11, color: themeColors.text, fontWeight: '600' }}>
+                      • {formatDate(sl.startDate)} → {formatDate(sl.endDate)}
+                      {sl.assetCode ? ` (${sl.assetCode})` : ` • ${sl.quantity} qty`} • {sl.bookingNumber}
+                    </Text>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
+
           {availableUnits.length > 1 && (
             <View style={{ marginBottom: 12 }}>
               <Text style={[styles.sectionLabel, { color: themeColors.text, marginBottom: 8 }]}>Rental Unit</Text>
@@ -645,39 +755,27 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               {!!errors.rateRupees && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.rateRupees}</Text>}
             </View>
           ) : (
-            <View style={styles.row}>
-              <View style={{ flex: 1, marginRight: 8 }}>
-                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
-                  Duration ({rentalUnit === 'quantity' ? 'day' : rentalUnit || 'day'})<ReqStar />
+            <View style={{ marginBottom: 4 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                <Text style={[styles.sectionLabel, { color: themeColors.text, marginBottom: 0 }]}>
+                  Rate per {rentalUnit === 'quantity' ? 'day' : rentalUnit || 'day'} (₹)<ReqStar />
                 </Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.duration ? themeColors.danger : themeColors.border, color: themeColors.text }]}
-                  keyboardType="decimal-pad"
-                  value={duration}
-                  onChangeText={(v) => {
-                    setErrors({ ...errors, duration: '' });
-                    setDuration(v);
-                    const n = Number(v);
-                    if (n > 0 && rentalUnit !== 'hour') {
-                      setEndDateStr(computeEndDateForUnit(startDateStr || toYMD(new Date()), rentalUnit, n));
-                    }
-                  }}
-                />
-                {!!errors.duration && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.duration}</Text>}
+                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, backgroundColor: themeColors.primaryLight }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: themeColors.primary }}>
+                    Auto: {parsedDuration} {rentalUnit === 'quantity' ? 'day' : rentalUnit}{parsedDuration > 1 ? 's' : ''}
+                  </Text>
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Rate (₹)<ReqStar /></Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.rateRupees ? themeColors.danger : themeColors.border, color: themeColors.text }]}
-                  keyboardType="decimal-pad"
-                  value={rateRupees}
-                  onChangeText={(v) => {
-                    setErrors({ ...errors, rateRupees: '' });
-                    setRateRupees(v);
-                  }}
-                />
-                {!!errors.rateRupees && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.rateRupees}</Text>}
-              </View>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.rateRupees ? themeColors.danger : themeColors.border, color: themeColors.text }]}
+                keyboardType="decimal-pad"
+                value={rateRupees}
+                onChangeText={(v) => {
+                  setErrors({ ...errors, rateRupees: '' });
+                  setRateRupees(v);
+                }}
+              />
+              {!!errors.rateRupees && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.rateRupees}</Text>}
             </View>
           )}
 
@@ -781,6 +879,8 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 if (rentalUnit === 'hour') {
                   const hrs = computeAutoHours(v, startTimeStr, nextEnd, endTimeStr);
                   if (hrs) setDuration(hrs);
+                } else {
+                  setDuration(computeDurationFromDates(v, nextEnd, rentalUnit));
                 }
               }}
               error={errors.startDate}
@@ -804,6 +904,8 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 if (rentalUnit === 'hour') {
                   const hrs = computeAutoHours(startDateStr, startTimeStr, v, endTimeStr);
                   if (hrs) setDuration(hrs);
+                } else {
+                  setDuration(computeDurationFromDates(startDateStr, v, rentalUnit));
                 }
               }}
               error={errors.endDate}

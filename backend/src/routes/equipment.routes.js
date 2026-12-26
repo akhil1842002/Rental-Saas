@@ -187,6 +187,8 @@ export async function equipmentRoutes(app) {
       hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
       Equipment.countDocuments(filter),
     ]);
+    const endOfToday = new Date();
+    endOfToday.setHours(23, 59, 59, 999);
     const [assets, activeBookings, openMaint] = await Promise.all([
       EquipmentAsset.find({
         businessId: req.businessId,
@@ -194,7 +196,10 @@ export async function equipmentRoutes(app) {
       }),
       Booking.find({
         businessId: req.businessId,
-        status: { $in: ['confirmed', 'dispatched', 'active'] },
+        $or: [
+          { status: { $in: ['dispatched', 'active'] } },
+          { status: 'confirmed', startDate: { $lte: endOfToday } },
+        ],
       }).select('items'),
       MaintenanceRecord.find({
         businessId: req.businessId,
@@ -456,15 +461,77 @@ export async function equipmentRoutes(app) {
 
   app.get('/equipment/:id/availability', { preHandler: requirePermission('bookings.view') }, async (req) => {
     const { assetId, quantity = '1', startDate, endDate } = req.query;
-    const result = await checkAvailability({
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const upcomingFilter = {
       businessId: req.businessId,
-      equipmentId: req.params.id,
-      assetId: assetId || null,
-      quantity: Number(quantity) || 1,
-      startDate,
-      endDate,
-    });
-    return result;
+      status: { $in: ['confirmed', 'dispatched', 'active'] },
+      'items.equipmentId': req.params.id,
+      endDate: { $gte: startOfToday },
+    };
+    if (assetId) {
+      upcomingFilter['items.assetId'] = assetId;
+    }
+
+    const upcomingBookings = await Booking.find(upcomingFilter)
+      .sort({ startDate: 1 })
+      .limit(8)
+      .select('bookingNumber customerName startDate endDate status items')
+      .lean();
+
+    const bookedSlots = [];
+    for (const b of upcomingBookings) {
+      for (const it of b.items || []) {
+        if (String(it.equipmentId) !== String(req.params.id)) continue;
+        if (assetId && String(it.assetId || '') !== String(assetId)) continue;
+        const remQty = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
+        if (remQty <= 0) continue;
+        bookedSlots.push({
+          bookingNumber: b.bookingNumber,
+          customerName: b.customerName,
+          startDate: b.startDate,
+          endDate: b.endDate,
+          status: b.status,
+          quantity: remQty,
+          assetCode: it.assetCode || '',
+        });
+      }
+    }
+
+    if (!startDate || !endDate) {
+      const eq = await Equipment.findOne({ _id: req.params.id, businessId: req.businessId }).select('totalQuantity trackingType');
+      return {
+        available: true,
+        totalQuantity: eq?.totalQuantity || 0,
+        bookedSlots,
+      };
+    }
+
+    try {
+      const result = await checkAvailability({
+        businessId: req.businessId,
+        equipmentId: req.params.id,
+        assetId: assetId || null,
+        quantity: Number(quantity) || 1,
+        startDate,
+        endDate,
+      });
+      return {
+        available: true,
+        availableQuantity: result.availableQuantity,
+        totalQuantity: result.equipment?.totalQuantity || 0,
+        bookedSlots,
+      };
+    } catch (err) {
+      const eq = await Equipment.findOne({ _id: req.params.id, businessId: req.businessId }).select('totalQuantity trackingType');
+      return {
+        available: false,
+        conflictMessage: err?.message || 'Unavailable for selected dates',
+        totalQuantity: eq?.totalQuantity || 0,
+        bookedSlots,
+      };
+    }
   });
 }
 

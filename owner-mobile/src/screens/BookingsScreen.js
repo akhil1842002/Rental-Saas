@@ -393,6 +393,26 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       depositRupees: bk.pricing?.securityDepositPaise > 0
         ? String(Math.round(bk.pricing.securityDepositPaise / 100))
         : '',
+      deliveryRupees: bk.pricing?.deliveryChargePaise > 0
+        ? String(Math.round(bk.pricing.deliveryChargePaise / 100))
+        : '',
+      discountRupees: bk.pricing?.discountPaise > 0
+        ? String(Math.round(bk.pricing.discountPaise / 100))
+        : '',
+      taxRupees: bk.pricing?.taxPaise > 0
+        ? String(Math.round(bk.pricing.taxPaise / 100))
+        : '',
+      items: (bk.items || []).map((it) => ({
+        equipmentId: String(it.equipmentId?._id || it.equipmentId),
+        equipmentName: it.equipmentName || 'Equipment',
+        assetId: it.assetId ? String(it.assetId?._id || it.assetId) : null,
+        assetCode: it.assetCode || '',
+        isSerialized: Boolean(it.assetId || it.equipmentId?.trackingType === 'serialized'),
+        quantity: String(it.quantity || 1),
+        rentalUnit: it.rentalUnit || 'day',
+        duration: String(it.duration || 1),
+        rateRupees: (it.unitRatePaise || 0) > 0 ? String(Math.round(it.unitRatePaise / 100)) : '',
+      })),
       customAttributes: { ...(bk.customAttributes || {}) },
     });
     setEditBookingTarget(bk);
@@ -408,10 +428,22 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       showAlert({ title: 'Invalid Dates', message: 'End date cannot be before start date', type: 'error' });
       return;
     }
+    const itemsPayload = (editBookingForm.items || []).map((it) => ({
+      equipmentId: it.equipmentId,
+      assetId: it.assetId || null,
+      quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+      rentalUnit: it.rentalUnit || 'day',
+      duration: it.rentalUnit === 'fixed' ? 1 : Math.max(0.25, Number(it.duration) || 1),
+      unitRatePaise: Math.max(0, Math.round((Number(it.rateRupees) || 0) * 100)),
+    }));
     try {
       const payload = {
         siteLocation: editBookingForm.siteLocation,
-        securityDepositPaise: Math.round(Number(editBookingForm.depositRupees || 0) * 100),
+        securityDepositPaise: Math.max(0, Math.round((Number(editBookingForm.depositRupees) || 0) * 100)),
+        deliveryChargePaise: Math.max(0, Math.round((Number(editBookingForm.deliveryRupees) || 0) * 100)),
+        discountPaise: Math.max(0, Math.round((Number(editBookingForm.discountRupees) || 0) * 100)),
+        taxPaise: Math.max(0, Math.round((Number(editBookingForm.taxRupees) || 0) * 100)),
+        ...(itemsPayload.length > 0 ? { items: itemsPayload } : {}),
         customAttributes: editBookingForm.customAttributes || {},
       };
       if (/^\d{4}-\d{2}-\d{2}$/.test(editBookingForm.startDateStr)) {
@@ -428,7 +460,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       await openBookingDetail({ _id: editedId });
       onMutated?.();
       load(true);
-      showAlert({ title: 'Updated', message: 'Booking updated successfully', type: 'success' });
     } catch (err) {
       showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not update booking', type: 'error' });
     }
@@ -3003,7 +3034,110 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               <Ionicons name="close" size={26} color={themeColors.text} />
             </TouchableOpacity>
           </View>
-          <ScrollView contentContainerStyle={{ padding: 18 }}>
+          <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
+            {(editBookingForm.items || []).length > 0 && (
+              <View style={{ marginBottom: 14 }}>
+                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Items, Quantity & Price</Text>
+                {(editBookingForm.items || []).map((it, idx) => {
+                  const qtyNum = Math.max(1, Math.floor(Number(it.quantity || 1)));
+                  const durNum = it.rentalUnit === 'fixed' ? 1 : Math.max(0.25, Number(it.duration || 1));
+                  const rateNum = Math.max(0, Number(it.rateRupees || 0));
+                  const lineTotal = Math.round(rateNum * durNum * qtyNum * 100);
+                  const updateItem = (patch) =>
+                    setEditBookingForm((p) => ({
+                      ...p,
+                      items: (p.items || []).map((x, i) => (i === idx ? { ...x, ...patch } : x)),
+                    }));
+                  return (
+                    <View
+                      key={`${it.equipmentId}-${idx}`}
+                      style={{
+                        backgroundColor: themeColors.card,
+                        borderColor: themeColors.border,
+                        borderWidth: 1,
+                        borderRadius: 12,
+                        padding: 12,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: themeColors.text, flex: 1 }}>
+                          {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
+                        </Text>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: themeColors.primary }}>
+                          {formatINR(lineTotal)}
+                        </Text>
+                      </View>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          {['hour', 'day', 'week', 'month', 'fixed'].map((u) => {
+                            const active = it.rentalUnit === u;
+                            return (
+                              <TouchableOpacity
+                                key={u}
+                                onPress={() => updateItem({ rentalUnit: u, ...(u === 'fixed' ? { duration: '1' } : {}) })}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 5,
+                                  borderRadius: 14,
+                                  borderWidth: 1,
+                                  backgroundColor: active ? themeColors.primary : themeColors.bg,
+                                  borderColor: active ? themeColors.primary : themeColors.border,
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#fff' : themeColors.text, textTransform: 'capitalize' }}>
+                                  {u === 'fixed' ? 'Load / Fixed' : u}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      </ScrollView>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        {!it.isSerialized && (
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>Qty</Text>
+                            <TextInput
+                              style={[styles.input, { marginBottom: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
+                              keyboardType="number-pad"
+                              value={it.quantity}
+                              onChangeText={(v) => updateItem({ quantity: v })}
+                            />
+                          </View>
+                        )}
+                        {it.rentalUnit !== 'fixed' && (
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
+                              {it.rentalUnit}s
+                            </Text>
+                            <TextInput
+                              style={[styles.input, { marginBottom: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
+                              keyboardType="decimal-pad"
+                              value={it.duration}
+                              onChangeText={(v) => updateItem({ duration: v })}
+                            />
+                          </View>
+                        )}
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
+                            {it.rentalUnit === 'fixed' ? 'Amount (₹)' : 'Rate (₹)'}
+                          </Text>
+                          <TextInput
+                            style={[styles.input, { marginBottom: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
+                            keyboardType="decimal-pad"
+                            placeholder="0"
+                            placeholderTextColor={themeColors.textMuted}
+                            value={it.rateRupees}
+                            onChangeText={(v) => updateItem({ rateRupees: v })}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
             <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Site Location</Text>
             <TextInput
               style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
@@ -3024,15 +3158,54 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               onChange={(v) => setEditBookingForm((p) => ({ ...p, endDateStr: v }))}
               themeColors={themeColors}
             />
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Security Deposit (₹)</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="0"
-              keyboardType="numeric"
-              value={editBookingForm.depositRupees}
-              onChangeText={(v) => setEditBookingForm((p) => ({ ...p, depositRupees: v }))}
-            />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Delivery (₹)</Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                  placeholderTextColor={themeColors.textMuted}
+                  placeholder="0"
+                  keyboardType="numeric"
+                  value={editBookingForm.deliveryRupees}
+                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, deliveryRupees: v }))}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Discount (₹)</Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                  placeholderTextColor={themeColors.textMuted}
+                  placeholder="0"
+                  keyboardType="numeric"
+                  value={editBookingForm.discountRupees}
+                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, discountRupees: v }))}
+                />
+              </View>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Tax / GST (₹)</Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                  placeholderTextColor={themeColors.textMuted}
+                  placeholder="0"
+                  keyboardType="numeric"
+                  value={editBookingForm.taxRupees}
+                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, taxRupees: v }))}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Security Deposit (₹)</Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                  placeholderTextColor={themeColors.textMuted}
+                  placeholder="0"
+                  keyboardType="numeric"
+                  value={editBookingForm.depositRupees}
+                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, depositRupees: v }))}
+                />
+              </View>
+            </View>
             {editBookingForm.customAttributes && Object.keys(editBookingForm.customAttributes).length > 0 && (
               <View style={{ marginBottom: 10 }}>
                 <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Custom Booking Fields</Text>

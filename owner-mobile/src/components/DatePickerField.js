@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { renderLabelWithStar } from './ReqStar';
 
@@ -130,8 +130,9 @@ export function DatePickerField({
       {!!error && <Text style={[styles.err, { color: themeColors.danger }]}>{error}</Text>}
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <TouchableOpacity activeOpacity={1} onPress={() => setOpen(false)} style={styles.overlay}>
-          <View onStartShouldSetResponder={() => true} style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+        <View style={styles.overlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(false)} />
+          <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
             <View style={styles.header}>
               <Text style={[styles.title, { color: themeColors.text }]}>Select Date (DD-MM-YYYY)</Text>
               <TouchableOpacity onPress={() => setOpen(false)}>
@@ -157,7 +158,7 @@ export function DatePickerField({
             <View style={styles.cols}>
               <View style={styles.col}>
                 <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Day</Text>
-                <ScrollView style={styles.list}>
+                <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
                   {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
                     const active = d === safeDay;
                     const candidateYmd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -180,7 +181,7 @@ export function DatePickerField({
 
               <View style={styles.col}>
                 <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Month</Text>
-                <ScrollView style={styles.list}>
+                <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
                   {MONTHS.map((mName, idx) => {
                     const mNum = idx + 1;
                     const active = mNum === month;
@@ -201,7 +202,7 @@ export function DatePickerField({
 
               <View style={styles.col}>
                 <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Year</Text>
-                <ScrollView style={styles.list}>
+                <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
                   {years.map((y) => {
                     const active = y === year;
                     return (
@@ -289,7 +290,7 @@ export function DatePickerField({
               </Text>
             </TouchableOpacity>
           </View>
-        </TouchableOpacity>
+        </View>
       </Modal>
     </View>
   );

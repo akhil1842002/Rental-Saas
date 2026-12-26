@@ -1,0 +1,128 @@
+import { z } from 'zod';
+import { StaffAttendance } from '../models/StaffAttendance.js';
+import { BusinessMember } from '../models/BusinessMember.js';
+import { requireAnyPermission, requirePermission } from '../middleware/auth.js';
+import { AppError } from '../utils/errors.js';
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+
+const markSchema = z.object({
+  staffId: z.string().min(1),
+  staffName: z.string().optional().default(''),
+  date: z.string().regex(DATE_RE, 'Use YYYY-MM-DD format'),
+  status: z.enum(['present', 'half_day', 'absent', 'off']),
+  notes: z.string().max(300).optional().default(''),
+});
+
+export async function attendanceRoutes(app) {
+  app.get('/attendance', { preHandler: requireAnyPermission(['employees.view', 'employees.manage']) }, async (req) => {
+    const date = String(req.query?.date || '').trim();
+    if (!DATE_RE.test(date)) {
+      throw new AppError('Invalid date format (use YYYY-MM-DD)', 400, 'INVALID_DATE');
+    }
+    const records = await StaffAttendance.find({
+      businessId: req.businessId,
+      date,
+    }).lean();
+    return { date, records };
+  });
+
+  app.post('/attendance', { preHandler: requirePermission('employees.manage') }, async (req) => {
+    const body = markSchema.parse(req.body || {});
+    if (body.status === 'off') {
+      await StaffAttendance.deleteOne({
+        businessId: req.businessId,
+        staffId: body.staffId,
+        date: body.date,
+      });
+      return { cleared: true, staffId: body.staffId, date: body.date };
+    }
+
+    let staffName = body.staffName?.trim() || '';
+    if (!staffName) {
+      const m = await BusinessMember.findOne({ _id: body.staffId, businessId: req.businessId })
+        .populate('userId', 'name')
+        .lean();
+      staffName = m?.userId?.name || 'Staff';
+    }
+
+    const record = await StaffAttendance.findOneAndUpdate(
+      { businessId: req.businessId, staffId: body.staffId, date: body.date },
+      {
+        $set: {
+          staffName,
+          status: body.status,
+          notes: body.notes?.trim() || '',
+          markedBy: req.user._id,
+        },
+      },
+      { upsert: true, new: true }
+    ).lean();
+
+    return { record };
+  });
+
+  app.get('/attendance/summary', { preHandler: requireAnyPermission(['employees.view', 'employees.manage']) }, async (req) => {
+    const now = new Date();
+    const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const month = String(req.query?.month || fallbackMonth).trim();
+    if (!MONTH_RE.test(month)) {
+      throw new AppError('Invalid month format (use YYYY-MM)', 400, 'INVALID_MONTH');
+    }
+
+    const [members, records] = await Promise.all([
+      BusinessMember.find({ businessId: req.businessId, status: 'active' })
+        .populate('userId', 'name phone')
+        .lean(),
+      StaffAttendance.find({
+        businessId: req.businessId,
+        date: { $regex: `^${month}-` },
+      })
+        .sort({ date: -1 })
+        .lean(),
+    ]);
+
+    const summaryMap = new Map();
+    for (const m of members) {
+      if (m.excludeFromBookingStaff) continue;
+      summaryMap.set(String(m._id), {
+        staffId: String(m._id),
+        staffName: m.userId?.name || 'Staff',
+        phone: m.userId?.phone || '',
+        presentDays: 0,
+        halfDays: 0,
+        absentDays: 0,
+        totalWorked: 0,
+        dates: [],
+      });
+    }
+
+    for (const r of records) {
+      const k = String(r.staffId);
+      const cur = summaryMap.get(k) || {
+        staffId: k,
+        staffName: r.staffName || 'Staff',
+        phone: '',
+        presentDays: 0,
+        halfDays: 0,
+        absentDays: 0,
+        totalWorked: 0,
+        dates: [],
+      };
+      if (r.status === 'present') cur.presentDays += 1;
+      else if (r.status === 'half_day') cur.halfDays += 1;
+      else if (r.status === 'absent') cur.absentDays += 1;
+      cur.totalWorked = Math.round((cur.presentDays + cur.halfDays * 0.5) * 10) / 10;
+      cur.dates.push({ date: r.date, status: r.status, notes: r.notes || '' });
+      summaryMap.set(k, cur);
+    }
+
+    const summary = Array.from(summaryMap.values()).sort(
+      (a, b) => b.totalWorked - a.totalWorked || a.staffName.localeCompare(b.staffName)
+    );
+
+    return { month, summary };
+  });
+}
+

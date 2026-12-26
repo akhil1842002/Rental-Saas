@@ -109,8 +109,18 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   useEffect(() => {
     if (!visible) return;
     setErrors({});
+    setPickerType(null);
+    setPickerSearch('');
+    setUseNewCustomer(false);
+    setCustomerId('');
+    setEquipmentId('');
+    setAssetId('');
+    setRentalUnit('day');
+    setRateRupees('');
+    setGstPercent('');
     setCartItems([]);
     setCustomAttributes({});
+    setEditedLabels({});
     setExtraOwnerFields([]);
     setActiveOptionalKeys([]);
     setNewCustomLabel('');
@@ -133,20 +143,33 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
         : todayYmd;
     const [sy, sm, sd] = defaultStart.split('-').map(Number);
     const defaultEnd = toYMD(new Date(sy, sm - 1, sd + 1));
+    const defaultStartTime = '09:00';
+    const defaultEndTime = '14:00';
     setStartDateStr(defaultStart);
     setEndDateStr(defaultEnd);
-    setStartTimeStr('09:00');
-    setEndTimeStr('14:00');
+    setStartTimeStr(defaultStartTime);
+    setEndTimeStr(defaultEndTime);
+    let cancelled = false;
     Promise.all([api.get('/customers'), api.get('/equipment'), api.get('/categories').catch(() => ({ data: { categories: [] } }))]).then(([cRes, eRes, catRes]) => {
+      if (cancelled) return;
       const custs = cRes.data.customers || [];
       const eqs = eRes.data.equipment || [];
       setCategoryList(catRes.data.categories || []);
       setCustomers(custs);
       setEquipmentList(eqs);
-      if (custs[0]) setCustomerId(custs[0]._id);
+      setCustomerId(custs[0]?._id || '');
       const firstAvailEq = eqs.find((e) => (e.assetSummary?.available ?? e.totalQuantity ?? 0) > 0) || eqs[0];
-      if (firstAvailEq) selectEquipment(firstAvailEq);
-    });
+      if (firstAvailEq) {
+        selectEquipment(firstAvailEq, {
+          startDate: defaultStart,
+          startTime: defaultStartTime,
+          endTime: defaultEndTime,
+        });
+      }
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [visible]);
 
   const selectedCustomer = customers.find((c) => c._id === customerId);
@@ -187,13 +210,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     return () => clearTimeout(timer);
   }, [visible, equipmentId, assetId, quantity, startDateStr, endDateStr, startTimeStr, endTimeStr, rentalUnit]);
   const selectedEqCategory = categoryList.find((c) => c.slug === selectedEquipment?.categorySlug);
-  const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom', 'fixed'];
+  const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'fixed'];
+  const rawEqUnits = (selectedEqCategory?.enabledRentalUnits || []).filter((u) => u !== 'quantity' && u !== 'custom');
   const availableUnits = Array.from(
-    new Set([
-      ...(selectedEqCategory?.enabledRentalUnits || []),
-      selectedEquipment?.defaultUnit || 'day',
-      'fixed',
-    ].filter(Boolean))
+    new Set(['hour', 'day', 'week', 'month', ...rawEqUnits, 'fixed'])
   ).sort((a, b) => {
     const ia = UNIT_ORDER.indexOf(a);
     const ib = UNIT_ORDER.indexOf(b);
@@ -288,9 +308,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     }
   };
 
-  const selectEquipment = (eq) => {
+  const selectEquipment = (eq, overrides = null) => {
     setEquipmentId(eq._id);
-    const unit = eq.defaultUnit || 'day';
+    const rawUnit = eq.defaultUnit || 'day';
+    const unit = rawUnit === 'quantity' ? 'day' : rawUnit === 'custom' ? 'fixed' : rawUnit;
     setRentalUnit(unit);
     const ratePaise = getRateForUnit(eq, unit);
     setRateRupees(ratePaise > 0 ? String(Math.round(ratePaise / 100)) : '');
@@ -298,10 +319,12 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       (eq.assets || []).find((a) => a.status === 'available') ||
       (eq.assets || []).find((a) => !['maintenance', 'inactive'].includes(a.status));
     setAssetId(avail?._id || '');
-    const baseStart = startDateStr || toYMD(new Date());
+    const baseStart = overrides?.startDate || startDateStr || toYMD(new Date());
+    const baseStartTime = overrides?.startTime || startTimeStr;
+    const baseEndTime = overrides?.endTime || endTimeStr;
     if (unit === 'hour') {
       setEndDateStr(baseStart);
-      const hrs = computeAutoHours(baseStart, startTimeStr, baseStart, endTimeStr);
+      const hrs = computeAutoHours(baseStart, baseStartTime, baseStart, baseEndTime);
       if (hrs) setDuration(hrs);
     } else {
       setDuration('1');
@@ -767,7 +790,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 </View>
               </View>
               <TextInput
-                style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.rateRupees ? themeColors.danger : themeColors.border, color: themeColors.text }]}
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: errors.rateRupees ? themeColors.danger : themeColors.border, color: themeColors.text, marginBottom: Number(rateRupees) > 0 ? 4 : 12 }]}
                 keyboardType="decimal-pad"
                 value={rateRupees}
                 onChangeText={(v) => {
@@ -775,6 +798,11 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                   setRateRupees(v);
                 }}
               />
+              {Number(rateRupees) > 0 && (
+                <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.primary, marginBottom: 8 }}>
+                  {Math.max(1, Number(quantity || 1))} qty × {parsedDuration} {rentalUnit === 'quantity' ? 'day' : rentalUnit}{parsedDuration > 1 ? 's' : ''} × ₹{rateRupees} = {formatINR(currentItemSubtotalPaise)}
+                </Text>
+              )}
               {!!errors.rateRupees && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.rateRupees}</Text>}
             </View>
           )}

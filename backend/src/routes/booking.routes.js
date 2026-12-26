@@ -156,7 +156,7 @@ export async function bookingRoutes(app) {
   app.get('/bookings/calendar', { preHandler: requirePermission('bookings.view') }, async (req) => {
     const bookings = await Booking.find({
       businessId: req.businessId,
-      status: { $in: ['confirmed', 'dispatched', 'active', 'returned', 'completed'] },
+      status: { $in: ['confirmed', 'dispatched', 'active', 'returned', 'completed', 'cancelled', 'quotation'] },
     })
       .sort({ startDate: 1 })
       .select('bookingNumber customerName items startDate endDate status');
@@ -385,7 +385,7 @@ export async function bookingRoutes(app) {
     return { booking, invoice, payments, expenses };
   });
 
-  app.patch('/bookings/:id', { preHandler: requirePermission('bookings.create') }, async (req) => {
+  app.patch('/bookings/:id', { preHandler: requireAnyPermission(['bookings.edit', 'bookings.create']) }, async (req) => {
     const editItemSchema = z.object({
       equipmentId: z.string(),
       assetId: z.string().optional().nullable(),
@@ -930,7 +930,7 @@ export async function bookingRoutes(app) {
     return { booking };
   });
 
-  app.post('/bookings/:id/charges', { preHandler: requirePermission('bookings.create') }, async (req) => {
+  app.post('/bookings/:id/charges', { preHandler: requireAnyPermission(['bookings.edit', 'bookings.create']) }, async (req) => {
     const schema = z.object({
       label: z.string().min(2),
       amountPaise: z.number().int().min(100),
@@ -1002,7 +1002,7 @@ export async function bookingRoutes(app) {
     return { booking };
   });
 
-  app.patch('/bookings/:id/charges/:chargeId', { preHandler: requirePermission('bookings.create') }, async (req) => {
+  app.patch('/bookings/:id/charges/:chargeId', { preHandler: requireAnyPermission(['bookings.edit', 'bookings.create']) }, async (req) => {
     const schema = z.object({
       label: z.string().min(2),
       amountPaise: z.number().int().min(100),
@@ -1065,7 +1065,7 @@ export async function bookingRoutes(app) {
     return { booking };
   });
 
-  app.delete('/bookings/:id/charges/:chargeId', { preHandler: requirePermission('bookings.create') }, async (req) => {
+  app.delete('/bookings/:id/charges/:chargeId', { preHandler: requireAnyPermission(['bookings.edit', 'bookings.create']) }, async (req) => {
     const booking = assertFound(
       await Booking.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Booking not found'
@@ -1111,7 +1111,7 @@ export async function bookingRoutes(app) {
     return { booking };
   });
 
-  app.post('/bookings/:id/extend', { preHandler: requirePermission('bookings.create') }, async (req) => {
+  app.post('/bookings/:id/extend', { preHandler: requireAnyPermission(['bookings.edit', 'bookings.create']) }, async (req) => {
     const schema = z.object({
       newEndDate: z.string(),
       extraChargePaise: z.number().int().min(0).default(0),

@@ -131,6 +131,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     return `${cleaned} ${targetAmPm}`;
   };
 
+  const time12To24 = (str) => {
+    const dt = buildDateWithTime(new Date(), str);
+    return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+  };
+
   const getAmPm = (str) => (/\bPM\b/i.test(str || '') ? 'PM' : 'AM');
 
   const buildDateWithTime = (baseDate, timeStr) => {
@@ -360,10 +365,23 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const openBookingDetail = async (b) => {
     setShowAddCharge(false);
     setShowEditTotal(false);
+    setEditTotalRupees('');
     setShowAddExpense(false);
     setShowExtend(false);
     setEditingChargeId(null);
+    setChargeStaffPickerOpen(false);
+    setExpStaffPickerOpen(false);
     setChargeForm({ label: '', amountRupees: '', staffPayoutRupees: '', staffId: '', staffName: '' });
+    setBkExpForm({
+      _editId: null,
+      category: 'fuel',
+      staffId: '',
+      staffName: '',
+      title: '',
+      amountRupees: '',
+      expenseDate: toYMD(new Date()),
+      notes: '',
+    });
     const nextDay = new Date(new Date(b.endDate).getTime() + 86400000);
     setExtendForm({
       newEndDateStr: nextDay.toISOString().slice(0, 10),
@@ -1062,8 +1080,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       </Modal>
 
       <FlatList
-        data={bookings}
-        keyExtractor={(item) => item._id}
+        data={bookings.filter(Boolean)}
+        keyExtractor={(item, idx) => String(item?._id || idx)}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        removeClippedSubviews
         contentContainerStyle={{ padding: 16, paddingBottom: 32, flexGrow: 1 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(false)} />}
         ListEmptyComponent={
@@ -1409,27 +1431,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             </TouchableOpacity>
           </View>
           <ScrollView contentContainerStyle={{ padding: 18 }}>
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 6 }]}>
-              Return Date (YYYY-MM-DD)
-            </Text>
-            <TextInput
-              style={[styles.input, { marginBottom: 10, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="YYYY-MM-DD"
-              value={returnForm.endDateStr}
-              onChangeText={(v) =>
-                setReturnForm((p) => ({
-                  ...p,
-                  endDateStr: v,
-                  ...(p.billingMode === 'estimated'
-                    ? { finalHours: computeReturnAutoHours(returnTarget, v, p.endTimeStr, p.endMeter) || p.finalHours }
-                    : {}),
-                }))
-              }
-            />
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
               <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 0 }]}>
-                Return Time (12-Hour)
+                Return Date & Time
               </Text>
               <TouchableOpacity
                 onPress={() => {
@@ -1448,53 +1452,35 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700' }}>Set Now</Text>
               </TouchableOpacity>
             </View>
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 12 }}>
-              <TextInput
-                style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                placeholderTextColor={themeColors.textMuted}
-                placeholder="02:30 PM"
-                value={returnForm.endTimeStr}
-                onChangeText={(v) =>
-                  setReturnForm((p) => ({
+            <DatePickerField
+              value={returnForm.endDateStr}
+              showTime
+              timeValue={time12To24(returnForm.endTimeStr)}
+              onTimeChange={(nextTime24, nextDate) => {
+                const nextT12 = formatTime12(buildDateWithTime(new Date(), nextTime24));
+                setReturnForm((p) => {
+                  const dStr = nextDate || p.endDateStr;
+                  return {
                     ...p,
-                    endTimeStr: v,
+                    endDateStr: dStr,
+                    endTimeStr: nextT12,
                     ...(p.billingMode === 'estimated'
-                      ? { finalHours: computeReturnAutoHours(returnTarget, p.endDateStr, v, p.endMeter) || p.finalHours }
+                      ? { finalHours: computeReturnAutoHours(returnTarget, dStr, nextT12, p.endMeter) || p.finalHours }
                       : {}),
-                  }))
-                }
-              />
-              {['AM', 'PM'].map((mer) => {
-                const active = getAmPm(returnForm.endTimeStr) === mer;
-                return (
-                  <TouchableOpacity
-                    key={mer}
-                    onPress={() =>
-                      setReturnForm((p) => {
-                        const nextT = applyAmPm(p.endTimeStr, mer);
-                        return {
-                          ...p,
-                          endTimeStr: nextT,
-                          ...(p.billingMode === 'estimated'
-                            ? { finalHours: computeReturnAutoHours(returnTarget, p.endDateStr, nextT, p.endMeter) || p.finalHours }
-                            : {}),
-                        };
-                      })
-                    }
-                    style={{
-                      paddingHorizontal: 14,
-                      paddingVertical: 12,
-                      borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: active ? themeColors.primary : themeColors.border,
-                      backgroundColor: active ? themeColors.primary : themeColors.card,
-                    }}
-                  >
-                    <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '800', fontSize: 12 }}>{mer}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+                  };
+                });
+              }}
+              onChange={(v) =>
+                setReturnForm((p) => ({
+                  ...p,
+                  endDateStr: v,
+                  ...(p.billingMode === 'estimated'
+                    ? { finalHours: computeReturnAutoHours(returnTarget, v, p.endTimeStr, p.endMeter) || p.finalHours }
+                    : {}),
+                }))
+              }
+              themeColors={themeColors}
+            />
             {(returnTarget?.items || []).some((it) => it.rentalUnit === 'hour') && (() => {
               const hourlyItems = (returnTarget?.items || []).filter((it) => it.rentalUnit === 'hour');
               const bookedHrs = hourlyItems[0]?.duration ? String(hourlyItems[0].duration) : '1';
@@ -2878,6 +2864,27 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             const invBk = invoicePreviewBk;
             const ip = invBk.pricing || {};
             const iri = invBk.returnInfo || {};
+            const idi = invBk.dispatchInfo || {};
+            const isHourlyInv = (invBk.items || []).some((it) => it.rentalUnit === 'hour');
+            const isFixedInv = (invBk.items || []).length > 0 && (invBk.items || []).every((it) => it.rentalUnit === 'fixed');
+            const invBadge =
+              invBk.status === 'quotation'
+                ? { label: 'QUOTATION', bg: '#EEF2FF', color: '#4338CA', border: '#C7D2FE' }
+                : invBk.status === 'cancelled'
+                  ? { label: 'CANCELLED', bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5' }
+                  : (ip.totalAmountPaise || 0) > 0 && (ip.balancePaise || 0) === 0
+                    ? { label: 'PAID', bg: '#DCFCE7', color: '#166534', border: '#86EFAC' }
+                    : (ip.paidAmountPaise || 0) > 0 && (ip.balancePaise || 0) > 0
+                      ? { label: 'PARTIAL', bg: '#FEF3C7', color: '#92400E', border: '#FCD34D' }
+                      : { label: 'UNPAID', bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5' };
+            const periodLabel = isFixedInv
+              ? formatDate(invBk.startDate)
+              : isHourlyInv
+                ? `${formatDateTime(invBk.startDate)} → ${formatDateTime(invBk.endDate)}`
+                : `${formatDate(invBk.startDate)} → ${formatDate(invBk.endDate)}`;
+            const hasMeter = (idi.startMeterReading !== undefined && idi.startMeterReading !== null) || (iri.endMeterReading !== undefined && iri.endMeterReading !== null) || !!idi.fuelLevel;
+            const customEntries = Object.entries(invBk.customAttributes || {}).filter(([, v]) => String(v ?? '').trim() !== '');
+
             return (
               <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
                 <View
@@ -2886,157 +2893,223 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     {
                       backgroundColor: '#FFFFFF',
                       borderRadius: 14,
-                      padding: 18,
                       borderWidth: 1,
                       borderColor: '#E2E8F0',
+                      overflow: 'hidden',
                     },
                   ]}
                 >
-                  <Text style={{ fontSize: 20, fontWeight: '800', color: '#4F46E5' }}>
-                    {business?.name || 'RentFlow Rental'}
-                  </Text>
-                  {!!business?.phone && (
-                    <Text style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
-                      Phone: {business.phone}
-                    </Text>
-                  )}
-                  {!![business?.address, business?.town, business?.district, business?.pinCode].filter(Boolean).length && (
-                    <Text style={{ fontSize: 12, color: '#475569', marginTop: 1 }}>
-                      {[business?.address, business?.town, business?.district, business?.pinCode].filter(Boolean).join(', ')}
-                    </Text>
-                  )}
-                  {!!business?.gstin && (
-                    <Text style={{ fontSize: 12, color: '#0F172A', fontWeight: '700', marginTop: 2 }}>
-                      GSTIN: {business.gstin}
-                    </Text>
-                  )}
-                  <Text style={{ fontSize: 12, color: '#64748B', marginTop: 6, marginBottom: 12 }}>
-                    {invBk.status === 'quotation' ? 'Quotation' : 'Rental Invoice'} • {detailData?.invoice?.invoiceNumber || invBk.bookingNumber} • Date: {formatDate(invBk.createdAt || invBk.startDate)}
-                  </Text>
-
-                  <Text style={{ fontSize: 13, color: '#0F172A', marginBottom: 4 }}>
-                    <Text style={{ fontWeight: '700' }}>Customer: </Text>
-                    {invBk.customerName}{invBk.customerPhone ? ` (${invBk.customerPhone})` : ''}
-                  </Text>
-                  {!!invBk.siteLocation && (
-                    <Text style={{ fontSize: 13, color: '#0F172A', marginBottom: 4 }}>
-                      <Text style={{ fontWeight: '700' }}>Site / Delivery: </Text>
-                      {invBk.siteLocation}
-                    </Text>
-                  )}
-                  <Text style={{ fontSize: 13, color: '#0F172A', marginBottom: 14 }}>
-                    <Text style={{ fontWeight: '700' }}>Period: </Text>
-                    {formatDate(invBk.startDate)} → {formatDate(invBk.endDate)}
-                    {iri.returnedAt ? `  •  Returned: ${formatDate(iri.returnedAt)}` : ''}
-                  </Text>
-
-                  <View style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, overflow: 'hidden' }}>
-                    <View style={{ flexDirection: 'row', backgroundColor: '#EEF2FF', padding: 8, borderBottomWidth: 1, borderColor: '#CBD5E1' }}>
-                      <Text style={{ flex: 2, fontSize: 11, fontWeight: '800', color: '#0F172A' }}>Item</Text>
-                      <Text style={{ width: 32, fontSize: 11, fontWeight: '800', color: '#0F172A', textAlign: 'center' }}>Qty</Text>
-                      <Text style={{ flex: 1, fontSize: 11, fontWeight: '800', color: '#0F172A', textAlign: 'center' }}>Dur</Text>
-                      <Text style={{ flex: 1, fontSize: 11, fontWeight: '800', color: '#0F172A', textAlign: 'right' }}>Rate</Text>
-                      <Text style={{ flex: 1.1, fontSize: 11, fontWeight: '800', color: '#0F172A', textAlign: 'right' }}>Amount</Text>
-                    </View>
-                    {(invBk.items || []).map((it, idx) => (
-                      <View key={idx} style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-                        <Text style={{ flex: 2, fontSize: 11, color: '#0F172A' }}>
-                          {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
+                  <View style={{ height: 5, backgroundColor: '#4F46E5' }} />
+                  <View style={{ padding: 16 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', borderBottomWidth: 1, borderColor: '#E2E8F0', paddingBottom: 12, marginBottom: 12 }}>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={{ fontSize: 18, fontWeight: '800', color: '#4338CA' }}>
+                          {business?.name || 'RentFlow Rental'}
                         </Text>
-                        <Text style={{ width: 32, fontSize: 11, color: '#0F172A', textAlign: 'center' }}>{it.quantity}</Text>
-                        <Text style={{ flex: 1, fontSize: 11, color: '#0F172A', textAlign: 'center' }}>
-                          {it.duration} {it.rentalUnit}
-                        </Text>
-                        <Text style={{ flex: 1, fontSize: 11, color: '#475569', textAlign: 'right' }}>
-                          {formatINR(it.unitRatePaise || 0)}
-                        </Text>
-                        <Text style={{ flex: 1.1, fontSize: 11, color: '#0F172A', textAlign: 'right', fontWeight: '600' }}>
-                          {formatINR(it.lineTotalPaise)}
-                        </Text>
-                      </View>
-                    ))}
-                    {ip.deliveryChargePaise > 0 && (
-                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-                        <Text style={{ flex: 3, fontSize: 12, color: '#0F172A' }}>Delivery Charge</Text>
-                        <Text style={{ flex: 1.2, fontSize: 12, color: '#0F172A', textAlign: 'right' }}>{formatINR(ip.deliveryChargePaise)}</Text>
-                      </View>
-                    )}
-                    {ip.operatorChargePaise > 0 && (
-                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-                        <Text style={{ flex: 3, fontSize: 12, color: '#0F172A' }}>Operator Charge</Text>
-                        <Text style={{ flex: 1.2, fontSize: 12, color: '#0F172A', textAlign: 'right' }}>{formatINR(ip.operatorChargePaise)}</Text>
-                      </View>
-                    )}
-                    {(invBk.additionalCharges || []).map((c, idx) => (
-                      <View key={`ex-${idx}`} style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-                        <Text style={{ flex: 3, fontSize: 12, color: '#0F172A' }}>+ {c.label}</Text>
-                        <Text style={{ flex: 1.2, fontSize: 12, color: '#0F172A', textAlign: 'right', fontWeight: '600' }}>
-                          {formatINR(c.amountPaise)}
-                        </Text>
-                      </View>
-                    ))}
-                    {ip.taxPaise > 0 && (
-                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-                        <Text style={{ flex: 3, fontSize: 12, color: '#0F172A' }}>GST / Tax</Text>
-                        <Text style={{ flex: 1.2, fontSize: 12, color: '#0F172A', textAlign: 'right' }}>{formatINR(ip.taxPaise)}</Text>
-                      </View>
-                    )}
-                    {iri.damageChargePaise > 0 && (
-                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-                        <Text style={{ flex: 3, fontSize: 12, color: '#DC2626' }}>Damage Charge</Text>
-                        <Text style={{ flex: 1.2, fontSize: 12, color: '#DC2626', textAlign: 'right' }}>{formatINR(iri.damageChargePaise)}</Text>
-                      </View>
-                    )}
-                    {iri.lateFeePaise > 0 && (
-                      <View style={{ flexDirection: 'row', padding: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-                        <Text style={{ flex: 3, fontSize: 12, color: '#DC2626' }}>Late Fee</Text>
-                        <Text style={{ flex: 1.2, fontSize: 12, color: '#DC2626', textAlign: 'right' }}>{formatINR(iri.lateFeePaise)}</Text>
-                      </View>
-                    )}
-                  </View>
-
-                  <View style={{ marginTop: 14, alignItems: 'flex-end', gap: 4 }}>
-                    <Text style={{ fontSize: 13, color: '#0F172A' }}>
-                      <Text style={{ fontWeight: '700' }}>Total Bill: </Text>{formatINR(ip.totalAmountPaise)}
-                    </Text>
-                    <Text style={{ fontSize: 13, color: '#16A34A' }}>
-                      <Text style={{ fontWeight: '700' }}>Paid: </Text>{formatINR(ip.paidAmountPaise)}
-                    </Text>
-                    <Text style={{ fontSize: 13, color: '#0F172A' }}>
-                      <Text style={{ fontWeight: '700' }}>Security Deposit Held: </Text>{formatINR(ip.securityDepositPaise)}
-                    </Text>
-                    {iri.depositDeductedPaise > 0 && (
-                      <Text style={{ fontSize: 13, color: '#D97706' }}>
-                        <Text style={{ fontWeight: '700' }}>Deposit Deducted: </Text>{formatINR(iri.depositDeductedPaise)}
-                      </Text>
-                    )}
-                    {iri.depositRefundedPaise > 0 && (
-                      <Text style={{ fontSize: 13, color: '#0D9488' }}>
-                        <Text style={{ fontWeight: '700' }}>Deposit Refunded: </Text>{formatINR(iri.depositRefundedPaise)}
-                      </Text>
-                    )}
-                    <Text style={{ fontSize: 16, fontWeight: '800', color: (ip.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A', marginTop: 4 }}>
-                      Balance Due: {formatINR(ip.balancePaise)}
-                    </Text>
-                  </View>
-
-                  {(detailData?.payments || []).length > 0 && (
-                    <View style={{ marginTop: 14, borderTopWidth: 1, borderColor: '#E2E8F0', paddingTop: 10 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155', marginBottom: 6 }}>
-                        Payment History
-                      </Text>
-                      {(detailData.payments || []).map((pm, pIdx) => (
-                        <View key={pm._id || pIdx} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
-                          <Text style={{ fontSize: 11, color: '#475569', flex: 1 }}>
-                            {formatDate(pm.paidAt || pm.createdAt)} • {String(pm.method || 'cash').toUpperCase()}{pm.transactionRef ? ` (${pm.transactionRef})` : ''}
+                        {!![business?.address, business?.town, business?.district, business?.pinCode].filter(Boolean).length && (
+                          <Text style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                            {[business?.address, business?.town, business?.district, business?.pinCode].filter(Boolean).join(', ')}
                           </Text>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: pm.paymentType === 'deposit_refund' ? '#D97706' : '#16A34A' }}>
-                            {pm.paymentType === 'deposit_refund' ? '-' : ''}{formatINR(pm.amountPaise)}
+                        )}
+                        {!!(business?.phone || business?.email) && (
+                          <Text style={{ fontSize: 11, color: '#475569', marginTop: 1 }}>
+                            {[business?.phone ? `Ph: ${business.phone}` : '', business?.email || ''].filter(Boolean).join(' • ')}
+                          </Text>
+                        )}
+                        {!!business?.gstin && (
+                          <Text style={{ fontSize: 11, color: '#0F172A', fontWeight: '700', marginTop: 2 }}>
+                            GSTIN: {business.gstin}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12, backgroundColor: invBadge.bg, borderWidth: 1, borderColor: invBadge.border }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: invBadge.color }}>{invBadge.label}</Text>
+                        </View>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A', marginTop: 6 }}>
+                          {invBk.status === 'quotation' ? 'QUOTATION' : business?.gstin ? 'TAX INVOICE' : 'RENTAL INVOICE'}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                          No: <Text style={{ fontWeight: '700', color: '#0F172A' }}>{detailData?.invoice?.invoiceNumber || invBk.bookingNumber}</Text>
+                        </Text>
+                        <Text style={{ fontSize: 11, color: '#475569' }}>
+                          Date: <Text style={{ fontWeight: '700', color: '#0F172A' }}>{formatDate(invBk.createdAt || invBk.startDate)}</Text>
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, padding: 10, marginBottom: 12 }}>
+                      <Text style={{ fontSize: 12, color: '#0F172A' }}>
+                        <Text style={{ color: '#64748B', fontWeight: '600' }}>Billed To: </Text>
+                        <Text style={{ fontWeight: '800' }}>{invBk.customerName}</Text>
+                        {invBk.customerPhone ? ` (${invBk.customerPhone})` : ''}
+                      </Text>
+                      {!!invBk.siteLocation && (
+                        <Text style={{ fontSize: 11, color: '#0F172A', marginTop: 3 }}>
+                          <Text style={{ color: '#64748B', fontWeight: '600' }}>Site: </Text>{invBk.siteLocation}
+                        </Text>
+                      )}
+                      <Text style={{ fontSize: 11, color: '#0F172A', marginTop: 3 }}>
+                        <Text style={{ color: '#64748B', fontWeight: '600' }}>Period: </Text>{periodLabel}
+                      </Text>
+                      {hasMeter && (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+                          {idi.startMeterReading != null && <Text style={{ fontSize: 11, color: '#0F172A' }}><Text style={{ color: '#64748B' }}>Start: </Text>{idi.startMeterReading}</Text>}
+                          {iri.endMeterReading != null && <Text style={{ fontSize: 11, color: '#0F172A' }}><Text style={{ color: '#64748B' }}>End: </Text>{iri.endMeterReading}</Text>}
+                          {!!idi.fuelLevel && <Text style={{ fontSize: 11, color: '#0F172A' }}><Text style={{ color: '#64748B' }}>Fuel: </Text>{idi.fuelLevel}</Text>}
+                        </View>
+                      )}
+                      {customEntries.length > 0 && (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+                          {customEntries.map(([k, v]) => (
+                            <Text key={k} style={{ fontSize: 11, color: '#0F172A' }}>
+                              <Text style={{ color: '#64748B' }}>{k.replace(/_/g, ' ')}: </Text>{String(v)}
+                            </Text>
+                          ))}
+                        </View>
+                      )}
+                    </View>
+
+                    <View style={{ borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, overflow: 'hidden', marginBottom: 12 }}>
+                      <View style={{ flexDirection: 'row', backgroundColor: '#EEF2FF', padding: 8, borderBottomWidth: 1, borderColor: '#C7D2FE' }}>
+                        <Text style={{ flex: 2, fontSize: 11, fontWeight: '800', color: '#312E81' }}>Item</Text>
+                        <Text style={{ width: 32, fontSize: 11, fontWeight: '800', color: '#312E81', textAlign: 'center' }}>Qty</Text>
+                        <Text style={{ flex: 1.1, fontSize: 11, fontWeight: '800', color: '#312E81', textAlign: 'center' }}>Dur</Text>
+                        <Text style={{ flex: 1, fontSize: 11, fontWeight: '800', color: '#312E81', textAlign: 'right' }}>Rate</Text>
+                        <Text style={{ flex: 1.1, fontSize: 11, fontWeight: '800', color: '#312E81', textAlign: 'right' }}>Amount</Text>
+                      </View>
+                      {(invBk.items || []).map((it, idx) => (
+                        <View key={idx} style={{ flexDirection: 'row', padding: 8, borderBottomWidth: idx === (invBk.items.length - 1) ? 0 : 1, borderColor: '#F1F5F9' }}>
+                          <View style={{ flex: 2 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '600', color: '#0F172A' }}>
+                              {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
+                            </Text>
+                            {(it.returnedQuantity || 0) > 0 && (
+                              <Text style={{ fontSize: 10, color: '#64748B' }}>Returned: {it.returnedQuantity} / {it.quantity}</Text>
+                            )}
+                          </View>
+                          <Text style={{ width: 32, fontSize: 11, color: '#0F172A', textAlign: 'center' }}>{it.quantity}</Text>
+                          <Text style={{ flex: 1.1, fontSize: 11, color: '#0F172A', textAlign: 'center' }}>
+                            {it.rentalUnit === 'fixed' ? 'Load / Fixed' : `${it.duration} ${it.rentalUnit}`}
+                          </Text>
+                          <Text style={{ flex: 1, fontSize: 11, color: '#475569', textAlign: 'right' }}>
+                            {formatINR(it.unitRatePaise || 0)}
+                          </Text>
+                          <Text style={{ flex: 1.1, fontSize: 11, color: '#0F172A', textAlign: 'right', fontWeight: '700' }}>
+                            {formatINR(it.lineTotalPaise)}
                           </Text>
                         </View>
                       ))}
                     </View>
-                  )}
+
+                    <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, padding: 12, gap: 4 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                        <Text style={{ fontSize: 12, color: '#475569' }}>Rental Subtotal</Text>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#0F172A' }}>{formatINR(ip.rentalSubtotalPaise || 0)}</Text>
+                      </View>
+                      {ip.deliveryChargePaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#475569' }}>+ Delivery Charge</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#0F172A' }}>{formatINR(ip.deliveryChargePaise)}</Text>
+                        </View>
+                      )}
+                      {ip.operatorChargePaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#475569' }}>+ Operator Charge</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#0F172A' }}>{formatINR(ip.operatorChargePaise)}</Text>
+                        </View>
+                      )}
+                      {(invBk.additionalCharges || []).map((c, idx) => (
+                        <View key={`ex-${idx}`} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#475569' }}>+ {c.label}</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#0F172A' }}>{formatINR(c.amountPaise)}</Text>
+                        </View>
+                      ))}
+                      {iri.damageChargePaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#DC2626' }}>+ Damage Charge</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#DC2626' }}>{formatINR(iri.damageChargePaise)}</Text>
+                        </View>
+                      )}
+                      {iri.lateFeePaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#DC2626' }}>+ Late Fee</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#DC2626' }}>{formatINR(iri.lateFeePaise)}</Text>
+                        </View>
+                      )}
+                      {ip.discountPaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#15803D' }}>Discount</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803D' }}>-{formatINR(ip.discountPaise)}</Text>
+                        </View>
+                      )}
+                      {ip.taxPaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#475569' }}>+ GST / Tax</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#0F172A' }}>{formatINR(ip.taxPaise)}</Text>
+                        </View>
+                      )}
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, marginTop: 4, borderTopWidth: 1, borderColor: '#CBD5E1' }}>
+                        <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>Total Bill</Text>
+                        <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>{formatINR(ip.totalAmountPaise || 0)}</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                        <Text style={{ fontSize: 12, color: '#15803D' }}>Total Paid</Text>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803D' }}>{formatINR(ip.paidAmountPaise || 0)}</Text>
+                      </View>
+                      {ip.securityDepositPaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#4338CA' }}>Security Deposit Held</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#4338CA' }}>{formatINR(ip.securityDepositPaise)}</Text>
+                        </View>
+                      )}
+                      {iri.depositDeductedPaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#D97706' }}>Deposit Deducted</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#D97706' }}>{formatINR(iri.depositDeductedPaise)}</Text>
+                        </View>
+                      )}
+                      {iri.depositRefundedPaise > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 12, color: '#0D9488' }}>Deposit Refunded</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#0D9488' }}>{formatINR(iri.depositRefundedPaise)}</Text>
+                        </View>
+                      )}
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, marginTop: 4, borderTopWidth: 1, borderColor: '#CBD5E1' }}>
+                        <Text style={{ fontSize: 15, fontWeight: '800', color: (ip.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A' }}>Balance Due</Text>
+                        <Text style={{ fontSize: 15, fontWeight: '800', color: (ip.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A' }}>{formatINR(ip.balancePaise || 0)}</Text>
+                      </View>
+                    </View>
+
+                    {(detailData?.payments || []).length > 0 && (
+                      <View style={{ marginTop: 12, borderTopWidth: 1, borderColor: '#E2E8F0', paddingTop: 10 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B', textTransform: 'uppercase', marginBottom: 6 }}>
+                          Payment History
+                        </Text>
+                        {(detailData.payments || []).map((pm, pIdx) => (
+                          <View key={pm._id || pIdx} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                            <Text style={{ fontSize: 11, color: '#475569', flex: 1 }}>
+                              {formatDateTime(pm.paidAt || pm.createdAt)} • {String(pm.method || 'cash').toUpperCase()}{pm.transactionRef ? ` (${pm.transactionRef})` : ''}
+                            </Text>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: pm.paymentType === 'deposit_refund' ? '#D97706' : '#16A34A' }}>
+                              {pm.paymentType === 'deposit_refund' ? '-' : ''}{formatINR(pm.amountPaise)}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 24, marginTop: 18, paddingTop: 10, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ height: 22, borderBottomWidth: 1, borderStyle: 'dashed', borderColor: '#94A3B8', marginBottom: 4 }} />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>Customer Signature</Text>
+                      </View>
+                      <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                        <View style={{ width: '100%', height: 22, borderBottomWidth: 1, borderStyle: 'dashed', borderColor: '#94A3B8', marginBottom: 4 }} />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>Authorized Signatory</Text>
+                      </View>
+                    </View>
+                  </View>
                 </View>
 
                 <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>

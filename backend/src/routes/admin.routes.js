@@ -555,7 +555,7 @@ export async function adminRoutes(app) {
         requiresMeterFuel: z.boolean().default(false),
         enabledRentalUnits: z
           .array(z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom']))
-          .default(['day', 'hour']),
+          .default(['hour', 'day', 'week', 'month', 'fixed']),
         subcategories: z.array(z.any()).default([]),
         attributes: z.array(z.any()).default([]),
         bookingAttributes: z.array(z.any()).default([]),
@@ -1669,6 +1669,11 @@ export async function adminRoutes(app) {
         weeklyPaise: toPaise(filteredAttributes.weeklyRate),
         monthlyPaise: toPaise(filteredAttributes.monthlyRate),
         acrePaise: toPaise(filteredAttributes.perAcreRate),
+        customPaise: toPaise(
+          filteredAttributes.customRate ??
+          filteredAttributes.custom_rate ??
+          filteredAttributes.custom_rental_rate
+        ),
       };
 
       const resolvedName =
@@ -1779,6 +1784,8 @@ export async function adminRoutes(app) {
         email: z.string().email().optional().or(z.literal('')),
         password: z.string().min(6),
         roleKey: z.string().optional().default('staff'),
+        canLogin: z.boolean().optional().default(true),
+        excludeFromBookingStaff: z.boolean().optional().default(false),
       });
       const body = schema.parse(req.body);
       const business = assertFound(await Business.findById(req.params.id), 'Business not found');
@@ -1801,15 +1808,16 @@ export async function adminRoutes(app) {
         throw new AppError('User is already a member of this business', 409, 'ALREADY_MEMBER');
       }
 
-      let role = await TenantRole.findOne({ businessId: business._id, key: body.roleKey });
-      if (!role) {
-        role = await TenantRole.findOne({ businessId: business._id });
-      }
+      const role = body.roleKey
+        ? await TenantRole.findOne({ businessId: business._id, key: body.roleKey })
+        : null;
 
       const member = await BusinessMember.create({
         businessId: business._id,
         userId: user._id,
         isOwner: false,
+        canLogin: body.canLogin !== false,
+        excludeFromBookingStaff: !!body.excludeFromBookingStaff,
         roleIds: role ? [role._id] : [],
         status: 'active',
       });

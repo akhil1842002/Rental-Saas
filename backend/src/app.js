@@ -16,6 +16,7 @@ import { adminRoutes } from './routes/admin.routes.js';
 import { maintenanceRoutes } from './routes/maintenance.routes.js';
 import { branchRoutes } from './routes/branch.routes.js';
 import { reportsRoutes } from './routes/reports.routes.js';
+import { attendanceRoutes } from './routes/attendance.routes.js';
 
 export async function buildApp() {
   const app = Fastify({ logger: env.nodeEnv !== 'test' });
@@ -142,6 +143,7 @@ export async function buildApp() {
       await v1.register(maintenanceRoutes);
       await v1.register(branchRoutes);
       await v1.register(reportsRoutes);
+      await v1.register(attendanceRoutes);
       await v1.register(adminRoutes);
     },
     { prefix: '/api/v1' }

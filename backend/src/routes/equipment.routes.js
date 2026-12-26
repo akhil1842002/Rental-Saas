@@ -200,7 +200,7 @@ export async function equipmentRoutes(app) {
           { status: { $in: ['dispatched', 'active'] } },
           { status: 'confirmed', startDate: { $lte: endOfToday } },
         ],
-      }).select('items'),
+      }).select('items status'),
       MaintenanceRecord.find({
         businessId: req.businessId,
         equipmentId: { $in: items.map((i) => i._id) },
@@ -222,12 +222,18 @@ export async function equipmentRoutes(app) {
       assetsByEquip.get(key).push(a);
     }
 
-    const bookedQtyByEquip = new Map();
+    const rentedQtyByEquip = new Map();
+    const reservedQtyByEquip = new Map();
     for (const b of activeBookings) {
+      const isDispatched = ['dispatched', 'active'].includes(b.status);
       for (const line of b.items || []) {
         const key = String(line.equipmentId);
         const unreturned = Math.max(0, (line.quantity || 1) - (line.returnedQuantity || 0));
-        bookedQtyByEquip.set(key, (bookedQtyByEquip.get(key) || 0) + unreturned);
+        if (isDispatched) {
+          rentedQtyByEquip.set(key, (rentedQtyByEquip.get(key) || 0) + unreturned);
+        } else {
+          reservedQtyByEquip.set(key, (reservedQtyByEquip.get(key) || 0) + unreturned);
+        }
       }
     }
 
@@ -235,12 +241,13 @@ export async function equipmentRoutes(app) {
       pagination: buildPaginationMeta(page, limit, total, items.length),
       equipment: items.map((item) => {
         const eqAssets = assetsByEquip.get(String(item._id)) || [];
-        const bookedQty = bookedQtyByEquip.get(String(item._id)) || 0;
+        const rentedQty = rentedQtyByEquip.get(String(item._id)) || 0;
+        const reservedQty = reservedQtyByEquip.get(String(item._id)) || 0;
         const maintQty =
           item.trackingType === 'quantity'
             ? maintQtyByEquip.get(String(item._id)) || 0
             : eqAssets.filter((a) => a.status === 'maintenance').length;
-        const availQty = Math.max(0, (item.totalQuantity || 0) - bookedQty);
+        const availQty = Math.max(0, (item.totalQuantity || 0) - rentedQty - reservedQty);
         return {
           ...item.toObject({ flattenMaps: true }),
           assets: eqAssets,
@@ -250,10 +257,14 @@ export async function equipmentRoutes(app) {
               item.trackingType === 'quantity'
                 ? availQty
                 : eqAssets.filter((a) => a.status === 'available').length,
+            reserved:
+              item.trackingType === 'quantity'
+                ? reservedQty
+                : eqAssets.filter((a) => a.status === 'reserved').length,
             rented:
               item.trackingType === 'quantity'
-                ? bookedQty
-                : eqAssets.filter((a) => ['reserved', 'dispatched', 'rented'].includes(a.status)).length,
+                ? rentedQty
+                : eqAssets.filter((a) => ['dispatched', 'rented'].includes(a.status)).length,
             maintenance: maintQty,
             inactive:
               item.trackingType === 'quantity'

@@ -41,20 +41,51 @@ export function isValidIndianPhone(val) {
 export function shareBookingOnWhatsApp(booking, businessName = 'RentFlow Rental') {
   const phone = String(booking.customerPhone || '').replace(/\D/g, '');
   const fullPhone = phone.length === 10 ? `91${phone}` : phone;
+  const p = booking.pricing || {};
+  const isHourly = (booking.items || []).some((it) => it.rentalUnit === 'hour');
+  const isFixedOnly =
+    (booking.items || []).length > 0 &&
+    (booking.items || []).every((it) => it.rentalUnit === 'fixed');
+  const periodStr = isFixedOnly
+    ? formatDate(booking.startDate)
+    : isHourly
+      ? `${formatDateTime(booking.startDate)} → ${formatDateTime(booking.endDate)}`
+      : `${formatDate(booking.startDate)} → ${formatDate(booking.endDate)}`;
+
   const itemsText = (booking.items || [])
-    .map((i) => `• ${i.equipmentName}${i.assetCode ? ` (${i.assetCode})` : ''} × ${i.quantity}`)
+    .map((i) => {
+      const unitStr =
+        i.rentalUnit === 'fixed'
+          ? 'Load / Fixed'
+          : `${i.duration} ${i.rentalUnit}${i.duration > 1 ? 's' : ''}`;
+      return `• ${i.equipmentName}${i.assetCode ? ` (${i.assetCode})` : ''} × ${i.quantity} (${unitStr}) — ${formatINR(i.lineTotalPaise)}`;
+    })
     .join('\n');
 
-  const msg = [
-    `*${businessName}*`,
-    `Booking: *${booking.bookingNumber}*`,
-    `Customer: ${booking.customerName}`,
-    itemsText,
-    `Total: ${formatINR(booking.pricing?.totalAmountPaise)}`,
-    `Paid: ${formatINR(booking.pricing?.paidAmountPaise)}`,
-    `Balance: *${formatINR(booking.pricing?.balancePaise)}*`,
-  ].join('\n');
+  const extraLines = (booking.additionalCharges || []).map(
+    (c) => `+ ${c.label}: ${formatINR(c.amountPaise)}`
+  );
 
-  Linking.openURL(`https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`);
+  const lines = [
+    `*${businessName}*`,
+    `Invoice / Booking: *${booking.bookingNumber}*`,
+    `Customer: ${booking.customerName}`,
+    `Period: ${periodStr}`,
+    '',
+    itemsText,
+    ...(p.deliveryChargePaise > 0 ? [`+ Delivery: ${formatINR(p.deliveryChargePaise)}`] : []),
+    ...extraLines,
+    ...(p.discountPaise > 0 ? [`Discount: -${formatINR(p.discountPaise)}`] : []),
+    ...(p.taxPaise > 0 ? [`GST/Tax: ${formatINR(p.taxPaise)}`] : []),
+    '',
+    `Total Bill: *${formatINR(p.totalAmountPaise)}*`,
+    `Paid: ${formatINR(p.paidAmountPaise)}`,
+    `Balance Due: *${formatINR(p.balancePaise)}*`,
+  ];
+
+  const url = fullPhone
+    ? `https://wa.me/${fullPhone}?text=${encodeURIComponent(lines.join('\n'))}`
+    : `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+  Linking.openURL(url);
 }
 

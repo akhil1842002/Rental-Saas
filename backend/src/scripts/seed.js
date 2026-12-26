@@ -33,7 +33,7 @@ async function seed() {
       isLaunchFocus: true,
       requiresMeterFuel: true,
       displayOrder: 1,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       bookingAttributes: [],
       subcategories: [
         {
@@ -88,7 +88,7 @@ async function seed() {
       icon: 'Handyman',
       isLaunchFocus: true,
       displayOrder: 2,
-      enabledRentalUnits: ['day', 'week', 'month', 'quantity'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Scaffolding', nameTa: 'சாரக்கட்டு', slug: 'scaffolding' },
         { name: 'Power Tools', nameTa: 'பவர் டூல்ஸ்', slug: 'power-tools' },
@@ -112,7 +112,7 @@ async function seed() {
       icon: 'Celebration',
       isLaunchFocus: true,
       displayOrder: 3,
-      enabledRentalUnits: ['day', 'quantity', 'custom'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         {
           name: 'Chairs & Tables',
@@ -154,7 +154,7 @@ async function seed() {
       isLaunchFocus: false,
       requiresMeterFuel: true,
       displayOrder: 4,
-      enabledRentalUnits: ['hour', 'acre', 'day'],
+      enabledRentalUnits: ['hour', 'acre', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Tractor', nameTa: 'டிராக்டர்', slug: 'tractor' },
         { name: 'Power Tiller & Rotavator', slug: 'power-tiller' },
@@ -174,7 +174,7 @@ async function seed() {
       isLaunchFocus: false,
       requiresMeterFuel: true,
       displayOrder: 5,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Sedan / Hatchback', nameTa: 'கார்', slug: 'car' },
         { name: 'SUV / MUV', nameTa: 'எஸ்யூவி', slug: 'suv' },
@@ -202,7 +202,7 @@ async function seed() {
       icon: 'Laptop',
       isLaunchFocus: true,
       displayOrder: 6,
-      enabledRentalUnits: ['day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Laptops', slug: 'laptops' },
         { name: 'DSLR & Mirrorless Cameras', slug: 'cameras' },
@@ -221,7 +221,7 @@ async function seed() {
       icon: 'Kitchen',
       isLaunchFocus: false,
       displayOrder: 7,
-      enabledRentalUnits: ['day', 'week', 'month', 'custom'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Air Conditioners', slug: 'air-conditioners' },
         { name: 'Refrigerators', slug: 'refrigerators' },
@@ -238,7 +238,7 @@ async function seed() {
       icon: 'MedicalServices',
       isLaunchFocus: false,
       displayOrder: 8,
-      enabledRentalUnits: ['day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Hospital Beds', slug: 'hospital-beds' },
         { name: 'Wheelchairs & Mobility', slug: 'wheelchairs' },
@@ -255,7 +255,7 @@ async function seed() {
       icon: 'CleaningServices',
       isLaunchFocus: false,
       displayOrder: 9,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Floor Scrubbers & Polishers', slug: 'floor-scrubbers' },
         { name: 'Industrial Vacuum & Carpet Cleaners', slug: 'industrial-vacuums' },
@@ -272,7 +272,7 @@ async function seed() {
       icon: 'Restaurant',
       isLaunchFocus: false,
       displayOrder: 10,
-      enabledRentalUnits: ['day', 'quantity', 'custom'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Commercial Cooking Ranges & Ovens', slug: 'cooking-ranges' },
         { name: 'Food Warmers & Chafing Dishes', slug: 'food-warmers' },
@@ -289,7 +289,7 @@ async function seed() {
       isLaunchFocus: false,
       requiresMeterFuel: true,
       displayOrder: 11,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Boats & Outboard Motors', slug: 'boats' },
         { name: 'Diving Equipment & Life Jackets', slug: 'diving-life-jackets' },
@@ -305,7 +305,7 @@ async function seed() {
       icon: 'Explore',
       isLaunchFocus: false,
       displayOrder: 12,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Total Stations & Theodolites', slug: 'total-stations' },
         { name: 'GNSS / RTK & DGPS Receivers', slug: 'gnss-rtk' },
@@ -322,7 +322,7 @@ async function seed() {
       icon: 'HealthAndSafety',
       isLaunchFocus: false,
       displayOrder: 13,
-      enabledRentalUnits: ['day', 'week', 'month', 'quantity'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Safety Harnesses & Fall Protection', slug: 'safety-harnesses' },
         { name: 'Barriers, Cones & Fencing', slug: 'safety-barriers' },
@@ -338,7 +338,7 @@ async function seed() {
       icon: 'Chair',
       isLaunchFocus: false,
       displayOrder: 14,
-      enabledRentalUnits: ['day', 'week', 'month', 'quantity'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Office Chairs & Sofas', slug: 'office-chairs' },
         { name: 'Desks & Conference Tables', slug: 'office-desks' },
@@ -355,7 +355,7 @@ async function seed() {
       isLaunchFocus: false,
       requiresMeterFuel: true,
       displayOrder: 15,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Industrial & Solar Generators', slug: 'industrial-generators' },
         { name: 'UPS, Inverters & Battery Banks', slug: 'ups-inverters' },
@@ -371,7 +371,7 @@ async function seed() {
       icon: 'SportsSoccer',
       isLaunchFocus: false,
       displayOrder: 16,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'quantity'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Bicycles & Electric Bikes', slug: 'bicycles' },
         { name: 'Treadmills & Gym Equipment', slug: 'gym-equipment' },
@@ -388,7 +388,7 @@ async function seed() {
       isLaunchFocus: false,
       requiresMeterFuel: true,
       displayOrder: 17,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Forklifts & Electric Stackers', slug: 'forklifts' },
         { name: 'Pallet Trucks & Scissor Tables', slug: 'pallet-trucks' },
@@ -404,7 +404,7 @@ async function seed() {
       icon: 'Speaker',
       isLaunchFocus: false,
       displayOrder: 18,
-      enabledRentalUnits: ['day', 'week', 'quantity'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Speakers & Amplifiers', slug: 'av-speakers' },
         { name: 'Mixers & Microphones', slug: 'av-mixers' },
@@ -420,7 +420,7 @@ async function seed() {
       icon: 'Lightbulb',
       isLaunchFocus: false,
       displayOrder: 19,
-      enabledRentalUnits: ['day', 'week', 'quantity'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Tower & Flood Lights', slug: 'tower-lights' },
         { name: 'Stage & Event Lighting', slug: 'stage-lighting' },
@@ -435,7 +435,7 @@ async function seed() {
       icon: 'Plumbing',
       isLaunchFocus: false,
       displayOrder: 20,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Dewatering & Submersible Pumps', slug: 'dewatering-pumps' },
         { name: 'Pipe Threaders & Testers', slug: 'pipe-threaders' },
@@ -451,7 +451,7 @@ async function seed() {
       isLaunchFocus: false,
       requiresMeterFuel: true,
       displayOrder: 21,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Rock Breakers & Jackhammers', slug: 'rock-breakers' },
         { name: 'Drilling Rigs & Crushers', slug: 'drilling-rigs' },
@@ -466,7 +466,7 @@ async function seed() {
       icon: 'Warehouse',
       isLaunchFocus: false,
       displayOrder: 22,
-      enabledRentalUnits: ['day', 'week', 'month'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [
         { name: 'Grain Dryers & Threshers', slug: 'grain-dryers' },
         { name: 'Portable Cold Storage', slug: 'cold-storage' },
@@ -481,7 +481,7 @@ async function seed() {
       icon: 'Category',
       isLaunchFocus: false,
       displayOrder: 23,
-      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'quantity', 'custom'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       subcategories: [{ name: 'Custom Item', slug: 'custom-item' }],
       attributes: [
       ],

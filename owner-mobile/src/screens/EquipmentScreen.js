@@ -268,6 +268,27 @@ export function EquipmentScreen({ refreshKey }) {
     return list;
   };
 
+  const resetAddForm = (keepCategory = false) => {
+    if (!keepCategory) {
+      const defCat = categories[0];
+      setCategorySlug(defCat?.slug || '');
+      const defUnits = (defCat?.enabledRentalUnits || []).filter((u) => u !== 'quantity' && u !== 'custom');
+      setDefaultUnit(defUnits[0] || 'day');
+      setBranchId(branches[0]?._id || '');
+      setSessionAdded([]);
+    }
+    setSubcategorySlug('');
+    setAttrValues({});
+    setCustomFields([]);
+    setNewCustomLabel('');
+    setNewCustomValue('');
+    setErrors({});
+    setCatSearch('');
+    setBranchSearch('');
+    setCatPickerOpen(false);
+    setBranchPickerTarget(null);
+  };
+
   const handleAdd = async (keepOpen = false) => {
     if (!validate() || saving) return;
     setSaving(true);
@@ -284,12 +305,7 @@ export function EquipmentScreen({ refreshKey }) {
         attributes: attrValues,
         customFields: finalCustomFields,
       });
-      setSubcategorySlug('');
-      setAttrValues({});
-      setCustomFields([]);
-      setNewCustomLabel('');
-      setNewCustomValue('');
-      setErrors({});
+      resetAddForm(keepOpen);
       load();
       if (keepOpen) {
         if (res.data?.equipment) {
@@ -297,7 +313,6 @@ export function EquipmentScreen({ refreshKey }) {
         }
         showAlert({ title: 'Saved', message: 'Item added! Ready to add another in this category.', type: 'success' });
       } else {
-        setSessionAdded([]);
         setOpenAdd(false);
       }
     } catch (err) {
@@ -328,8 +343,8 @@ export function EquipmentScreen({ refreshKey }) {
     if (!prefilled.totalQuantity && eq.totalQuantity !== undefined) {
       prefilled.totalQuantity = String(eq.totalQuantity);
     }
-    if (!prefilled.dailyRate && eq.rates?.dailyPaise > 0) {
-      prefilled.dailyRate = String(Math.round(eq.rates.dailyPaise / 100));
+    if (!prefilled.dailyRate && (eq.rates?.dailyPaise > 0 || eq.rates?.quantityPaise > 0)) {
+      prefilled.dailyRate = String(Math.round((eq.rates.dailyPaise || eq.rates.quantityPaise) / 100));
     }
     if (!prefilled.hourlyRate && eq.rates?.hourlyPaise > 0) {
       prefilled.hourlyRate = String(Math.round(eq.rates.hourlyPaise / 100));
@@ -378,8 +393,6 @@ export function EquipmentScreen({ refreshKey }) {
     setNewCustomLabel('');
     setNewCustomValue('');
     setEditErrors({});
-    setNewAssetCode('');
-    setEditingAssetId(null);
   };
 
   const closeEditModal = () => {
@@ -577,14 +590,15 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const renderUnitAndRateSelector = (category, currentUnit, onSelectUnit, values, setValues, errorMsg, onClearError) => {
-    const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom', 'fixed'];
-    const rawUnits = category?.enabledRentalUnits?.length ? category.enabledRentalUnits : ['day'];
-    const units = Array.from(new Set([...rawUnits, 'fixed'])).sort((a, b) => {
+    const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'fixed'];
+    const rawUnits = (category?.enabledRentalUnits || []).filter((u) => u !== 'quantity' && u !== 'custom');
+    const units = Array.from(new Set(['hour', 'day', 'week', 'month', ...rawUnits, 'fixed'])).sort((a, b) => {
       const ia = UNIT_ORDER.indexOf(a);
       const ib = UNIT_ORDER.indexOf(b);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
-    const activeUnit = units.includes(currentUnit) ? currentUnit : units[0];
+    const normalizedCurrent = currentUnit === 'quantity' ? 'day' : currentUnit === 'custom' ? 'fixed' : currentUnit;
+    const activeUnit = units.includes(normalizedCurrent) ? normalizedCurrent : units[0];
     const meta = UNIT_RATE_META[activeUnit] || UNIT_RATE_META.day;
     const rateVal = values?.[meta.attrKey];
     const enteredCount = units.filter((u) => {
@@ -633,25 +647,48 @@ export function EquipmentScreen({ refreshKey }) {
           })}
         </View>
         <View style={{ marginTop: 12 }}>
-          <Text style={[styles.sectionLabel, { color: themeColors.text }]}>{meta.label}<ReqStar /></Text>
-          <TextInput
-            style={[
-              styles.input,
-              {
-                backgroundColor: themeColors.card,
-                borderColor: errorMsg ? themeColors.danger : themeColors.border,
-                color: themeColors.text,
-              },
-            ]}
-            placeholderTextColor={themeColors.textMuted}
-            placeholder={meta.placeholder}
-            keyboardType="numeric"
-            value={rateVal !== undefined && rateVal !== null ? String(rateVal) : ''}
-            onChangeText={(v) => {
-              onClearError?.();
-              setValues((p) => ({ ...p, [meta.attrKey]: v }));
-            }}
-          />
+          {(() => {
+            const tr = String(values?.trackingType || '').toLowerCase();
+            const isBulk = tr.includes('bulk') || tr === 'quantity';
+            const isFixed = activeUnit === 'fixed';
+            const rateLabel = isFixed
+              ? 'Load / Fixed Rate (₹)'
+              : isBulk
+                ? `Per 1 Piece ${meta.label}`
+                : `${meta.label}`;
+            const rateHint = isFixed
+              ? 'Total lump sum amount per booking / load'
+              : isBulk
+                ? `Price for 1 single piece only — booking multiplies by Qty × ${activeUnit}(s)`
+                : `Price for 1 individual machine / vehicle per ${activeUnit}`;
+            return (
+              <>
+                <Text style={[styles.sectionLabel, { color: themeColors.text }]}>{rateLabel}<ReqStar /></Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: themeColors.card,
+                      borderColor: errorMsg ? themeColors.danger : themeColors.border,
+                      color: themeColors.text,
+                      marginBottom: 4,
+                    },
+                  ]}
+                  placeholderTextColor={themeColors.textMuted}
+                  placeholder={meta.placeholder}
+                  keyboardType="numeric"
+                  value={rateVal !== undefined && rateVal !== null ? String(rateVal) : ''}
+                  onChangeText={(v) => {
+                    onClearError?.();
+                    setValues((p) => ({ ...p, [meta.attrKey]: v }));
+                  }}
+                />
+                <Text style={{ fontSize: 11, color: themeColors.textMuted, fontWeight: '600', marginBottom: 6 }}>
+                  {rateHint}
+                </Text>
+              </>
+            );
+          })()}
           {!!errorMsg && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errorMsg}</Text>}
         </View>
       </View>
@@ -1072,6 +1109,7 @@ export function EquipmentScreen({ refreshKey }) {
       });
       if (importedCount > 0) {
         setBulkCsvText('');
+        setBulkFileName('');
         setOpenBulk(false);
         load();
       }
@@ -1149,12 +1187,7 @@ export function EquipmentScreen({ refreshKey }) {
             <TouchableOpacity
               style={[styles.addBtn, { backgroundColor: themeColors.primary }]}
               onPress={() => {
-                setErrors({});
-                setAttrValues({});
-                setCustomFields([]);
-                setNewCustomLabel('');
-                setNewCustomValue('');
-                setSessionAdded([]);
+                resetAddForm(false);
                 setOpenAdd(true);
               }}
             >
@@ -1449,8 +1482,9 @@ export function EquipmentScreen({ refreshKey }) {
 
       <FlatList
         data={items.filter((eq) => {
+          if (!eq) return false;
           if (statusFilter === 'available' && (eq.assetSummary?.available ?? 0) <= 0) return false;
-          if (statusFilter === 'rented' && ((eq.assetSummary?.rented || 0) + (eq.assetSummary?.reserved || 0)) <= 0) return false;
+          if (statusFilter === 'rented' && (eq.assetSummary?.rented || 0) <= 0) return false;
           if (statusFilter === 'maintenance' && (eq.assetSummary?.maintenance ?? 0) <= 0) return false;
           if (statusFilter === 'inactive' && (eq.assetSummary?.inactive ?? 0) <= 0) return false;
           const q = search.trim().toLowerCase();
@@ -1460,10 +1494,14 @@ export function EquipmentScreen({ refreshKey }) {
             (eq.brand || '').toLowerCase().includes(q) ||
             (eq.model || '').toLowerCase().includes(q) ||
             (eq.categorySlug || '').toLowerCase().includes(q) ||
-            (eq.assets || []).some((a) => (a.assetCode || '').toLowerCase().includes(q))
+            (eq.assets || []).some((a) => (a?.assetCode || '').toLowerCase().includes(q))
           );
         })}
-        keyExtractor={(item) => item._id}
+        keyExtractor={(item, idx) => String(item?._id || idx)}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        removeClippedSubviews
         contentContainerStyle={{ padding: 16, paddingBottom: 32, flexGrow: 1 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(false)} />}
         ListEmptyComponent={
@@ -1576,13 +1614,15 @@ export function EquipmentScreen({ refreshKey }) {
               {(() => {
                 const total = eq.assetSummary?.total ?? 0;
                 const availCount = eq.assetSummary?.available ?? 0;
-                const rentedCount = (eq.assetSummary?.rented || 0) + (eq.assetSummary?.reserved || 0);
+                const reservedCount = eq.assetSummary?.reserved || 0;
+                const rentedCount = eq.assetSummary?.rented || 0;
                 const maintCount = eq.assetSummary?.maintenance ?? 0;
                 const inactCount = eq.assetSummary?.inactive ?? 0;
                 const availPct = total > 0 ? Math.round((Math.max(0, availCount) / total) * 100) : 0;
+                const reservedPct = total > 0 ? Math.round((Math.max(0, reservedCount) / total) * 100) : 0;
+                const rentedPct = total > 0 ? Math.round((Math.max(0, rentedCount) / total) * 100) : 0;
                 const maintPct = total > 0 ? Math.round((Math.max(0, maintCount) / total) * 100) : 0;
                 const inactPct = total > 0 ? Math.round((Math.max(0, inactCount) / total) * 100) : 0;
-                const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct - inactPct) : (rentedCount > 0 ? 100 : 0);
                 return (
                   <View style={{ marginTop: 8, marginBottom: 4 }}>
                     <View
@@ -1596,6 +1636,9 @@ export function EquipmentScreen({ refreshKey }) {
                     >
                       {availPct > 0 && (
                         <View style={{ width: `${availPct}%`, height: '100%', backgroundColor: '#16A34A' }} />
+                      )}
+                      {reservedPct > 0 && (
+                        <View style={{ width: `${reservedPct}%`, height: '100%', backgroundColor: '#8B5CF6' }} />
                       )}
                       {rentedPct > 0 && (
                         <View style={{ width: `${rentedPct}%`, height: '100%', backgroundColor: '#2563EB' }} />
@@ -1611,6 +1654,11 @@ export function EquipmentScreen({ refreshKey }) {
                       <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: themeColors.successLight }}>
                         <Text style={{ fontSize: 11, fontWeight: '700', color: '#16A34A' }}>
                           ● {t.availShort}: {availCount}
+                        </Text>
+                      </View>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: '#EDE9FE' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#7C3AED' }}>
+                          ● Reserved: {reservedCount}
                         </Text>
                       </View>
                       <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: '#DBEAFE' }}>
@@ -2243,7 +2291,8 @@ export function EquipmentScreen({ refreshKey }) {
                     { label: 'Category', value: cat?.name || detailTarget.categorySlug },
                     { label: 'Branch', value: detailTarget.branchId?.name || 'Default' },
                     { label: 'Tracking', value: detailTarget.trackingType === 'serialized' ? 'Serialized' : 'Quantity' },
-                    { label: 'Rented / Reserved', value: String(detailTarget.assetSummary?.rented ?? 0) },
+                    { label: 'Reserved (Not Dispatched)', value: String(detailTarget.assetSummary?.reserved ?? 0) },
+                    { label: 'Rented (Dispatched)', value: String(detailTarget.assetSummary?.rented ?? 0) },
                     { label: 'In Maintenance', value: String(detailTarget.assetSummary?.maintenance ?? 0) },
                     ...(detailTarget.assetSummary?.inactive ? [{ label: 'Inactive (Unavailable)', value: String(detailTarget.assetSummary.inactive) }] : []),
                     { label: 'Daily Rate', value: formatINR(detailTarget.rates?.dailyPaise) },

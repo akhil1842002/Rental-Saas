@@ -63,7 +63,7 @@ export function CategoriesPage() {
     isLaunchFocus: false,
     isActive: true,
     requiresMeterFuel: false,
-    enabledRentalUnits: ['day', 'hour'],
+    enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
     subcategories: [],
     attributes: [],
     bookingAttributes: [],
@@ -113,7 +113,7 @@ export function CategoriesPage() {
       isLaunchFocus: false,
       isActive: true,
       requiresMeterFuel: false,
-      enabledRentalUnits: ['day', 'hour'],
+      enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
       attributes: [],
     });
     setOpenModal(true);
@@ -132,7 +132,7 @@ export function CategoriesPage() {
       isLaunchFocus: !!cat.isLaunchFocus,
       isActive: cat.isActive !== false,
       requiresMeterFuel: !!cat.requiresMeterFuel,
-      enabledRentalUnits: cat.enabledRentalUnits || ['day', 'hour'],
+      enabledRentalUnits: cat.enabledRentalUnits || ['hour', 'day', 'week', 'month', 'fixed'],
       attributes: cat.attributes || [],
       bookingAttributes: cat.bookingAttributes || [],
     });
@@ -544,10 +544,10 @@ export function CategoriesPage() {
                   </Alert>
                 )}
                 <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                  {['hour', 'day', 'week', 'month', 'acre', 'quantity', 'custom'].map((u) => (
+                  {['hour', 'day', 'week', 'month', 'acre', 'fixed'].map((u) => (
                     <Chip
                       key={u}
-                      label={u.toUpperCase()}
+                      label={u === 'fixed' ? 'LOAD / FIXED' : u.toUpperCase()}
                       clickable
                       color={(form.enabledRentalUnits || []).includes(u) ? 'primary' : 'default'}
                       variant={(form.enabledRentalUnits || []).includes(u) ? 'filled' : 'outlined'}

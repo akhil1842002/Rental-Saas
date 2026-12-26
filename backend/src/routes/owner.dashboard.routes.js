@@ -103,7 +103,7 @@ export async function ownerDashboardRoutes(app) {
       ] = await Promise.all([
         Equipment.find({ businessId, status: 'active' }).select('name categorySlug trackingType totalQuantity'),
         EquipmentAsset.find({ businessId }).select('equipmentId status'),
-        Booking.find({ businessId, status: { $in: ['confirmed', 'dispatched', 'active'] } }).select('items status'),
+        Booking.find({ businessId, status: { $in: ['confirmed', 'dispatched', 'active'] } }).select('items status startDate'),
         Booking.countDocuments({ businessId, status: 'quotation' }),
         Booking.countDocuments({
           businessId,
@@ -210,13 +210,12 @@ export async function ownerDashboardRoutes(app) {
         if (a.status === 'available') {
           assetCounts.available += 1;
           entry.available += 1;
-        } else if (['reserved', 'dispatched', 'rented'].includes(a.status)) {
+        } else if (['dispatched', 'rented'].includes(a.status)) {
           assetCounts.rented += 1;
           entry.rented += 1;
-          if (a.status === 'reserved') {
-            assetCounts.reserved += 1;
-            entry.reserved += 1;
-          }
+        } else if (a.status === 'reserved') {
+          assetCounts.reserved += 1;
+          entry.reserved += 1;
         } else if (a.status === 'maintenance') {
           assetCounts.maintenance += 1;
           entry.maintenance += 1;
@@ -236,14 +235,24 @@ export async function ownerDashboardRoutes(app) {
           qtyEquipIds.add(String(eq._id));
         }
       }
-      let qtyBooked = 0;
+      let qtyRented = 0;
+      let qtyReservedToday = 0;
+      const qtyReservedByEquip = new Map();
       for (const b of activeBookingsList) {
+        const isDispatched = ['dispatched', 'active'].includes(b.status);
+        const isReservedToday = b.status === 'confirmed' && b.startDate && new Date(b.startDate) <= endOfDay;
+        if (!isDispatched && !isReservedToday) continue;
         for (const line of b.items || []) {
           const eqKey = String(line.equipmentId);
           if (qtyEquipIds.has(eqKey)) {
             const q = Math.max(0, (line.quantity || 1) - (line.returnedQuantity || 0));
-            qtyBooked += q;
-            qtyBookedByEquip.set(eqKey, (qtyBookedByEquip.get(eqKey) || 0) + q);
+            if (isDispatched) {
+              qtyRented += q;
+              qtyBookedByEquip.set(eqKey, (qtyBookedByEquip.get(eqKey) || 0) + q);
+            } else {
+              qtyReservedToday += q;
+              qtyReservedByEquip.set(eqKey, (qtyReservedByEquip.get(eqKey) || 0) + q);
+            }
           }
         }
       }
@@ -264,7 +273,8 @@ export async function ownerDashboardRoutes(app) {
             const maint = qtyMaintByEquip.get(eqKey) || 0;
             const availTotal = eq.totalQuantity || 0;
             const rented = qtyBookedByEquip.get(eqKey) || 0;
-            const available = Math.max(0, availTotal - rented);
+            const reserved = qtyReservedByEquip.get(eqKey) || 0;
+            const available = Math.max(0, availTotal - rented - reserved);
             return {
               _id: eq._id,
               name: eq.name,
@@ -273,7 +283,7 @@ export async function ownerDashboardRoutes(app) {
               total: availTotal + maint,
               available,
               rented,
-              reserved: 0,
+              reserved,
               maintenance: maint,
               inactive: 0,
             };
@@ -296,7 +306,7 @@ export async function ownerDashboardRoutes(app) {
         .sort((a, b) => b.rented - a.rented || b.total - a.total || a.name.localeCompare(b.name));
 
       const totalAssets = assets.length + qtyTotal + totalQtyMaint;
-      const availableAssets = assetCounts.available + Math.max(0, qtyTotal - qtyBooked);
+      const availableAssets = assetCounts.available + Math.max(0, qtyTotal - qtyRented - qtyReservedToday);
 
       const outstandingPaise = unpaidBookings.reduce(
         (acc, b) => acc + (b.pricing?.balancePaise || 0),
@@ -374,8 +384,8 @@ export async function ownerDashboardRoutes(app) {
           totalEquipment: activeEquipment.length,
           totalAssets,
           availableAssets,
-          reservedAssets: assetCounts.reserved,
-          rentedAssets: assetCounts.rented + qtyBooked,
+          reservedAssets: assetCounts.reserved + qtyReservedToday,
+          rentedAssets: assetCounts.rented + qtyRented,
           maintenanceAssets: assetCounts.maintenance + totalQtyMaint,
           inactiveAssets: assetCounts.inactive,
           activeBookings: activeBookingsList.filter((b) => ['dispatched', 'active'].includes(b.status)).length,

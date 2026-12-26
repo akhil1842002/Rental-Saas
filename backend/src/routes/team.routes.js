@@ -7,6 +7,7 @@ import { BusinessMember } from '../models/BusinessMember.js';
 import { Booking } from '../models/Booking.js';
 import { Expense } from '../models/Expense.js';
 import { StaffSalary } from '../models/StaffSalary.js';
+import { StaffAttendance } from '../models/StaffAttendance.js';
 import { Equipment } from '../models/Equipment.js';
 import { Branch } from '../models/Branch.js';
 import { TenantRole } from '../models/TenantRole.js';
@@ -267,7 +268,12 @@ export async function teamRoutes(app) {
   });
 
   app.get('/employees/:id/salaries', { preHandler: requirePermission('employees.view') }, async (req) => {
-    const [salaries, payoutExpenses] = await Promise.all([
+    const now = new Date();
+    const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const rawMonth = String(req.query?.month || fallbackMonth).trim();
+    const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : fallbackMonth;
+
+    const [salaries, payoutExpenses, attRecords] = await Promise.all([
       StaffSalary.find({
         businessId: req.businessId,
         staffId: req.params.id,
@@ -278,6 +284,13 @@ export async function teamRoutes(app) {
       })
         .populate('bookingId', 'bookingNumber customerName')
         .sort({ expenseDate: -1, createdAt: -1 }),
+      StaffAttendance.find({
+        businessId: req.businessId,
+        staffId: req.params.id,
+        date: { $regex: `^${month}-` },
+      })
+        .sort({ date: -1 })
+        .lean(),
     ]);
 
     const bookingPayouts = payoutExpenses.map((ex) => ({
@@ -291,7 +304,25 @@ export async function teamRoutes(app) {
       payoutPaise: ex.amountPaise || 0,
     }));
 
-    return { salaries, bookingPayouts };
+    let presentDays = 0;
+    let halfDays = 0;
+    let absentDays = 0;
+    const dates = attRecords.map((r) => {
+      if (r.status === 'present') presentDays += 1;
+      else if (r.status === 'half_day') halfDays += 1;
+      else if (r.status === 'absent') absentDays += 1;
+      return { date: r.date, status: r.status, notes: r.notes || '' };
+    });
+    const attendanceSummary = {
+      month,
+      presentDays,
+      halfDays,
+      absentDays,
+      totalWorked: Math.round((presentDays + halfDays * 0.5) * 10) / 10,
+      dates,
+    };
+
+    return { salaries, bookingPayouts, attendanceSummary };
   });
 
   app.post('/employees/:id/salaries', { preHandler: requirePermission('employees.manage') }, async (req, reply) => {

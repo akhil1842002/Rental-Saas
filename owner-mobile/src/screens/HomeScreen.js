@@ -479,13 +479,15 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
       ) : (
         visibleEquipment.map((eq) => {
           const total = eq.total || 0;
-          const rentedCount = (eq.rented || 0) + (eq.reserved || 0);
+          const reservedCount = eq.reserved || 0;
+          const rentedCount = eq.rented || 0;
           const maintCount = eq.maintenance || 0;
           const inactCount = eq.inactive || 0;
           const availPct = total > 0 ? Math.round((Math.max(0, eq.available || 0) / total) * 100) : 0;
+          const reservedPct = total > 0 ? Math.round((Math.max(0, reservedCount) / total) * 100) : 0;
+          const rentedPct = total > 0 ? Math.round((Math.max(0, rentedCount) / total) * 100) : 0;
           const maintPct = total > 0 ? Math.round((Math.max(0, maintCount) / total) * 100) : 0;
           const inactPct = total > 0 ? Math.round((Math.max(0, inactCount) / total) * 100) : 0;
-          const rentedPct = total > 0 ? Math.max(0, 100 - availPct - maintPct - inactPct) : (rentedCount > 0 ? 100 : 0);
           const availColor = eq.available > 0 ? themeColors.success : themeColors.danger;
           return (
             <View
@@ -537,6 +539,15 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                     }}
                   />
                 )}
+                {reservedPct > 0 && (
+                  <View
+                    style={{
+                      width: `${reservedPct}%`,
+                      height: '100%',
+                      backgroundColor: '#8B5CF6',
+                    }}
+                  />
+                )}
                 {rentedPct > 0 && (
                   <View
                     style={{
@@ -570,6 +581,11 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
                 <View style={[styles.miniPill, { backgroundColor: themeColors.successLight }]}>
                   <Text style={[styles.miniPillText, { color: '#16A34A' }]}>
                     ● {t.availShort}: {eq.available}
+                  </Text>
+                </View>
+                <View style={[styles.miniPill, { backgroundColor: '#EDE9FE' }]}>
+                  <Text style={[styles.miniPillText, { color: '#7C3AED' }]}>
+                    ● Reserved: {reservedCount}
                   </Text>
                 </View>
                 <View style={[styles.miniPill, { backgroundColor: '#DBEAFE' }]}>

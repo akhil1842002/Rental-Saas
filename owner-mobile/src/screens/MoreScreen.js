@@ -24,6 +24,8 @@ import { formatDate, formatDateTime, formatINR, isValidIndianPhone, sanitizeIndi
 import { DatePickerField, toYMD } from '../components/DatePickerField';
 import { QuickBookingModal } from '../components/QuickBookingModal';
 
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 export function MoreScreen({ route }) {
   const navigation = useNavigation();
   const { user, business, setBusiness, can, lang, t, themeMode, themeColors, fontPreset, fs, setFontPreset, setLanguage, toggleTheme, logout } = useAuth();
@@ -72,6 +74,16 @@ export function MoreScreen({ route }) {
   const [customers, setCustomers] = useState([]);
   const [maintenance, setMaintenance] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [attTab, setAttTab] = useState('daily'); // 'daily' | 'monthly'
+  const [attDate, setAttDate] = useState(() => toYMD(new Date()));
+  const [attMonth, setAttMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [attRecords, setAttRecords] = useState({});
+  const [attSummary, setAttSummary] = useState([]);
+  const [attExpandedStaffId, setAttExpandedStaffId] = useState(null);
+  const [attBusyId, setAttBusyId] = useState(null);
   const [detailExpense, setDetailExpense] = useState(null);
   const [openAddExpense, setOpenAddExpense] = useState(false);
   const [expSaving, setExpSaving] = useState(false);
@@ -91,6 +103,7 @@ export function MoreScreen({ route }) {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
+  const [calStatusFilter, setCalStatusFilter] = useState('all');
   const [report, setReport] = useState(null);
   const [reportPeriod, setReportPeriod] = useState('month');
   const [reportFrom, setReportFrom] = useState('');
@@ -103,6 +116,7 @@ export function MoreScreen({ route }) {
   const [roles, setRoles] = useState([]);
   const [teamTab, setTeamTab] = useState('staff');
   const [openAddRole, setOpenAddRole] = useState(false);
+  const [detailRole, setDetailRole] = useState(null);
   const [roleForm, setRoleForm] = useState({
     name: '',
     permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
@@ -144,6 +158,12 @@ export function MoreScreen({ route }) {
   const [detailStaff, setDetailStaff] = useState(null);
   const [staffSalaries, setStaffSalaries] = useState([]);
   const [staffBookingPayouts, setStaffBookingPayouts] = useState([]);
+  const [staffAttSummary, setStaffAttSummary] = useState(null);
+  const [staffAttMonth, setStaffAttMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [staffAttShowDates, setStaffAttShowDates] = useState(false);
   const [staffDetailTab, setStaffDetailTab] = useState('details');
   const [openAddSalary, setOpenAddSalary] = useState(false);
   const [salaryForm, setSalaryForm] = useState({
@@ -208,18 +228,40 @@ export function MoreScreen({ route }) {
   );
 
   const openStaffDetail = async (emp) => {
+    const d = new Date();
+    const curMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     setDetailStaff(emp);
     setStaffDetailTab('details');
     setStaffSalaries([]);
     setStaffBookingPayouts([]);
+    setStaffAttSummary(null);
+    setStaffAttMonth(curMonth);
+    setStaffAttShowDates(false);
     setOpenAddSalary(false);
     try {
-      const res = await api.get(`/employees/${emp._id}/salaries`);
+      const res = await api.get(`/employees/${emp._id}/salaries`, { params: { month: curMonth } });
       setStaffSalaries(res.data.salaries || []);
       setStaffBookingPayouts(res.data.bookingPayouts || []);
+      setStaffAttSummary(res.data.attendanceSummary || null);
     } catch {
       setStaffSalaries([]);
       setStaffBookingPayouts([]);
+      setStaffAttSummary(null);
+    }
+  };
+
+  const shiftStaffAttMonth = async (deltaMonths) => {
+    if (!detailStaff) return;
+    const [y, m] = staffAttMonth.split('-').map(Number);
+    const dt = new Date(y, m - 1 + deltaMonths, 1);
+    const nextMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    setStaffAttMonth(nextMonth);
+    setStaffAttShowDates(false);
+    try {
+      const res = await api.get(`/employees/${detailStaff._id}/salaries`, { params: { month: nextMonth } });
+      setStaffAttSummary(res.data.attendanceSummary || null);
+    } catch {
+      setStaffAttSummary(null);
     }
   };
 
@@ -273,6 +315,19 @@ export function MoreScreen({ route }) {
       } else if (sec === 'calendar') {
         const res = await api.get('/bookings/calendar');
         setCalendar(res.data.events || []);
+      } else if (sec === 'attendance') {
+        const [empRes, dayRes, sumRes] = await Promise.all([
+          api.get('/employees').catch(() => ({ data: { employees: [] } })),
+          api.get('/attendance', { params: { date: attDate } }).catch(() => ({ data: { records: [] } })),
+          api.get('/attendance/summary', { params: { month: attMonth } }).catch(() => ({ data: { summary: [] } })),
+        ]);
+        setEmployees(empRes.data.employees || []);
+        const map = {};
+        (dayRes.data.records || []).forEach((r) => {
+          map[String(r.staffId)] = r.status;
+        });
+        setAttRecords(map);
+        setAttSummary(sumRes.data.summary || []);
       } else if (sec === 'reports') {
         await loadReport(reportPeriod, reportFrom, reportTo);
       } else if (sec === 'support') {
@@ -532,6 +587,24 @@ export function MoreScreen({ route }) {
     }
   };
 
+  const resetMaintForm = () => {
+    setMaintForm({
+      _editId: null,
+      equipmentId: '',
+      assetId: '',
+      title: '',
+      costRupees: '',
+      quantity: '1',
+      scheduledDate: toYMD(new Date()),
+      expectedReturnDate: '',
+      customFields: [],
+      _cfKey: '',
+      _cfVal: '',
+      _pickerOpen: false,
+      _assetPickerOpen: false,
+    });
+  };
+
   const createMaintenance = async () => {
     if (maintSaving) return;
     if (!maintForm.equipmentId) {
@@ -596,17 +669,7 @@ export function MoreScreen({ route }) {
         });
       }
       setOpenAddMaint(false);
-      setMaintForm({
-        ...maintForm,
-        _editId: null,
-        assetId: '',
-        title: '',
-        costRupees: '',
-        quantity: '1',
-        scheduledDate: toYMD(new Date()),
-        expectedReturnDate: '',
-        customFields: [],
-      });
+      resetMaintForm();
       loadSection('maintenance');
     } catch (err) {
       showAlert({
@@ -857,7 +920,10 @@ export function MoreScreen({ route }) {
                   {can('maintenance.manage') && (
                     <TouchableOpacity
                       style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
-                      onPress={() => setOpenAddMaint(true)}
+                      onPress={() => {
+                        resetMaintForm();
+                        setOpenAddMaint(true);
+                      }}
                     >
                       <Text style={styles.primaryBtnText}>{t.logMaintenance}</Text>
                     </TouchableOpacity>
@@ -905,6 +971,295 @@ export function MoreScreen({ route }) {
               );
             })()}
 
+            {section === 'attendance' && (() => {
+              const shiftAttDate = async (deltaDays) => {
+                const [y, m, d] = attDate.split('-').map(Number);
+                const dt = new Date(y, m - 1, d + deltaDays);
+                const nextDate = toYMD(dt);
+                setAttDate(nextDate);
+                try {
+                  const res = await api.get('/attendance', { params: { date: nextDate } });
+                  const map = {};
+                  (res.data.records || []).forEach((r) => {
+                    map[String(r.staffId)] = r.status;
+                  });
+                  setAttRecords(map);
+                } catch {}
+              };
+              const shiftAttMonth = async (deltaMonths) => {
+                const [y, m] = attMonth.split('-').map(Number);
+                const dt = new Date(y, m - 1 + deltaMonths, 1);
+                const nextMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+                setAttMonth(nextMonth);
+                try {
+                  const res = await api.get('/attendance/summary', { params: { month: nextMonth } });
+                  setAttSummary(res.data.summary || []);
+                } catch {}
+              };
+              const [my, mm] = attMonth.split('-').map(Number);
+              const monthLabel = `${MONTHS_SHORT[(mm || 1) - 1]} ${my}`;
+              const activeStaff = employees.filter((m) => m.status !== 'inactive' && !m.excludeFromBookingStaff);
+              const markStatus = async (emp, clickedStatus) => {
+                const empId = String(emp._id);
+                const current = attRecords[empId];
+                const nextStatus = current === clickedStatus ? 'off' : clickedStatus;
+                setAttBusyId(empId);
+                setAttRecords((prev) => {
+                  const copy = { ...prev };
+                  if (nextStatus === 'off') delete copy[empId];
+                  else copy[empId] = nextStatus;
+                  return copy;
+                });
+                try {
+                  await api.post('/attendance', {
+                    staffId: empId,
+                    staffName: emp.userId?.name || emp.name || 'Staff',
+                    date: attDate,
+                    status: nextStatus,
+                  });
+                  const sumRes = await api.get('/attendance/summary', { params: { month: attMonth } }).catch(() => null);
+                  if (sumRes?.data?.summary) setAttSummary(sumRes.data.summary);
+                } catch (err) {
+                  setAttRecords((prev) => {
+                    const copy = { ...prev };
+                    if (current) copy[empId] = current;
+                    else delete copy[empId];
+                    return copy;
+                  });
+                  showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not update attendance', type: 'error' });
+                } finally {
+                  setAttBusyId(null);
+                }
+              };
+              const presentCount = Object.values(attRecords).filter((v) => v === 'present').length;
+              const halfCount = Object.values(attRecords).filter((v) => v === 'half_day').length;
+              const absentCount = Object.values(attRecords).filter((v) => v === 'absent').length;
+
+              const attAccent = themeMode === 'dark' ? '#2DD4BF' : '#0F766E';
+              return (
+                <>
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                    {[
+                      { key: 'daily', label: 'Daily Mark' },
+                      { key: 'monthly', label: 'Monthly Summary' },
+                    ].map((tb) => {
+                      const active = attTab === tb.key;
+                      return (
+                        <TouchableOpacity
+                          key={tb.key}
+                          onPress={() => {
+                            setAttTab(tb.key);
+                            if (tb.key === 'monthly') {
+                              api.get('/attendance/summary', { params: { month: attMonth } })
+                                .then((res) => setAttSummary(res.data.summary || []))
+                                .catch(() => {});
+                            }
+                          }}
+                          style={{
+                            flex: 1,
+                            paddingVertical: 10,
+                            borderRadius: 12,
+                            alignItems: 'center',
+                            backgroundColor: active ? '#0F766E' : themeColors.card,
+                            borderWidth: 1,
+                            borderColor: active ? '#0F766E' : themeColors.border,
+                          }}
+                        >
+                          <Text style={{ fontSize: 13, fontWeight: '800', color: active ? '#fff' : themeColors.text }}>
+                            {tb.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  {attTab === 'daily' ? (
+                    <>
+                      <View style={cardStyle}>
+                        <View style={styles.rowBetween}>
+                          <TouchableOpacity onPress={() => shiftAttDate(-1)} style={{ padding: 6 }}>
+                            <Ionicons name="chevron-back" size={20} color={themeColors.text} />
+                          </TouchableOpacity>
+                          <View style={{ alignItems: 'center' }}>
+                            <Text style={[styles.itemTitle, { color: themeColors.text }]}>
+                              {formatDate(attDate)}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: themeColors.textMuted, fontWeight: '600' }}>
+                              Unmarked = No Work / Off
+                            </Text>
+                          </View>
+                          <TouchableOpacity onPress={() => shiftAttDate(1)} style={{ padding: 6 }}>
+                            <Ionicons name="chevron-forward" size={20} color={themeColors.text} />
+                          </TouchableOpacity>
+                        </View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }}>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted }}>
+                            Full: {presentCount}  •  Half: {halfCount}  •  Absent: {absentCount}
+                          </Text>
+                          {attDate !== toYMD(new Date()) && (
+                            <TouchableOpacity
+                              onPress={async () => {
+                                const today = toYMD(new Date());
+                                setAttDate(today);
+                                try {
+                                  const res = await api.get('/attendance', { params: { date: today } });
+                                  const map = {};
+                                  (res.data.records || []).forEach((r) => {
+                                    map[String(r.staffId)] = r.status;
+                                  });
+                                  setAttRecords(map);
+                                } catch {}
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, fontWeight: '800', color: attAccent }}>Today</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      </View>
+
+                      {activeStaff.length === 0 ? (
+                        <View style={[cardStyle, { alignItems: 'center', paddingVertical: 28 }]}>
+                          <Ionicons name="people-outline" size={32} color={themeColors.textMuted} />
+                          <Text style={{ color: themeColors.textMuted, fontWeight: '700', marginTop: 8 }}>
+                            No staff added yet. Add staff under Team & Staff.
+                          </Text>
+                        </View>
+                      ) : (
+                        activeStaff.map((emp) => {
+                          const empId = String(emp._id);
+                          const st = attRecords[empId];
+                          const busy = attBusyId === empId;
+                          return (
+                            <View key={empId} style={cardStyle}>
+                              <View style={[styles.rowBetween, { marginBottom: 10 }]}>
+                                <View style={{ flex: 1, paddingRight: 8 }}>
+                                  <Text style={[styles.itemTitle, { color: themeColors.text }]}>
+                                    {emp.userId?.name || emp.name || 'Staff'}
+                                  </Text>
+                                  <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 1 }}>
+                                    {st === 'present' ? 'Full Day' : st === 'half_day' ? 'Half Day' : st === 'absent' ? 'Absent' : 'No Work / Off'}
+                                  </Text>
+                                </View>
+                                {busy && <ActivityIndicator size="small" color={attAccent} />}
+                              </View>
+                              <View style={{ flexDirection: 'row', gap: 8 }}>
+                                {[
+                                  { key: 'present', label: 'Full', bg: '#16A34A' },
+                                  { key: 'half_day', label: 'Half', bg: '#D97706' },
+                                  { key: 'absent', label: 'Absent', bg: '#DC2626' },
+                                ].map((opt) => {
+                                  const active = st === opt.key;
+                                  const canMark = can('employees.manage');
+                                  return (
+                                    <TouchableOpacity
+                                      key={opt.key}
+                                      disabled={busy || !canMark}
+                                      onPress={() => markStatus(emp, opt.key)}
+                                      style={{
+                                        flex: 1,
+                                        paddingVertical: 9,
+                                        borderRadius: 10,
+                                        alignItems: 'center',
+                                        borderWidth: 1.5,
+                                        opacity: !canMark && !active ? 0.5 : 1,
+                                        backgroundColor: active ? opt.bg : themeColors.bg,
+                                        borderColor: active ? opt.bg : themeColors.border,
+                                      }}
+                                    >
+                                      <Text style={{ fontSize: 12, fontWeight: '800', color: active ? '#fff' : themeColors.text }}>
+                                        {opt.label}
+                                      </Text>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </View>
+                            </View>
+                          );
+                        })
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <View style={cardStyle}>
+                        <View style={styles.rowBetween}>
+                          <TouchableOpacity onPress={() => shiftAttMonth(-1)} style={{ padding: 6 }}>
+                            <Ionicons name="chevron-back" size={20} color={themeColors.text} />
+                          </TouchableOpacity>
+                          <Text style={[styles.itemTitle, { color: themeColors.text }]}>{monthLabel}</Text>
+                          <TouchableOpacity onPress={() => shiftAttMonth(1)} style={{ padding: 6 }}>
+                            <Ionicons name="chevron-forward" size={20} color={themeColors.text} />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+
+                      {attSummary.length === 0 ? (
+                        <View style={[cardStyle, { alignItems: 'center', paddingVertical: 28 }]}>
+                          <Text style={{ color: themeColors.textMuted, fontWeight: '700' }}>
+                            No staff records for {monthLabel}.
+                          </Text>
+                        </View>
+                      ) : (
+                        attSummary.map((s) => {
+                          const expanded = attExpandedStaffId === s.staffId;
+                          return (
+                            <TouchableOpacity
+                              key={s.staffId}
+                              activeOpacity={0.85}
+                              onPress={() => setAttExpandedStaffId(expanded ? null : s.staffId)}
+                              style={cardStyle}
+                            >
+                              <View style={styles.rowBetween}>
+                                <View style={{ flex: 1, paddingRight: 8 }}>
+                                  <Text style={[styles.itemTitle, { color: themeColors.text }]}>{s.staffName}</Text>
+                                  <Text style={{ fontSize: 12, color: themeColors.textMuted, marginTop: 2, fontWeight: '600' }}>
+                                    Full: {s.presentDays}  •  Half: {s.halfDays}  •  Absent: {s.absentDays}
+                                  </Text>
+                                </View>
+                                <View style={{ alignItems: 'flex-end' }}>
+                                  <Text style={{ fontSize: 15, fontWeight: '900', color: attAccent }}>
+                                    {s.totalWorked} Days
+                                  </Text>
+                                  <Text style={{ fontSize: 10, color: themeColors.textMuted, fontWeight: '700' }}>
+                                    {expanded ? 'Hide dates' : 'View dates'}
+                                  </Text>
+                                </View>
+                              </View>
+                              {expanded && (
+                                <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }}>
+                                  {(s.dates || []).length === 0 ? (
+                                    <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
+                                      No work days marked in {monthLabel}.
+                                    </Text>
+                                  ) : (
+                                    (s.dates || []).map((d) => (
+                                      <View key={d.date} style={[styles.rowBetween, { paddingVertical: 4 }]}>
+                                        <Text style={{ fontSize: 12, color: themeColors.text, fontWeight: '600' }}>
+                                          {formatDate(d.date)}
+                                        </Text>
+                                        <Text
+                                          style={{
+                                            fontSize: 11,
+                                            fontWeight: '800',
+                                            color: d.status === 'present' ? '#16A34A' : d.status === 'half_day' ? '#D97706' : '#DC2626',
+                                          }}
+                                        >
+                                          {d.status === 'present' ? 'FULL DAY' : d.status === 'half_day' ? 'HALF DAY' : 'ABSENT'}
+                                        </Text>
+                                      </View>
+                                    ))
+                                  )}
+                                </View>
+                              )}
+                            </TouchableOpacity>
+                          );
+                        })
+                      )}
+                    </>
+                  )}
+                </>
+              );
+            })()}
+
             {section === 'expenses' && (() => {
               const q = sectionSearch.trim().toLowerCase();
               const filteredExp = q
@@ -940,6 +1295,8 @@ export function MoreScreen({ route }) {
                           setExpForm({
                             _editId: null,
                             category: 'fuel',
+                            staffId: '',
+                            staffName: '',
                             title: '',
                             amountRupees: '',
                             expenseDate: toYMD(new Date()),
@@ -1014,6 +1371,7 @@ export function MoreScreen({ route }) {
             })()}
 
             {section === 'calendar' && (() => {
+              const isDark = themeMode === 'dark';
               const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
               const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
               const firstWeekday = new Date(calYear, calMonth - 1, 1).getDay();
@@ -1027,13 +1385,76 @@ export function MoreScreen({ route }) {
                 return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
               };
               const todayKey = toDayKey(new Date());
-              const eventsForDay = (ymd) =>
-                calendar.filter((ev) => {
+              const isOpenStatus = (st) => ['active', 'dispatched', 'confirmed'].includes(st);
+              const isOverdueBooking = (ev) => isOpenStatus(ev.status) && toDayKey(ev.endDate) < todayKey;
+              const isReturnDueOn = (ev, ymd) =>
+                isOpenStatus(ev.status) && toDayKey(ev.endDate) === ymd && ymd >= todayKey;
+              const monthStartKey = `${calYear}-${String(calMonth).padStart(2, '0')}-01`;
+              const monthEndKey = `${calYear}-${String(calMonth).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+              const monthCalendar = calendar.filter((ev) => {
+                const s = toDayKey(ev.startDate);
+                const e = toDayKey(ev.endDate);
+                return s <= monthEndKey && e >= monthStartKey;
+              });
+              const CAL_COLORS = {
+                overdue: { dot: '#DC2626', tint: isDark ? '#450A0A' : '#FEE2E2', text: isDark ? '#FCA5A5' : '#991B1B', pillBg: isDark ? '#7F1D1D' : '#FEE2E2', pillText: isDark ? '#FECACA' : '#B91C1C' },
+                returnDue: { dot: '#D97706', tint: isDark ? '#451A03' : '#FEF3C7', text: isDark ? '#FCD34D' : '#92400E', pillBg: isDark ? '#78350F' : '#FEF3C7', pillText: isDark ? '#FDE68A' : '#B45309' },
+                active: { dot: '#16A34A', tint: isDark ? '#052E16' : '#DCFCE7', text: isDark ? '#86EFAC' : '#166534', pillBg: isDark ? '#14532D' : '#DCFCE7', pillText: isDark ? '#86EFAC' : '#15803D' },
+                confirmed: { dot: '#2563EB', tint: isDark ? '#172554' : '#DBEAFE', text: isDark ? '#93C5FD' : '#1E40AF', pillBg: isDark ? '#1E3A8A' : '#DBEAFE', pillText: isDark ? '#93C5FD' : '#1D4ED8' },
+                returned: { dot: '#0F766E', tint: isDark ? '#042F2E' : '#CCFBF1', text: isDark ? '#5EEAD4' : '#115E59', pillBg: isDark ? '#134E4A' : '#CCFBF1', pillText: isDark ? '#5EEAD4' : '#0F766E' },
+                completed: { dot: '#64748B', tint: isDark ? '#1E293B' : '#E2E8F0', text: isDark ? '#CBD5E1' : '#334155', pillBg: isDark ? '#334155' : '#E2E8F0', pillText: isDark ? '#E2E8F0' : '#475569' },
+                quotation: { dot: '#7C3AED', tint: isDark ? '#2E1065' : '#F3E8FF', text: isDark ? '#D8B4FE' : '#6B21A8', pillBg: isDark ? '#581C87' : '#F3E8FF', pillText: isDark ? '#D8B4FE' : '#7E22CE' },
+                cancelled: { dot: '#E11D48', tint: isDark ? '#4C0519' : '#FFE4E6', text: isDark ? '#FDA4AF' : '#9F1239', pillBg: isDark ? '#881337' : '#FFE4E6', pillText: isDark ? '#FECDD3' : '#BE123C' },
+              };
+              const getStatusStyle = (st) => {
+                if (st === 'active' || st === 'dispatched') return CAL_COLORS.active;
+                if (st === 'confirmed') return CAL_COLORS.confirmed;
+                if (st === 'overdue') return CAL_COLORS.overdue;
+                if (st === 'return_due') return CAL_COLORS.returnDue;
+                if (st === 'returned') return CAL_COLORS.returned;
+                if (st === 'completed') return CAL_COLORS.completed;
+                if (st === 'quotation') return CAL_COLORS.quotation;
+                if (st === 'cancelled') return CAL_COLORS.cancelled;
+                return CAL_COLORS.completed;
+              };
+              const matchFilterKey = (ev, filterKey, refDate = '') => {
+                if (filterKey === 'all') return true;
+                if (filterKey === 'active') return ['active', 'dispatched'].includes(ev.status);
+                if (filterKey === 'overdue') return isOverdueBooking(ev);
+                if (filterKey === 'return_due') {
+                  return refDate
+                    ? isReturnDueOn(ev, refDate)
+                    : isOpenStatus(ev.status) &&
+                        toDayKey(ev.endDate) >= todayKey &&
+                        toDayKey(ev.endDate) >= monthStartKey &&
+                        toDayKey(ev.endDate) <= monthEndKey;
+                }
+                return ev.status === filterKey;
+              };
+              const filteredCalendar = monthCalendar.filter((ev) => matchFilterKey(ev, calStatusFilter, selectedCalDate));
+              const allEventsForDay = (ymd) =>
+                monthCalendar.filter((ev) => {
                   const s = toDayKey(ev.startDate);
                   const e = toDayKey(ev.endDate);
                   return ymd >= s && ymd <= e;
                 });
-              const dayEvents = selectedCalDate ? eventsForDay(selectedCalDate) : calendar;
+              const eventsForDay = (ymd) =>
+                allEventsForDay(ymd).filter((ev) => matchFilterKey(ev, calStatusFilter, ymd));
+              const scopeEventsForCounts = selectedCalDate
+                ? allEventsForDay(selectedCalDate)
+                : monthCalendar;
+              const dayEvents = selectedCalDate ? eventsForDay(selectedCalDate) : filteredCalendar;
+              const calFilters = [
+                { key: 'all', label: 'All' },
+                { key: 'active', label: 'Active' },
+                { key: 'confirmed', label: 'Confirmed' },
+                { key: 'return_due', label: 'Return Due' },
+                { key: 'overdue', label: 'Overdue' },
+                { key: 'returned', label: 'Returned' },
+                { key: 'completed', label: 'Completed' },
+                { key: 'quotation', label: 'Quotation' },
+                { key: 'cancelled', label: 'Cancelled' },
+              ];
 
               return (
                 <>
@@ -1041,6 +1462,7 @@ export function MoreScreen({ route }) {
                     <View style={[styles.rowBetween, { marginBottom: 10 }]}>
                       <TouchableOpacity
                         onPress={() => {
+                          setSelectedCalDate('');
                           if (calMonth === 1) {
                             setCalMonth(12);
                             setCalYear((y) => y - 1);
@@ -1057,6 +1479,7 @@ export function MoreScreen({ route }) {
                       </Text>
                       <TouchableOpacity
                         onPress={() => {
+                          setSelectedCalDate('');
                           if (calMonth === 12) {
                             setCalMonth(1);
                             setCalYear((y) => y + 1);
@@ -1082,52 +1505,52 @@ export function MoreScreen({ route }) {
                       {cells.map((d, idx) => {
                         if (!d) return <View key={`ce-${idx}`} style={{ width: '14.28%', aspectRatio: 1 }} />;
                         const ymd = `${calYear}-${String(calMonth).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                        const dayBookings = eventsForDay(ymd);
+                        const dayBookings = allEventsForDay(ymd);
                         const count = dayBookings.length;
                         const isSel = ymd === selectedCalDate;
                         const isToday = ymd === todayKey;
                         const hasEvents = count > 0;
                         const isPast = ymd < todayKey;
-                        const hasOverdue =
-                          isPast &&
-                          dayBookings.some(
-                            (ev) => !['returned', 'completed', 'cancelled'].includes(ev.status)
-                          );
-                        const hasReturnDue =
-                          !isPast &&
-                          dayBookings.some(
-                            (ev) =>
-                              toDayKey(ev.endDate) === ymd &&
-                              !['returned', 'completed', 'cancelled'].includes(ev.status)
-                          );
-                        const allDone =
-                          hasEvents &&
-                          dayBookings.every((ev) => ['returned', 'completed'].includes(ev.status));
-                        const activeAccent = hasOverdue
-                          ? '#DC2626'
+                        const hasOverdue = isPast && dayBookings.some((ev) => isOverdueBooking(ev));
+                        const hasReturnDue = !isPast && dayBookings.some((ev) => isReturnDueOn(ev, ymd));
+                        const hasActive = dayBookings.some((ev) => ['active', 'dispatched'].includes(ev.status));
+                        const hasConfirmed = dayBookings.some((ev) => ev.status === 'confirmed');
+                        const hasQuotation = dayBookings.some((ev) => ev.status === 'quotation');
+                        const hasDone = dayBookings.some((ev) => ['returned', 'completed'].includes(ev.status));
+                        const dayTone = hasOverdue
+                          ? CAL_COLORS.overdue
                           : hasReturnDue
-                            ? '#D97706'
-                            : allDone
-                              ? '#64748B'
-                              : '#16A34A';
-                        const softTint = hasOverdue
-                          ? '#FECACA'
-                          : hasReturnDue
-                            ? '#FDE68A'
-                            : allDone
-                              ? '#E2E8F0'
-                              : '#BBF7D0';
-                        const softText = hasOverdue
-                          ? '#991B1B'
-                          : hasReturnDue
-                            ? '#92400E'
-                            : allDone
-                              ? '#334155'
-                              : '#166534';
+                            ? CAL_COLORS.returnDue
+                            : hasActive
+                              ? CAL_COLORS.active
+                              : hasConfirmed
+                                ? CAL_COLORS.confirmed
+                                : hasQuotation
+                                  ? CAL_COLORS.quotation
+                                  : hasDone
+                                    ? CAL_COLORS.completed
+                                    : CAL_COLORS.cancelled;
+                        const activeAccent = dayTone.dot;
+                        const softTint = dayTone.tint;
+                        const softText = dayTone.text;
                         return (
                           <TouchableOpacity
                             key={ymd}
-                            onPress={() => setSelectedCalDate(isSel ? '' : ymd)}
+                            onPress={() => {
+                              if (isSel) {
+                                setSelectedCalDate('');
+                              } else {
+                                setSelectedCalDate(ymd);
+                                if (calStatusFilter !== 'all') {
+                                  const matchCount = monthCalendar.filter((ev) => {
+                                    const s = toDayKey(ev.startDate);
+                                    const e = toDayKey(ev.endDate);
+                                    return ymd >= s && ymd <= e && matchFilterKey(ev, calStatusFilter, ymd);
+                                  }).length;
+                                  if (matchCount === 0) setCalStatusFilter('all');
+                                }
+                              }
+                            }}
                             activeOpacity={0.7}
                             style={{
                               width: '14.28%',
@@ -1149,10 +1572,10 @@ export function MoreScreen({ route }) {
                                   : hasEvents
                                     ? softTint
                                     : isToday
-                                      ? '#DCFCE7'
+                                      ? themeColors.primaryLight || (isDark ? '#1E293B' : '#EEF2FF')
                                       : 'transparent',
                                 borderWidth: isSel ? 2 : !isSel && (isToday || hasEvents) ? 1.5 : 0,
-                                borderColor: isSel ? themeColors.text : activeAccent,
+                                borderColor: isSel ? themeColors.text : hasEvents ? activeAccent : themeColors.primary,
                               }}
                             >
                               <Text
@@ -1165,7 +1588,7 @@ export function MoreScreen({ route }) {
                                     : hasEvents
                                       ? softText
                                       : isToday
-                                        ? '#166534'
+                                        ? themeColors.primary
                                         : isPast
                                           ? themeColors.textMuted
                                           : themeColors.text,
@@ -1194,25 +1617,85 @@ export function MoreScreen({ route }) {
                       })}
                     </View>
 
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#16A34A' }} />
-                        <Text style={{ fontSize: 11, fontWeight: '600', color: themeColors.textMuted }}>Active</Text>
-                      </View>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#D97706' }} />
-                        <Text style={{ fontSize: 11, fontWeight: '600', color: themeColors.textMuted }}>Return Due</Text>
-                      </View>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#DC2626' }} />
-                        <Text style={{ fontSize: 11, fontWeight: '600', color: themeColors.textMuted }}>Past / Overdue</Text>
-                      </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }}>
+                      {[
+                        { label: 'Active', color: CAL_COLORS.active.dot },
+                        { label: 'Confirmed', color: CAL_COLORS.confirmed.dot },
+                        { label: 'Return Due', color: CAL_COLORS.returnDue.dot },
+                        { label: 'Overdue', color: CAL_COLORS.overdue.dot },
+                        { label: 'Done', color: CAL_COLORS.completed.dot },
+                        { label: 'Quotation', color: CAL_COLORS.quotation.dot },
+                        { label: 'Cancelled', color: CAL_COLORS.cancelled.dot },
+                      ].map((lg) => (
+                        <View key={lg.label} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: lg.color }} />
+                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: themeColors.textMuted }}>{lg.label}</Text>
+                        </View>
+                      ))}
                     </View>
 
-                    <View style={[styles.rowBetween, { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, flex: 1 }}>
-                        {selectedCalDate ? `Bookings on ${formatDate(selectedCalDate)} (${dayEvents.length})` : `All Scheduled (${dayEvents.length})`}
-                      </Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        {calFilters
+                          .map((f) => {
+                            const countForChip = scopeEventsForCounts.filter((ev) =>
+                              matchFilterKey(ev, f.key, selectedCalDate)
+                            ).length;
+                            return { ...f, countForChip };
+                          })
+                          .filter((f) => f.key === 'all' || f.key === calStatusFilter || f.countForChip > 0)
+                          .map((f) => {
+                          const active = calStatusFilter === f.key;
+                          const dayAllForFilter = f.countForChip;
+                          const chipColor =
+                            f.key === 'all' ? themeColors.primary : getStatusStyle(f.key).dot;
+                          return (
+                            <TouchableOpacity
+                              key={f.key}
+                              onPress={() => setCalStatusFilter(f.key)}
+                              style={{
+                                paddingHorizontal: 11,
+                                paddingVertical: 6,
+                                borderRadius: 16,
+                                borderWidth: 1,
+                                backgroundColor: active ? chipColor : themeColors.bg,
+                                borderColor: active ? chipColor : themeColors.border,
+                              }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#fff' : themeColors.text }}>
+                                {f.label} ({dayAllForFilter})
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </ScrollView>
+
+                    <View style={[styles.rowBetween, { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border, flexWrap: 'wrap', gap: 6 }]}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 140 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted }} numberOfLines={1}>
+                          {selectedCalDate
+                            ? `${formatDate(selectedCalDate)} (${dayEvents.length})`
+                            : `${MONTHS[calMonth - 1]} ${calYear} (${dayEvents.length})`}
+                        </Text>
+                        {!!selectedCalDate && (
+                          <TouchableOpacity
+                            onPress={() => setSelectedCalDate('')}
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 10,
+                              backgroundColor: themeColors.bg,
+                              borderWidth: 1,
+                              borderColor: themeColors.border,
+                            }}
+                          >
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: themeColors.primary }}>
+                              Full Month ×
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                         {(!selectedCalDate || selectedCalDate >= todayKey) && (
                           <TouchableOpacity
@@ -1237,6 +1720,7 @@ export function MoreScreen({ route }) {
                             setCalMonth(now.getMonth() + 1);
                             setCalYear(now.getFullYear());
                             setSelectedCalDate(todayKey);
+                            setCalStatusFilter('all');
                           }}
                         >
                           <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.primary }}>Today</Text>
@@ -1246,48 +1730,101 @@ export function MoreScreen({ route }) {
                   </View>
 
                   {dayEvents.length === 0 ? (
-                    <View style={[cardStyle, { alignItems: 'center', paddingVertical: 24 }]}>
-                      <Text style={{ color: themeColors.textMuted, fontWeight: '600' }}>No bookings for this date</Text>
+                    <View style={[cardStyle, { alignItems: 'center', paddingVertical: 24, gap: 8 }]}>
+                      <Text style={{ color: themeColors.textMuted, fontWeight: '600', textAlign: 'center' }}>
+                        {selectedCalDate
+                          ? `No ${calStatusFilter === 'all' ? '' : `${calStatusFilter.replace('_', ' ')} `}bookings on ${formatDate(selectedCalDate)}`
+                          : `No ${calStatusFilter === 'all' ? '' : `${calStatusFilter.replace('_', ' ')} `}bookings in ${MONTHS[calMonth - 1]} ${calYear}`}
+                      </Text>
+                      {!!selectedCalDate && (
+                        <TouchableOpacity
+                          onPress={() => setSelectedCalDate('')}
+                          style={{
+                            paddingHorizontal: 12,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                            backgroundColor: themeColors.primaryLight || themeColors.bg,
+                            borderWidth: 1,
+                            borderColor: themeColors.primary,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.primary }}>
+                            Show Full {MONTHS[calMonth - 1]}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
                   ) : (
                     dayEvents.map((ev) => {
+                      const evEndKey = toDayKey(ev.endDate);
+                      const isOverdueEv = evEndKey < todayKey && isOpenStatus(ev.status);
                       const isReturnDueDay =
-                        selectedCalDate &&
-                        toDayKey(ev.endDate) === selectedCalDate &&
-                        !['returned', 'completed', 'cancelled'].includes(ev.status);
+                        !isOverdueEv &&
+                        isOpenStatus(ev.status) &&
+                        ((selectedCalDate && evEndKey === selectedCalDate) ||
+                          (!selectedCalDate && (evEndKey === todayKey || calStatusFilter === 'return_due')));
+                      const stStyle = getStatusStyle(ev.status);
+                      const stripeColor = isOverdueEv
+                        ? CAL_COLORS.overdue.dot
+                        : isReturnDueDay
+                          ? CAL_COLORS.returnDue.dot
+                          : stStyle.dot;
                       return (
                         <View
                           key={ev._id}
                           style={[
                             cardStyle,
-                            isReturnDueDay && { borderLeftWidth: 4, borderLeftColor: '#D97706' },
+                            { borderLeftWidth: 4, borderLeftColor: stripeColor },
                           ]}
                         >
-                          <View style={styles.rowBetween}>
+                          <View style={[styles.rowBetween, { alignItems: 'flex-start', gap: 8 }]}>
                             <Text style={[styles.itemTitle, { color: themeColors.text, flex: 1 }]}>
                               {ev.bookingNumber} — {ev.customerName}
                             </Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                              {isReturnDueDay && (
-                                <Text
-                                  style={[
-                                    styles.badge,
-                                    {
-                                      color: '#92400E',
-                                      backgroundColor: '#FEF3C7',
-                                      paddingHorizontal: 6,
-                                      paddingVertical: 2,
-                                      borderRadius: 6,
-                                    },
-                                  ]}
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 5 }}>
+                              {isOverdueEv && (
+                                <View
+                                  style={{
+                                    backgroundColor: CAL_COLORS.overdue.pillBg,
+                                    paddingHorizontal: 7,
+                                    paddingVertical: 3,
+                                    borderRadius: 6,
+                                  }}
                                 >
-                                  RETURN DUE
-                                </Text>
+                                  <Text style={{ fontSize: 10, fontWeight: '800', color: CAL_COLORS.overdue.pillText }}>
+                                    OVERDUE
+                                  </Text>
+                                </View>
                               )}
-                              <Text style={[styles.badge, { color: themeColors.primary }]}>{ev.status}</Text>
+                              {isReturnDueDay && (
+                                <View
+                                  style={{
+                                    backgroundColor: CAL_COLORS.returnDue.pillBg,
+                                    paddingHorizontal: 7,
+                                    paddingVertical: 3,
+                                    borderRadius: 6,
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 10, fontWeight: '800', color: CAL_COLORS.returnDue.pillText }}>
+                                    RETURN DUE
+                                  </Text>
+                                </View>
+                              )}
+                              <View
+                                style={{
+                                  backgroundColor: stStyle.pillBg,
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 3,
+                                  borderRadius: 6,
+                                }}
+                              >
+                                <Text style={{ fontSize: 10, fontWeight: '800', color: stStyle.pillText, textTransform: 'uppercase' }}>
+                                  {ev.status}
+                                </Text>
+                              </View>
                             </View>
                           </View>
-                          <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
+                          <Text style={[styles.itemSub, { color: themeColors.textMuted, marginTop: 4 }]}>
                             {formatDate(ev.startDate)} → {formatDate(ev.endDate)}
                           </Text>
                         </View>
@@ -1604,6 +2141,8 @@ export function MoreScreen({ route }) {
                         style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary }]}
                         onPress={() => {
                           setStaffForm({ _editId: null, name: '', phone: '', email: '', password: '', canLogin: true, excludeFromBookingStaff: false, roleIds: [], branchIds: [] });
+                          setShowStaffPw(false);
+                          setStaffRolePickerOpen(false);
                           setOpenAddStaff(true);
                         }}
                       >
@@ -1687,7 +2226,7 @@ export function MoreScreen({ route }) {
                                 ? 'OWNER (PROTECTED)'
                                 : m.canLogin === false
                                   ? 'FIELD STAFF (NO LOGIN)'
-                                  : (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ') || 'NO ROLE'}
+                                  : (m.roleIds || []).filter(Boolean).map((r) => r?.name).filter(Boolean).join(', ') || 'NO ROLE'}
                           </Text>
                         </View>
                         <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
@@ -1695,7 +2234,7 @@ export function MoreScreen({ route }) {
                           <Text style={{ color: isInactive ? themeColors.danger : '#16A34A', fontWeight: '700' }}>
                             {isInactive ? 'Inactive' : 'Active'}
                           </Text>
-                          {(m.branchIds || []).length > 0 ? ` • ${m.branchIds.map((b) => b.name).filter(Boolean).join(', ')}` : ''}
+                          {(m.branchIds || []).filter(Boolean).length > 0 ? ` • ${m.branchIds.filter(Boolean).map((b) => b?.name).filter(Boolean).join(', ')}` : ''}
                         </Text>
                         {!m.isOwner && can('employees.manage') && (
                           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
@@ -1774,8 +2313,8 @@ export function MoreScreen({ route }) {
                                   password: '',
                                   canLogin: m.canLogin !== false,
                                   excludeFromBookingStaff: !!m.excludeFromBookingStaff,
-                                  roleIds: (m.roleIds || []).map((r) => r._id || r),
-                                  branchIds: (m.branchIds || []).map((b) => b._id || b),
+                                  roleIds: (m.roleIds || []).filter(Boolean).map((r) => r?._id || r),
+                                  branchIds: (m.branchIds || []).filter(Boolean).map((b) => b?._id || b),
                                 });
                                 setOpenAddStaff(true);
                               }}
@@ -1812,18 +2351,27 @@ export function MoreScreen({ route }) {
                     <Text style={{ color: themeColors.textMuted, fontWeight: '600' }}>No roles created yet.</Text>
                   </View>
                 ) : roles.map((r) => (
-                  <View key={r._id} style={cardStyle}>
+                  <TouchableOpacity
+                    key={r._id}
+                    activeOpacity={0.8}
+                    onPress={() => setDetailRole(r)}
+                    style={cardStyle}
+                  >
                     <View style={styles.rowBetween}>
                       <Text style={[styles.itemTitle, { color: themeColors.text, flex: 1 }]}>{r.name}</Text>
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted }}>
-                        {(r.permissionKeys || []).length} permissions
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted }}>
+                          {(r.permissionKeys || []).length} permissions
+                        </Text>
+                        <Ionicons name="chevron-forward" size={16} color={themeColors.textMuted} />
+                      </View>
                     </View>
                     {can('roles.manage') && (
                       <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
                         <TouchableOpacity
                           style={[styles.smallBtn, { backgroundColor: themeColors.primary }]}
-                          onPress={() => {
+                          onPress={(e) => {
+                            e.stopPropagation?.();
                             setRoleForm({
                               _editId: r._id,
                               name: r.name,
@@ -1836,7 +2384,8 @@ export function MoreScreen({ route }) {
                         </TouchableOpacity>
                         <TouchableOpacity
                           style={[styles.smallBtn, { backgroundColor: themeColors.danger }]}
-                          onPress={() => {
+                          onPress={(e) => {
+                            e.stopPropagation?.();
                             showConfirm({
                               title: 'Delete Role?',
                               message: `Delete "${r.name}"? Staff with this role will lose these permissions.`,
@@ -1853,7 +2402,7 @@ export function MoreScreen({ route }) {
                         </TouchableOpacity>
                       </View>
                     )}
-                  </View>
+                  </TouchableOpacity>
                 )))}
                 {teamTab === 'staff' && renderLoadMoreBtn(employees.length)}
               </>
@@ -1907,7 +2456,7 @@ export function MoreScreen({ route }) {
                             onPress={(e) => {
                               e.stopPropagation?.();
                               const assignedIds = employees
-                                .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => String(b._id || b) === String(br._id)))
+                                .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(br?._id)))
                                 .map((m) => m._id);
                               setBranchForm({
                                 _editId: br._id,
@@ -1963,7 +2512,10 @@ export function MoreScreen({ route }) {
                   {can(['support.manage', 'support.view', 'settings.view']) && (
                     <TouchableOpacity
                       style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
-                      onPress={() => setOpenTicket(true)}
+                      onPress={() => {
+                        setTicketForm({ subject: '', description: '' });
+                        setOpenTicket(true);
+                      }}
                     >
                       <Text style={styles.primaryBtnText}>{t.raiseTicket}</Text>
                     </TouchableOpacity>
@@ -3549,9 +4101,9 @@ export function MoreScreen({ route }) {
               const phone = detailStaff.userId?.phone || '';
               const digits = String(phone).replace(/\D/g, '');
               const waPhone = digits.length === 10 ? `91${digits}` : digits;
-              const roleNames = (detailStaff.roleIds || []).map((r) => r.name).filter(Boolean).join(', ');
+              const roleNames = (detailStaff.roleIds || []).filter(Boolean).map((r) => r?.name).filter(Boolean).join(', ');
               const permKeys = Array.from(
-                new Set((detailStaff.roleIds || []).flatMap((r) => r.permissionKeys || []))
+                new Set((detailStaff.roleIds || []).filter(Boolean).flatMap((r) => r?.permissionKeys || []))
               );
               return (
                 <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
@@ -3586,42 +4138,48 @@ export function MoreScreen({ route }) {
                         <TouchableOpacity
                           style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
                           onPress={() => {
-                            const assignedIds = employees
-                              .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => String(b._id || b) === String(detailBranch._id)))
-                              .map((m) => m._id);
-                            setBranchForm({
-                              _editId: detailBranch._id,
-                              name: detailBranch.name || '',
-                              town: detailBranch.town || '',
-                              phone: detailBranch.phone || '',
-                              staffIds: assignedIds,
+                            const target = detailStaff;
+                            if (!target) return;
+                            setStaffForm({
+                              _editId: target._id,
+                              name: target.userId?.name || '',
+                              phone: target.userId?.phone || '',
+                              email: target.userId?.email || '',
+                              password: '',
+                              canLogin: target.canLogin !== false,
+                              excludeFromBookingStaff: !!target.excludeFromBookingStaff,
+                              roleIds: (target.roleIds || []).filter(Boolean).map((r) => r?._id || r),
+                              branchIds: (target.branchIds || []).filter(Boolean).map((b) => b?._id || b),
                             });
-                            setDetailBranch(null);
-                            setOpenAddBranch(true);
+                            setDetailStaff(null);
+                            setOpenAddStaff(true);
                           }}
                         >
-                          <Text style={styles.primaryBtnText}>Edit Branch</Text>
+                          <Text style={styles.primaryBtnText}>Edit Staff</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity
-                          style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
-                          onPress={() => {
-                            const brId = detailBranch._id;
-                            const brName = detailBranch.name;
-                            showConfirm({
-                              title: 'Delete Branch?',
-                              message: `Delete branch "${brName}"?`,
-                              confirmText: 'Delete',
-                              danger: true,
-                              onConfirm: async () => {
-                                await api.delete(`/branches/${brId}`);
-                                setDetailBranch(null);
-                                loadSection('branches');
-                              },
-                            });
-                          }}
-                        >
-                          <Text style={styles.primaryBtnText}>Delete</Text>
-                        </TouchableOpacity>
+                        {!detailStaff.isOwner && (
+                          <TouchableOpacity
+                            style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
+                            onPress={() => {
+                              const stId = detailStaff?._id;
+                              const stName = detailStaff?.userId?.name || 'this staff member';
+                              if (!stId) return;
+                              showConfirm({
+                                title: 'Delete Staff?',
+                                message: `Remove ${stName} from your business?`,
+                                confirmText: 'Delete',
+                                danger: true,
+                                onConfirm: async () => {
+                                  await api.delete(`/employees/${stId}`);
+                                  setDetailStaff(null);
+                                  loadSection('team');
+                                },
+                              });
+                            }}
+                          >
+                            <Text style={styles.primaryBtnText}>Delete</Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
 
                       <View style={cardStyle}>
@@ -3647,7 +4205,7 @@ export function MoreScreen({ route }) {
                           ...(!detailStaff.isOwner
                             ? [{
                               label: 'Assigned Branch',
-                              value: (detailStaff.branchIds || []).map((b) => b.name).filter(Boolean).join(', ') || 'All / Unassigned',
+                              value: (detailStaff.branchIds || []).filter(Boolean).map((b) => b?.name).filter(Boolean).join(', ') || 'All / Unassigned',
                             }]
                             : []),
                         ].map((r, idx, arr) => (
@@ -3760,6 +4318,134 @@ export function MoreScreen({ route }) {
 
                   {staffDetailTab === 'salaries' && (
                     <View style={cardStyle}>
+                      {(() => {
+                        const isDark = themeMode === 'dark';
+                        const [sy, sm] = (staffAttMonth || '').split('-').map(Number);
+                        const salMonthLabel = `${MONTHS_SHORT[(sm || 1) - 1]} ${sy || ''}`.trim();
+                        const attDates = staffAttSummary?.dates || [];
+                        const boxBg = isDark ? '#0B2B29' : '#F0FDFA';
+                        const boxBorder = isDark ? '#115E59' : '#99F6E4';
+                        const accent = isDark ? '#2DD4BF' : '#0F766E';
+                        const btnBg = isDark ? '#134E4A' : '#CCFBF1';
+                        const tileBg = isDark ? themeColors.card : '#FFFFFF';
+                        const workedBorder = isDark ? '#115E59' : '#CCFBF1';
+                        const workedLbl = isDark ? '#5EEAD4' : '#115E59';
+                        const fullBorder = isDark ? '#166534' : '#BBF7D0';
+                        const fullColor = isDark ? '#4ADE80' : '#15803D';
+                        const fullLbl = isDark ? '#86EFAC' : '#166534';
+                        const halfBorder = isDark ? '#92400E' : '#FDE68A';
+                        const halfColor = isDark ? '#FBBF24' : '#B45309';
+                        const halfLbl = isDark ? '#FCD34D' : '#92400E';
+                        const absBorder = isDark ? '#991B1B' : '#FECACA';
+                        const absColor = isDark ? '#F87171' : '#B91C1C';
+                        const absLbl = isDark ? '#FCA5A5' : '#991B1B';
+                        return (
+                          <View
+                            style={{
+                              padding: 10,
+                              borderRadius: 10,
+                              backgroundColor: boxBg,
+                              borderWidth: 1,
+                              borderColor: boxBorder,
+                              marginBottom: 12,
+                            }}
+                          >
+                            <View style={[styles.rowBetween, { marginBottom: 8 }]}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Ionicons name="calendar-outline" size={14} color={accent} />
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: accent }}>
+                                  Attendance • {salMonthLabel}
+                                </Text>
+                              </View>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <TouchableOpacity
+                                  onPress={() => shiftStaffAttMonth(-1)}
+                                  style={{ padding: 4, borderRadius: 6, backgroundColor: btnBg }}
+                                >
+                                  <Ionicons name="chevron-back" size={14} color={accent} />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  onPress={() => shiftStaffAttMonth(1)}
+                                  style={{ padding: 4, borderRadius: 6, backgroundColor: btnBg }}
+                                >
+                                  <Ionicons name="chevron-forward" size={14} color={accent} />
+                                </TouchableOpacity>
+                              </View>
+                            </View>
+                            <View style={{ flexDirection: 'row', gap: 6 }}>
+                              <View style={{ flex: 1, backgroundColor: tileBg, borderRadius: 8, paddingVertical: 6, alignItems: 'center', borderWidth: 1, borderColor: workedBorder }}>
+                                <Text style={{ fontSize: 15, fontWeight: '900', color: accent }}>
+                                  {staffAttSummary?.totalWorked ?? 0}
+                                </Text>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: workedLbl }}>Worked</Text>
+                              </View>
+                              <View style={{ flex: 1, backgroundColor: tileBg, borderRadius: 8, paddingVertical: 6, alignItems: 'center', borderWidth: 1, borderColor: fullBorder }}>
+                                <Text style={{ fontSize: 15, fontWeight: '900', color: fullColor }}>
+                                  {staffAttSummary?.presentDays ?? 0}
+                                </Text>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: fullLbl }}>Full</Text>
+                              </View>
+                              <View style={{ flex: 1, backgroundColor: tileBg, borderRadius: 8, paddingVertical: 6, alignItems: 'center', borderWidth: 1, borderColor: halfBorder }}>
+                                <Text style={{ fontSize: 15, fontWeight: '900', color: halfColor }}>
+                                  {staffAttSummary?.halfDays ?? 0}
+                                </Text>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: halfLbl }}>Half</Text>
+                              </View>
+                              <View style={{ flex: 1, backgroundColor: tileBg, borderRadius: 8, paddingVertical: 6, alignItems: 'center', borderWidth: 1, borderColor: absBorder }}>
+                                <Text style={{ fontSize: 15, fontWeight: '900', color: absColor }}>
+                                  {staffAttSummary?.absentDays ?? 0}
+                                </Text>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: absLbl }}>Absent</Text>
+                              </View>
+                            </View>
+                            <View style={[styles.rowBetween, { marginTop: 6 }]}>
+                              <Text style={{ fontSize: 10, color: accent }}>
+                                Reference only • Enter salary manually
+                              </Text>
+                              {attDates.length > 0 && (
+                                <TouchableOpacity onPress={() => setStaffAttShowDates((v) => !v)}>
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: accent }}>
+                                    {staffAttShowDates ? 'Hide Dates' : `Show Dates (${attDates.length})`}
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                            {staffAttShowDates && attDates.length > 0 && (
+                              <View style={{ marginTop: 8, flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                                {attDates.map((d) => {
+                                  const badgeColor =
+                                    d.status === 'present' ? fullColor : d.status === 'half_day' ? halfColor : absColor;
+                                  const badgeBg =
+                                    d.status === 'present'
+                                      ? isDark ? '#14532D' : '#DCFCE7'
+                                      : d.status === 'half_day'
+                                      ? isDark ? '#78350F' : '#FEF3C7'
+                                      : isDark ? '#7F1D1D' : '#FEE2E2';
+                                  const shortLbl =
+                                    d.status === 'present' ? 'F' : d.status === 'half_day' ? 'H' : 'A';
+                                  const dayNum = String(d.date || '').slice(8, 10);
+                                  return (
+                                    <View
+                                      key={d.date}
+                                      style={{
+                                        paddingHorizontal: 7,
+                                        paddingVertical: 3,
+                                        borderRadius: 6,
+                                        backgroundColor: badgeBg,
+                                      }}
+                                    >
+                                      <Text style={{ fontSize: 10, fontWeight: '800', color: badgeColor }}>
+                                        {dayNum} {shortLbl}
+                                      </Text>
+                                    </View>
+                                  );
+                                })}
+                              </View>
+                            )}
+                          </View>
+                        );
+                      })()}
+
                       <View style={[styles.rowBetween, { marginBottom: 10 }]}>
                         <View>
                           <Text style={{ fontSize: 12, fontWeight: '800', color: themeColors.textMuted }}>
@@ -4720,6 +5406,11 @@ export function MoreScreen({ route }) {
                       <TouchableOpacity
                         onPress={() => {
                           setStaffRolePickerOpen(false);
+                          setRoleForm({
+                            _editId: null,
+                            name: '',
+                            permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
+                          });
                           setOpenAddRole(true);
                         }}
                       >
@@ -4889,6 +5580,174 @@ export function MoreScreen({ route }) {
                 <Text style={styles.primaryBtnText}>{staffForm._editId ? 'Update Staff' : 'Save Staff'}</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </Modal>
+
+        {/* Role Detail Modal */}
+        <Modal visible={!!detailRole} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetailRole(null)}>
+          <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
+            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]} numberOfLines={1}>
+                {detailRole?.name || 'Role Details'}
+              </Text>
+              <TouchableOpacity onPress={() => setDetailRole(null)}>
+                <Ionicons name="close" size={26} color={themeColors.text} />
+              </TouchableOpacity>
+            </View>
+            {detailRole && (() => {
+              const perms = detailRole.permissionKeys || [];
+              const assignedStaff = employees.filter((emp) =>
+                (emp.roleIds || []).some((rr) => String(rr?._id || rr) === String(detailRole._id))
+              );
+              const formatPerm = (k) =>
+                String(k || '')
+                  .split('.')
+                  .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+                  .join(' • ');
+              return (
+                <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
+                  <View style={[cardStyle, { marginBottom: 12 }]}>
+                    <Text style={[styles.itemTitle, { color: themeColors.text, fontSize: fs(18) }]}>
+                      {detailRole.name}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                      <View style={{ flex: 1, padding: 10, borderRadius: 10, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted }}>PERMISSIONS</Text>
+                        <Text style={{ fontSize: 18, fontWeight: '800', color: themeColors.primary, marginTop: 2 }}>
+                          {perms.length}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, padding: 10, borderRadius: 10, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted }}>ASSIGNED STAFF</Text>
+                        <Text style={{ fontSize: 18, fontWeight: '800', color: themeColors.success, marginTop: 2 }}>
+                          {assignedStaff.length}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  <View style={[cardStyle, { marginBottom: 12 }]}>
+                    <Text style={[styles.itemTitle, { color: themeColors.text, marginBottom: 8 }]}>
+                      Permissions ({perms.length})
+                    </Text>
+                    {perms.length === 0 ? (
+                      <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>
+                        No permissions assigned to this role.
+                      </Text>
+                    ) : (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {perms.map((pk) => (
+                          <View
+                            key={pk}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 5,
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 12,
+                              backgroundColor: themeColors.primaryLight,
+                              borderWidth: 1,
+                              borderColor: themeColors.primary,
+                            }}
+                          >
+                            <Ionicons name="checkmark-circle" size={14} color={themeColors.primary} />
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.primary }}>
+                              {formatPerm(pk)}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={[cardStyle, { marginBottom: 12 }]}>
+                    <Text style={[styles.itemTitle, { color: themeColors.text, marginBottom: 8 }]}>
+                      Assigned Staff ({assignedStaff.length})
+                    </Text>
+                    {assignedStaff.length === 0 ? (
+                      <Text style={{ color: themeColors.textMuted, fontSize: fs(13) }}>
+                        No staff assigned to this role yet.
+                      </Text>
+                    ) : (
+                      assignedStaff.map((emp) => (
+                        <View
+                          key={emp._id}
+                          style={{
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            paddingVertical: 8,
+                            borderTopWidth: 1,
+                            borderTopColor: themeColors.border,
+                          }}
+                        >
+                          <View>
+                            <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
+                              {emp.userId?.name || emp.name || 'Staff'}
+                            </Text>
+                            {!!(emp.userId?.phone || emp.phone) && (
+                              <Text style={{ fontSize: fs(12), color: themeColors.textMuted }}>
+                                {emp.userId?.phone || emp.phone}
+                              </Text>
+                            )}
+                          </View>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '800',
+                              color: emp.status === 'active' ? themeColors.success : themeColors.danger,
+                              textTransform: 'uppercase',
+                            }}
+                          >
+                            {emp.status || 'active'}
+                          </Text>
+                        </View>
+                      ))
+                    )}
+                  </View>
+
+                  {can('roles.manage') && (
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+                      <TouchableOpacity
+                        style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
+                        onPress={() => {
+                          const target = detailRole;
+                          setDetailRole(null);
+                          setRoleForm({
+                            _editId: target._id,
+                            name: target.name,
+                            permissionKeys: target.permissionKeys || [],
+                          });
+                          setOpenAddRole(true);
+                        }}
+                      >
+                        <Text style={styles.primaryBtnText}>Edit Role</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
+                        onPress={() => {
+                          const target = detailRole;
+                          showConfirm({
+                            title: 'Delete Role?',
+                            message: `Delete "${target.name}"? Staff with this role will lose these permissions.`,
+                            confirmText: 'Delete',
+                            danger: true,
+                            onConfirm: async () => {
+                              await api.delete(`/roles/${target._id}`);
+                              setDetailRole(null);
+                              loadSection('team');
+                            },
+                          });
+                        }}
+                      >
+                        <Text style={styles.primaryBtnText}>Delete Role</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </ScrollView>
+              );
+            })()}
           </View>
         </Modal>
 
@@ -5251,7 +6110,7 @@ export function MoreScreen({ route }) {
             {detailBranch && (() => {
               const phone = detailBranch.phone || '';
               const assignedStaff = employees.filter((m) =>
-                (m.branchIds || []).some((b) => String(b._id || b) === String(detailBranch._id))
+                (m.branchIds || []).some((b) => b && String(b?._id || b) === String(detailBranch?._id))
               );
               const branchProducts = equipmentList.filter(
                 (eq) => String(eq.branchId?._id || eq.branchId || '') === String(detailBranch._id)
@@ -5263,7 +6122,7 @@ export function MoreScreen({ route }) {
                       style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
                       onPress={() => {
                         const assignedIds = employees
-                          .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => String(b._id || b) === String(detailBranch._id)))
+                          .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(detailBranch?._id)))
                           .map((m) => m._id);
                         setBranchForm({
                           _editId: detailBranch._id,
@@ -5544,6 +6403,7 @@ export function MoreScreen({ route }) {
     can('bookings.view') && { key: 'calendar', title: t.calendar, sub: t.calendarSub, icon: 'calendar', color: '#0D9488' },
     can('maintenance.view') && { key: 'maintenance', title: t.maintenance, sub: t.maintenanceSub, icon: 'build', color: '#D97706' },
     can(['expenses.view', 'maintenance.view']) && { key: 'expenses', title: 'Expenses', sub: 'Petrol, spares & shop bills', icon: 'wallet', color: '#EA580C' },
+    can(['employees.view', 'employees.manage']) && { key: 'attendance', title: 'Attendance', sub: 'Track staff Full / Half / Absent days', icon: 'checkbox', color: '#0F766E' },
     can('reports.view') && { key: 'reports', title: t.reports, sub: t.reportsSub, icon: 'bar-chart', color: '#2563EB' },
     can(['subscription.view', 'settings.view']) && { key: 'subscription', title: t.subscription, sub: t.subscriptionSub, icon: 'card', color: '#16A34A' },
     can(['employees.view', 'roles.view']) && { key: 'team', title: t.teamStaff, sub: t.teamStaffSub, icon: 'person-add', color: '#0EA5E9' },

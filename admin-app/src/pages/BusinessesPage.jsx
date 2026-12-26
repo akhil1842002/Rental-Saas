@@ -11,10 +11,12 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  FormControlLabel,
   Grid2 as Grid,
   IconButton,
   MenuItem,
   Stack,
+  Switch,
   Tab,
   Table,
   TableBody,
@@ -106,6 +108,8 @@ export function BusinessesPage() {
     email: '',
     password: '',
     roleKey: 'staff',
+    canLogin: true,
+    excludeFromBookingStaff: false,
   });
   const [bizStaffError, setBizStaffError] = useState('');
   const [openBulkImport, setOpenBulkImport] = useState(false);
@@ -248,7 +252,15 @@ export function BusinessesPage() {
     try {
       await adminApi.post(`/admin/businesses/${detailsData.business._id}/staff`, bizStaffForm);
       setOpenAddStaff(false);
-      setBizStaffForm({ name: '', phone: '', email: '', password: '', roleKey: 'staff' });
+      setBizStaffForm({
+        name: '',
+        phone: '',
+        email: '',
+        password: '',
+        roleKey: 'staff',
+        canLogin: true,
+        excludeFromBookingStaff: false,
+      });
       await refreshDetails(detailsData.business._id);
     } catch (err) {
       setBizStaffError(err.response?.data?.error || 'Failed to add staff');
@@ -999,7 +1011,22 @@ export function BusinessesPage() {
                                   {b.bookingNumber || 'Order'} • {b.customerId?.name || b.customerName || 'Customer'} ({b.customerId?.phone || b.customerPhone || '-'})
                                 </Typography>
                                 <Stack direction="row" spacing={0.75}>
-                                  <Chip size="small" label={b.status} variant="outlined" />
+                                  <Chip
+                                    size="small"
+                                    label={b.status}
+                                    color={
+                                      b.status === 'cancelled'
+                                        ? 'error'
+                                        : b.status === 'completed' || b.status === 'returned'
+                                          ? 'success'
+                                          : b.status === 'active' || b.status === 'dispatched'
+                                            ? 'primary'
+                                            : b.status === 'confirmed'
+                                              ? 'info'
+                                              : 'default'
+                                    }
+                                    variant="outlined"
+                                  />
                                   <Chip size="small" label={`₹${Math.round((b.pricing?.totalAmountPaise || 0) / 100)}`} />
                                 </Stack>
                               </Stack>
@@ -1188,7 +1215,15 @@ export function BusinessesPage() {
                           variant="outlined"
                           startIcon={<AddIcon />}
                           onClick={() => {
-                            setBizStaffForm({ name: '', phone: '', email: '', password: '', roleKey: 'staff' });
+                            setBizStaffForm({
+                              name: '',
+                              phone: '',
+                              email: '',
+                              password: '',
+                              roleKey: 'staff',
+                              canLogin: true,
+                              excludeFromBookingStaff: false,
+                            });
                             setBizStaffError('');
                             setOpenAddStaff(true);
                           }}
@@ -1517,6 +1552,24 @@ export function BusinessesPage() {
                 <MenuItem value="operator">Operator</MenuItem>
                 <MenuItem value="staff">Staff</MenuItem>
               </TextField>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={bizStaffForm.canLogin !== false}
+                    onChange={(e) => setBizStaffForm({ ...bizStaffForm, canLogin: e.target.checked })}
+                  />
+                }
+                label="Allow App Login"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={!!bizStaffForm.excludeFromBookingStaff}
+                    onChange={(e) => setBizStaffForm({ ...bizStaffForm, excludeFromBookingStaff: e.target.checked })}
+                  />
+                }
+                label="Hide from Booking Staff / Attendance"
+              />
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>

@@ -51,6 +51,7 @@ async function sendViaTwilio({ to, from, body, channel, cleanPhone, purpose, cos
 
 function hasLiveSmsConfig() {
   return Boolean(
+    process.env.TWOFACTOR_API_KEY?.trim() ||
     process.env.FAST2SMS_API_KEY?.trim() ||
     (process.env.MSG91_AUTH_KEY?.trim() && process.env.MSG91_TEMPLATE_ID?.trim()) ||
     (process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim() && process.env.TWILIO_SMS_FROM?.trim())
@@ -58,7 +59,53 @@ function hasLiveSmsConfig() {
 }
 
 async function sendSmsOtp({ clean10, e164, phone, otp, purpose, smsCostPaise }) {
-  // SMS Channel: Fast2SMS -> MSG91 -> Twilio SMS
+  // SMS Channel: 2Factor -> Fast2SMS -> MSG91 -> Twilio SMS
+  const twoFactorKey = process.env.TWOFACTOR_API_KEY?.trim();
+  if (twoFactorKey && clean10.length === 10) {
+    const twoFactorTemplate = process.env.TWOFACTOR_OTP_TEMPLATE?.trim();
+    const templatePart = twoFactorTemplate ? `/${encodeURIComponent(twoFactorTemplate)}` : '';
+    const url = `https://2factor.in/API/V1/${encodeURIComponent(twoFactorKey)}/SMS/+91${clean10}/${encodeURIComponent(String(otp))}${templatePart}`;
+    try {
+      const res = await fetch(url, { method: 'GET' });
+      const rawText = await res.text().catch(() => '');
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+      const ok = res.ok && String(parsed?.Status || '').toLowerCase() === 'success';
+      const errText = ok ? '' : (parsed?.Details || rawText || '2Factor API error');
+      if (!ok) {
+        console.error(`[2Factor] FAILED (${res.status}) purpose=${purpose} template=${twoFactorTemplate || 'DEFAULT'} to=******${clean10.slice(-4)}: ${String(errText).slice(0, 300)}`);
+      } else {
+        console.log(`[2Factor] SENT (${res.status}) purpose=${purpose} template=${twoFactorTemplate || 'DEFAULT'} to=******${clean10.slice(-4)}`);
+      }
+      await OtpUsageLog.create({
+        phone: clean10,
+        channel: 'sms',
+        purpose,
+        provider: '2factor',
+        status: ok ? 'sent' : 'failed',
+        estimatedCostPaise: ok ? smsCostPaise : 0,
+        errorMessage: String(errText).slice(0, 300),
+      });
+      return { liveSent: ok, provider: '2factor', actualChannel: 'sms' };
+    } catch (err) {
+      console.error(`[2Factor] ERROR purpose=${purpose} to=******${clean10.slice(-4)}: ${String(err?.message || err).slice(0, 300)}`);
+      await OtpUsageLog.create({
+        phone: clean10,
+        channel: 'sms',
+        purpose,
+        provider: '2factor',
+        status: 'failed',
+        estimatedCostPaise: 0,
+        errorMessage: String(err?.message || '2Factor request failed').slice(0, 300),
+      });
+      return { liveSent: false, provider: '2factor', actualChannel: 'sms' };
+    }
+  }
+
   const fast2smsKey = process.env.FAST2SMS_API_KEY?.trim();
   if (fast2smsKey && clean10.length === 10) {
     try {

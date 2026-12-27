@@ -383,6 +383,24 @@ export function AuthProvider({ children }) {
     return res.data;
   };
 
+  const loginWithGoogle = async (idToken) => {
+    const res = await api.post('/auth/google', { idToken });
+    if (res.data?.needsBusiness) {
+      return {
+        needsBusiness: true,
+        googleProfile: res.data.googleProfile || { name: '', email: '' },
+      };
+    }
+    await AsyncStorage.setItem('owner_token', res.data.accessToken);
+    const list = res.data.businesses || [];
+    if (list[0]) {
+      await AsyncStorage.setItem('owner_business_id', list[0]._id);
+      setBusiness(list[0]);
+    }
+    setUser(res.data.user);
+    return { needsBusiness: false, ...res.data };
+  };
+
   const register = async (payload) => {
     const res = await api.post('/auth/register', payload);
     await AsyncStorage.setItem('owner_token', res.data.accessToken);
@@ -396,6 +414,12 @@ export function AuthProvider({ children }) {
 
   const logout = async () => {
     await AsyncStorage.multiRemove(['owner_token', 'owner_business_id']);
+    try {
+      const { GoogleSignin } = require('@react-native-google-signin/google-signin');
+      await GoogleSignin.signOut().catch(() => {});
+    } catch {
+      // Native Google Sign-In module unavailable
+    }
     setUser(null);
     setBusiness(null);
   };
@@ -445,6 +469,7 @@ export function AuthProvider({ children }) {
         fs,
         setFontPreset,
         login,
+        loginWithGoogle,
         loginWithOtp,
         register,
         logout,

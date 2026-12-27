@@ -141,32 +141,37 @@ export async function teamRoutes(app) {
     const body = schema.parse(req.body);
 
     let user = await User.findOne({ phone: body.phone.trim() });
-    if (!user) {
-      const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
-      if (cleanEmail) {
-        const existingEmail = await User.findOne({ email: cleanEmail });
-        if (existingEmail) {
-          throw new AppError('Email address is already registered to another user', 409, 'EMAIL_EXISTS');
-        }
-      }
-      const rawPw = body.canLogin ? (body.password || 'Staff@123') : `nolgn_${Date.now()}_${Math.random()}`;
-      const passwordHash = await bcrypt.hash(rawPw, 10);
-      user = await User.create({
-        name: body.name.trim(),
-        phone: body.phone.trim(),
-        email: cleanEmail || undefined,
-        passwordHash,
-        userType: 'business_employee',
+    if (user) {
+      const sameBiz = await BusinessMember.findOne({
+        businessId: req.businessId,
+        userId: user._id,
       });
+      if (sameBiz) {
+        throw new AppError('This staff member is already in your business', 409, 'MEMBER_EXISTS');
+      }
+      throw new AppError(
+        'This mobile number is already registered with another account. Please use a different mobile number.',
+        409,
+        'PHONE_EXISTS'
+      );
     }
 
-    const existingMember = await BusinessMember.findOne({
-      businessId: req.businessId,
-      userId: user._id,
-    });
-    if (existingMember) {
-      throw new AppError('User is already a member of this business', 409, 'MEMBER_EXISTS');
+    const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+    if (cleanEmail) {
+      const existingEmail = await User.findOne({ email: cleanEmail });
+      if (existingEmail) {
+        throw new AppError('This email address is already registered with another account', 409, 'EMAIL_EXISTS');
+      }
     }
+    const rawPw = body.canLogin ? (body.password || 'Staff@123') : `nolgn_${Date.now()}_${Math.random()}`;
+    const passwordHash = await bcrypt.hash(rawPw, 10);
+    user = await User.create({
+      name: body.name.trim(),
+      phone: body.phone.trim(),
+      email: cleanEmail || undefined,
+      passwordHash,
+      userType: 'business_employee',
+    });
 
     const member = await BusinessMember.create({
       businessId: req.businessId,
@@ -223,6 +228,7 @@ export async function teamRoutes(app) {
 
     if (body.name || body.phone || body.email !== undefined || body.password) {
       const userUpdate = {};
+      const userUnset = {};
       if (body.name) userUpdate.name = body.name.trim();
       if (body.phone) {
         const cleanPhone = body.phone.trim();
@@ -234,16 +240,25 @@ export async function teamRoutes(app) {
       }
       if (body.email !== undefined) {
         const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+        const prevUser = await User.findById(existing.userId).select('email').lean();
+        const prevEmail = String(prevUser?.email || '').trim().toLowerCase();
         if (cleanEmail) {
           const dupEmail = await User.findOne({ email: cleanEmail, _id: { $ne: existing.userId } });
           if (dupEmail) {
             throw new AppError('Email address is already used by another user', 409, 'EMAIL_EXISTS');
           }
+          userUpdate.email = cleanEmail;
+          if (prevEmail !== cleanEmail) userUnset.googleId = 1;
+        } else {
+          userUnset.email = 1;
+          userUnset.googleId = 1;
         }
-        userUpdate.email = cleanEmail || undefined;
       }
       if (body.password) userUpdate.passwordHash = await bcrypt.hash(body.password, 10);
-      await User.updateOne({ _id: existing.userId }, { $set: userUpdate });
+      const userOps = {};
+      if (Object.keys(userUpdate).length) userOps.$set = userUpdate;
+      if (Object.keys(userUnset).length) userOps.$unset = userUnset;
+      if (Object.keys(userOps).length) await User.updateOne({ _id: existing.userId }, userOps);
     }
 
     const member = await BusinessMember.findOneAndUpdate(
@@ -401,6 +416,14 @@ export async function teamRoutes(app) {
 
     const { isWhatsappNumber, email, ...bizFields } = body;
     const update = { ...bizFields };
+    if (bizFields.phone !== undefined && req.membership?.isOwner) {
+      const cleanPhone = bizFields.phone.trim();
+      const dupPhone = await User.findOne({ phone: cleanPhone, _id: { $ne: req.user._id } });
+      if (dupPhone) {
+        throw new AppError('This mobile number is already registered with another account', 409, 'PHONE_EXISTS');
+      }
+      update.phone = cleanPhone;
+    }
     if (email !== undefined) {
       const cleanEmail = email ? email.trim().toLowerCase() : '';
       if (cleanEmail && req.membership?.isOwner) {
@@ -424,6 +447,7 @@ export async function teamRoutes(app) {
     let updatedUser = null;
     if (req.membership?.isOwner) {
       const userSet = {};
+      if (bizFields.phone !== undefined) userSet.phone = bizFields.phone.trim();
       if (typeof isWhatsappNumber === 'boolean') userSet.isWhatsappNumber = isWhatsappNumber;
       if (email !== undefined) userSet.email = email ? email.trim().toLowerCase() : undefined;
       const userUnset = {};

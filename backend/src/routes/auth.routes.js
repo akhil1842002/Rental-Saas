@@ -67,7 +67,8 @@ const registerSchema = z.object({
   ownerName: z.string().min(2),
   phone: indianPhoneRequired,
   email: z.string().email().optional().or(z.literal('')),
-  password: z.string().min(6),
+  password: z.string().optional().default(''),
+  googleIdToken: z.string().optional().default(''),
   businessName: z.string().min(2),
   primaryCategorySlug: z.string().default('construction-equipment'),
   town: z.string().default('Marthandam'),
@@ -84,6 +85,44 @@ const registerSchema = z.object({
   razorpaySignature: z.string().optional().default(''),
   paymentMethod: z.string().optional().default('upi'),
 });
+
+async function verifyGoogleIdToken(idToken) {
+  const token = String(idToken || '').trim();
+  if (!token) {
+    throw new AppError('Google ID token is required', 400, 'GOOGLE_TOKEN_REQUIRED');
+  }
+  let res;
+  try {
+    res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`);
+  } catch {
+    throw new AppError('Could not verify Google sign-in right now', 502, 'GOOGLE_VERIFY_FAILED');
+  }
+  if (!res.ok) {
+    throw new AppError('Invalid or expired Google sign-in token', 401, 'GOOGLE_TOKEN_INVALID');
+  }
+  const data = await res.json();
+  const email = String(data.email || '').trim().toLowerCase();
+  const emailVerified = data.email_verified === true || String(data.email_verified) === 'true';
+  if (!data.sub || !email || !emailVerified) {
+    throw new AppError('Google account email must be verified', 401, 'GOOGLE_EMAIL_UNVERIFIED');
+  }
+  const configuredAudiences = [
+    process.env.GOOGLE_CLIENT_ID || '',
+    process.env.GOOGLE_CLIENT_IDS || '',
+  ]
+    .join(',')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (configuredAudiences.length > 0 && !configuredAudiences.includes(String(data.aud || ''))) {
+    throw new AppError('Google token does not match this app', 401, 'GOOGLE_AUDIENCE_MISMATCH');
+  }
+  return {
+    sub: String(data.sub),
+    email,
+    name: String(data.name || email.split('@')[0] || 'Owner').trim(),
+  };
+}
 
 const loginSchema = z.object({
   phoneOrEmail: z.string().min(3),
@@ -108,20 +147,6 @@ export async function authRoutes(app) {
       : body.billingCycle === 'annual'
       ? plan.annualPricePaise
       : plan.monthlyPricePaise;
-
-    if (amountPaise > 0) {
-      if (!body.phone.trim() || !body.otp.trim()) {
-        throw new AppError('Please send and enter the 6-digit OTP before payment', 400, 'OTP_REQUIRED');
-      }
-      const otpRec = await OtpCode.findOne({ phone: body.phone.trim(), purpose: 'register' }).sort({ createdAt: -1 });
-      if (!otpRec || otpRec.expiresAt < new Date()) {
-        throw new AppError('OTP expired or not requested. Please tap Send OTP.', 400, 'OTP_EXPIRED');
-      }
-      const validOtp = await bcrypt.compare(body.otp.trim(), otpRec.codeHash);
-      if (!validOtp) {
-        throw new AppError('Invalid OTP code', 400, 'INVALID_OTP');
-      }
-    }
 
     if (amountPaise <= 0) {
       return {
@@ -179,35 +204,46 @@ export async function authRoutes(app) {
   app.post('/auth/register', async (req, reply) => {
     const body = registerSchema.parse(req.body);
 
+    let googleProfile = null;
+    if (body.googleIdToken?.trim()) {
+      googleProfile = await verifyGoogleIdToken(body.googleIdToken);
+    }
+
     const existing = await User.findOne({ phone: body.phone.trim() });
     if (existing) {
       throw new AppError('Phone number is already registered', 409, 'PHONE_EXISTS');
     }
-    const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+    const cleanEmail = googleProfile
+      ? googleProfile.email
+      : body.email
+      ? body.email.trim().toLowerCase()
+      : '';
+    if (googleProfile) {
+      const existingGoogle = await User.findOne({ googleId: googleProfile.sub });
+      if (existingGoogle) {
+        throw new AppError('This Google account is already registered. Please sign in.', 409, 'EMAIL_EXISTS');
+      }
+    }
     if (cleanEmail) {
       const existingEmail = await User.findOne({ email: cleanEmail });
       if (existingEmail) {
-        throw new AppError('Email address is already registered', 409, 'EMAIL_EXISTS');
+        throw new AppError('Email address is already registered. Please sign in.', 409, 'EMAIL_EXISTS');
       }
     }
-
-    if (body.otp) {
-      const otpRec = await OtpCode.findOne({ phone: body.phone.trim(), purpose: 'register' }).sort({ createdAt: -1 });
-      if (!otpRec || otpRec.expiresAt < new Date()) {
-        throw new AppError('OTP expired or not requested. Please tap Send OTP.', 400, 'OTP_EXPIRED');
-      }
-      const validOtp = await bcrypt.compare(body.otp.trim(), otpRec.codeHash);
-      if (!validOtp) {
-        throw new AppError('Invalid OTP code', 400, 'INVALID_OTP');
-      }
-      await OtpCode.deleteMany({ phone: body.phone.trim(), purpose: 'register' });
+    if (!googleProfile && (!body.password || body.password.length < 6)) {
+      throw new AppError('Password must be at least 6 characters', 400, 'PASSWORD_REQUIRED');
     }
 
-    const passwordHash = await bcrypt.hash(body.password, 10);
+    const rawPassword =
+      body.password && body.password.length >= 6
+        ? body.password
+        : crypto.randomBytes(24).toString('hex');
+    const passwordHash = await bcrypt.hash(rawPassword, 10);
     const user = await User.create({
       name: body.ownerName.trim(),
       phone: body.phone.trim(),
-      email: body.email ? body.email.trim().toLowerCase() : undefined,
+      email: cleanEmail || undefined,
+      googleId: googleProfile?.sub || undefined,
       passwordHash,
       userType: 'business_owner',
       isWhatsappNumber: body.isWhatsappNumber !== false,
@@ -218,7 +254,7 @@ export async function authRoutes(app) {
       name: body.businessName.trim(),
       ownerId: user._id,
       phone: body.phone.trim(),
-      email: body.email ? body.email.trim().toLowerCase() : undefined,
+      email: cleanEmail || undefined,
       primaryCategorySlug: body.primaryCategorySlug,
       town: body.town,
       district: body.district,
@@ -249,9 +285,6 @@ export async function authRoutes(app) {
         : selectedPlan.monthlyPricePaise;
 
       const rzpSecret = process.env.RAZORPAY_KEY_SECRET || '';
-      if (amountPaise > 0 && !body.otp?.trim()) {
-        throw new AppError('OTP verification is required for paid plan registration', 400, 'OTP_REQUIRED');
-      }
       if (amountPaise > 0 && rzpSecret) {
         if (!body.razorpayOrderId || !body.razorpayPaymentId || !body.razorpaySignature) {
           throw new AppError('Razorpay payment verification required', 400, 'PAYMENT_VERIFICATION_REQUIRED');
@@ -371,6 +404,85 @@ export async function authRoutes(app) {
     const tokens = signTokens(user);
 
     return {
+      ...tokens,
+      user: {
+        id: user._id,
+        name: user.name,
+        phone: user.phone,
+        email: user.email,
+        userType: user.userType,
+        platformPermissions: user.platformPermissions,
+        preferredLanguage: user.preferredLanguage,
+        isWhatsappNumber: user.isWhatsappNumber !== false,
+      },
+      businesses: mapMembershipsToBusinesses(memberships),
+    };
+  });
+
+  app.post('/auth/google', async (req) => {
+    const schema = z.object({
+      idToken: z.string().min(20),
+    });
+    const body = schema.parse(req.body || {});
+    const googleProfile = await verifyGoogleIdToken(body.idToken);
+
+    let user = await User.findOne({
+      $or: [{ googleId: googleProfile.sub }, { email: googleProfile.email }],
+    });
+
+    // If matched by stale googleId after owner cleared/changed email, unlink and treat as unmatched
+    if (
+      user &&
+      String(user.email || '').trim().toLowerCase() !== googleProfile.email
+    ) {
+      user = null;
+    }
+
+    if (!user) {
+      return {
+        needsBusiness: true,
+        googleProfile: {
+          name: googleProfile.name,
+          email: googleProfile.email,
+        },
+      };
+    }
+
+    if (user.status !== 'active') {
+      throw new AppError('Your account has been suspended', 403, 'USER_SUSPENDED');
+    }
+
+    if (!user.googleId) {
+      user.googleId = googleProfile.sub;
+    }
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    const memberships = await BusinessMember.find({ userId: user._id, status: 'active' })
+      .populate('businessId')
+      .populate('roleIds', 'name permissionKeys isActive');
+    if (
+      user.userType === 'business_employee' &&
+      memberships.length > 0 &&
+      !memberships.some((m) => m.canLogin !== false)
+    ) {
+      throw new AppError('App login is disabled for this staff member', 403, 'LOGIN_DISABLED');
+    }
+    if (
+      ['business_owner', 'business_employee'].includes(user.userType) &&
+      memberships.length > 0 &&
+      memberships.every((m) => m.businessId?.status === 'suspended')
+    ) {
+      throw new AppError(
+        'Your business account has been suspended. Please contact support.',
+        403,
+        'BUSINESS_SUSPENDED'
+      );
+    }
+    const tokens = signTokens(user);
+
+    return {
+      needsBusiness: false,
       ...tokens,
       user: {
         id: user._id,

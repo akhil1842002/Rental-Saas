@@ -855,12 +855,16 @@ export async function adminRoutes(app) {
       if (body.status !== undefined) userSet.status = body.status;
       if (body.email !== undefined) {
         const cleanEmail = body.email.trim().toLowerCase();
+        const prevUser = await User.findById(req.params.id).select('email').lean();
+        const prevEmail = String(prevUser?.email || '').trim().toLowerCase();
         if (cleanEmail) {
           const dup = await User.findOne({ email: cleanEmail, _id: { $ne: req.params.id } });
           if (dup) throw new AppError('Email is already registered to another user', 409, 'EMAIL_EXISTS');
           userSet.email = cleanEmail;
+          if (prevEmail !== cleanEmail) userUnset.googleId = 1;
         } else {
           userUnset.email = 1;
+          userUnset.googleId = 1;
         }
       }
       const updateOps = {};
@@ -2077,22 +2081,34 @@ export async function adminRoutes(app) {
       const business = assertFound(await Business.findById(req.params.id), 'Business not found');
 
       let user = await User.findOne({ phone: body.phone.trim() });
-      if (!user) {
-        const passwordHash = await bcrypt.hash(body.password, 10);
-        user = await User.create({
-          name: body.name.trim(),
-          phone: body.phone.trim(),
-          email: body.email || undefined,
-          passwordHash,
-          userType: 'business_employee',
-          status: 'active',
-        });
+      if (user) {
+        const existingMember = await BusinessMember.findOne({ businessId: business._id, userId: user._id });
+        if (existingMember) {
+          throw new AppError('User is already a member of this business', 409, 'ALREADY_MEMBER');
+        }
+        throw new AppError(
+          'This mobile number is already registered with another account. Use a different mobile number.',
+          409,
+          'PHONE_EXISTS'
+        );
       }
 
-      const existingMember = await BusinessMember.findOne({ businessId: business._id, userId: user._id });
-      if (existingMember) {
-        throw new AppError('User is already a member of this business', 409, 'ALREADY_MEMBER');
+      const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+      if (cleanEmail) {
+        const dupEmail = await User.findOne({ email: cleanEmail });
+        if (dupEmail) {
+          throw new AppError('Email address is already registered to another user', 409, 'EMAIL_EXISTS');
+        }
       }
+      const passwordHash = await bcrypt.hash(body.password, 10);
+      user = await User.create({
+        name: body.name.trim(),
+        phone: body.phone.trim(),
+        email: cleanEmail || undefined,
+        passwordHash,
+        userType: 'business_employee',
+        status: 'active',
+      });
 
       const role = body.roleKey
         ? await TenantRole.findOne({ businessId: business._id, key: body.roleKey })
@@ -2155,12 +2171,16 @@ export async function adminRoutes(app) {
       }
       if (body.email !== undefined) {
         const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+        const prevUser = await User.findById(member.userId).select('email').lean();
+        const prevEmail = String(prevUser?.email || '').trim().toLowerCase();
         if (cleanEmail) {
           const dupE = await User.findOne({ email: cleanEmail, _id: { $ne: member.userId } });
           if (dupE) throw new AppError('Email is already registered to another user', 409, 'EMAIL_EXISTS');
           userSet.email = cleanEmail;
+          if (prevEmail !== cleanEmail) userUnset.googleId = 1;
         } else {
           userUnset.email = 1;
+          userUnset.googleId = 1;
         }
       }
       const trimmedPassword = typeof body.password === 'string' ? body.password.trim() : '';

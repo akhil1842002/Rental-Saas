@@ -103,9 +103,6 @@ export function MoreScreen({ route }) {
       setDetailCustBooking(null);
       setStaffRolePickerOpen(false);
       setShowStaffPw(false);
-      setPhoneOtp('');
-      setPhoneOtpSent(false);
-      setPhoneOtpHint('');
     });
     return unsub;
   }, [navigation]);
@@ -204,20 +201,7 @@ export function MoreScreen({ route }) {
     pinCode: '',
     gstin: '',
   });
-  const [phoneOtp, setPhoneOtp] = useState('');
-  const [phoneOtpSent, setPhoneOtpSent] = useState(false);
-  const [phoneOtpCooldown, setPhoneOtpCooldown] = useState(0);
-  const [phoneOtpHint, setPhoneOtpHint] = useState('');
-  const [phoneOtpBusy, setPhoneOtpBusy] = useState(false);
   const [custForm, setCustForm] = useState({ name: '', phone: '', isWhatsappNumber: true, town: '' });
-
-  useEffect(() => {
-    if (phoneOtpCooldown <= 0) return undefined;
-    const id = setInterval(() => {
-      setPhoneOtpCooldown((c) => (c > 0 ? c - 1 : 0));
-    }, 1000);
-    return () => clearInterval(id);
-  }, [phoneOtpCooldown > 0]);
 
   const [openAddMaint, setOpenAddMaint] = useState(false);
   const [maintForm, setMaintForm] = useState({
@@ -276,9 +260,6 @@ export function MoreScreen({ route }) {
   const [branchForm, setBranchForm] = useState({ name: '', town: '', phone: '' });
 
   const closeBizEdit = () => {
-    setPhoneOtp('');
-    setPhoneOtpSent(false);
-    setPhoneOtpHint('');
     setOpenBizEdit(false);
   };
 
@@ -655,9 +636,6 @@ export function MoreScreen({ route }) {
         setDetailCustBooking(null);
         setStaffRolePickerOpen(false);
         setShowStaffPw(false);
-        setPhoneOtp('');
-        setPhoneOtpSent(false);
-        setPhoneOtpHint('');
       };
     }, [])
   );
@@ -3362,9 +3340,6 @@ export function MoreScreen({ route }) {
                         pinCode: business?.pinCode || '',
                         gstin: business?.gstin || '',
                       });
-                      setPhoneOtp('');
-                      setPhoneOtpSent(false);
-                      setPhoneOtpHint('');
                       setOpenBizEdit(true);
                     }}
                     style={[
@@ -3830,123 +3805,8 @@ export function MoreScreen({ route }) {
                 onChangeText={(v) => {
                   const cleaned = sanitizeIndianPhone(v);
                   setBizForm((p) => ({ ...p, phone: cleaned }));
-                  if (cleaned !== (user?.phone || business?.phone || '')) {
-                    setPhoneOtpSent(false);
-                    setPhoneOtp('');
-                    setPhoneOtpHint('');
-                  }
                 }}
               />
-              {isOwner && bizForm.phone.trim() !== String(user?.phone || business?.phone || '').trim() && (
-                <View
-                  style={{
-                    padding: 10,
-                    borderRadius: 10,
-                    backgroundColor: themeMode === 'dark' ? '#1E293B' : '#EFF6FF',
-                    borderWidth: 1,
-                    borderColor: themeColors.primary,
-                    marginBottom: 12,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: themeColors.primary, marginBottom: 6 }}>
-                    Verify New Mobile Number (SMS OTP Required)
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                    <TextInput
-                      style={[
-                        styles.input,
-                        { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text },
-                      ]}
-                      placeholder="6-digit SMS OTP"
-                      placeholderTextColor={themeColors.textMuted}
-                      keyboardType="numeric"
-                      value={phoneOtp}
-                      onChangeText={setPhoneOtp}
-                    />
-                    <TouchableOpacity
-                      disabled={phoneOtpBusy || phoneOtpCooldown > 0}
-                      onPress={async () => {
-                        const cleanNew = sanitizeIndianPhone(bizForm.phone);
-                        if (!isValidIndianPhone(cleanNew)) {
-                          showAlert({ title: 'Invalid Number', message: 'Enter a valid 10-digit Indian mobile number', type: 'error' });
-                          return;
-                        }
-                        setPhoneOtpBusy(true);
-                        try {
-                          const res = await api.post('/auth/phone-change/send-otp', { newPhone: cleanNew });
-                          setPhoneOtpSent(true);
-                          setPhoneOtpCooldown(Number(res.data?.cooldownSeconds || 30));
-                          setPhoneOtpHint(
-                            res.data.demoOtp
-                              ? `Demo SMS OTP: ${res.data.demoOtp}`
-                              : res.data.message || 'Verification OTP sent via SMS'
-                          );
-                        } catch (err) {
-                          const msg = String(err.response?.data?.error || 'Could not send OTP');
-                          const m = msg.match(/wait\s+(\d+)\s*s/i);
-                          if (m) setPhoneOtpCooldown(Number(m[1]));
-                          showAlert({ title: 'OTP Failed', message: msg, type: 'error' });
-                        } finally {
-                          setPhoneOtpBusy(false);
-                        }
-                      }}
-                      style={{
-                        backgroundColor: themeColors.primary,
-                        paddingHorizontal: 12,
-                        paddingVertical: 11,
-                        borderRadius: 10,
-                        opacity: phoneOtpBusy || phoneOtpCooldown > 0 ? 0.6 : 1,
-                      }}
-                    >
-                      <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
-                        {phoneOtpCooldown > 0 ? `${phoneOtpCooldown}s` : phoneOtpSent ? 'Resend' : 'Send OTP'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                  {!!phoneOtpHint && (
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#16A34A', marginTop: 6 }}>
-                      {phoneOtpHint}
-                    </Text>
-                  )}
-                  {phoneOtpSent && (
-                    <TouchableOpacity
-                      disabled={phoneOtpBusy || phoneOtp.trim().length < 4}
-                      onPress={async () => {
-                        setPhoneOtpBusy(true);
-                        try {
-                          const res = await api.post('/auth/phone-change/verify-otp', {
-                            newPhone: sanitizeIndianPhone(bizForm.phone),
-                            otp: phoneOtp.trim(),
-                            isWhatsappNumber: !!bizForm.isWhatsappNumber,
-                          });
-                          if (res.data?.user) setUser(res.data.user);
-                          if (res.data?.business) setBusiness(res.data.business);
-                          setPhoneOtp('');
-                          setPhoneOtpSent(false);
-                          setPhoneOtpHint('');
-                          showAlert({ title: 'Mobile Updated', message: 'Login & company phone number updated!', type: 'success' });
-                        } catch (err) {
-                          showAlert({ title: 'Verification Failed', message: err.response?.data?.error || 'Invalid OTP', type: 'error' });
-                        } finally {
-                          setPhoneOtpBusy(false);
-                        }
-                      }}
-                      style={{
-                        marginTop: 8,
-                        backgroundColor: '#16A34A',
-                        paddingVertical: 10,
-                        borderRadius: 10,
-                        alignItems: 'center',
-                        opacity: phoneOtpBusy || phoneOtp.trim().length < 4 ? 0.6 : 1,
-                      }}
-                    >
-                      <Text style={{ color: '#fff', fontSize: 13, fontWeight: '800' }}>
-                        Verify & Update Phone
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              )}
               {isOwner && (
                 <TouchableOpacity
                   onPress={() => setBizForm((p) => ({ ...p, isWhatsappNumber: !p.isWhatsappNumber }))}
@@ -3973,7 +3833,7 @@ export function MoreScreen({ route }) {
                       This is my WhatsApp number
                     </Text>
                     <Text style={{ fontSize: 11, color: themeColors.textMuted }}>
-                      Contact preference only • OTPs are always sent via SMS
+                      Used for sharing invoice bills on WhatsApp vs SMS
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -4054,14 +3914,6 @@ export function MoreScreen({ route }) {
                   }
                   if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
                     showAlert({ title: 'Invalid Email', message: 'Please enter a valid email address.', type: 'error' });
-                    return;
-                  }
-                  if (isOwner && trimmedPhone !== String(user?.phone || business?.phone || '').trim()) {
-                    showAlert({
-                      title: 'Verify New Phone First',
-                      message: 'Tap "Send OTP" above and verify your new mobile number via SMS OTP before saving.',
-                      type: 'warning',
-                    });
                     return;
                   }
                   setBizSaving(true);
@@ -6312,7 +6164,7 @@ export function MoreScreen({ route }) {
               {staffForm.canLogin !== false && (
                 <>
                   <TextInput
-                    style={inputStyle}
+                    style={[inputStyle, { marginBottom: 4 }]}
                     placeholderTextColor={themeColors.textMuted}
                     placeholder="Email (optional)"
                     keyboardType="email-address"
@@ -6320,6 +6172,9 @@ export function MoreScreen({ route }) {
                     value={staffForm.email}
                     onChangeText={(v) => setStaffForm({ ...staffForm, email: v })}
                   />
+                  <Text style={{ fontSize: 11, color: themeColors.textMuted, marginBottom: 10, marginLeft: 2 }}>
+                    Optional — Add staff&apos;s Gmail to enable Google Login.
+                  </Text>
                   <View style={[inputStyle, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }]}>
                     <TextInput
                       style={{ flex: 1, paddingVertical: 11, fontSize: 15, color: themeColors.text }}

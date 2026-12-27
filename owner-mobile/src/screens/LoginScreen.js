@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ReqStar } from '../components/ReqStar';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  Image,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -20,14 +21,25 @@ import { isValidIndianPhone, sanitizeIndianPhone } from '../utils/format';
 import { colors, shadow } from '../theme';
 import { formatINR } from '../utils/format';
 
+const GOOGLE_WEB_CLIENT_ID = (process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '').trim();
+
+let GoogleSignin = null;
+let googleStatusCodes = null;
+try {
+  const gsi = require('@react-native-google-signin/google-signin');
+  GoogleSignin = gsi.GoogleSignin;
+  googleStatusCodes = gsi.statusCodes;
+} catch {
+  // Native module is only available in custom dev client / standalone Android build
+}
+
 export function LoginScreen() {
-  const { login, register } = useAuth();
-  const { showAlert } = usePopup();
+  const { login, loginWithGoogle, register } = useAuth();
+  const { showAlert, showConfirm } = usePopup();
   const [mode, setMode] = useState('login');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
-  const [showForgotPw, setShowForgotPw] = useState(false);
   const [showRegPw, setShowRegPw] = useState(false);
   const [showRegConfirmPw, setShowRegConfirmPw] = useState(false);
   const [plans, setPlans] = useState([]);
@@ -38,100 +50,136 @@ export function LoginScreen() {
     phone: '',
     email: '',
     isWhatsappNumber: true,
-    otp: '',
     town: 'Marthandam',
     planId: '',
     useFreeTrial: true,
     password: '',
     confirmPassword: '',
   });
-  const [regOtpHint, setRegOtpHint] = useState('');
+  const [googleIdToken, setGoogleIdToken] = useState('');
+  const [googleProfile, setGoogleProfile] = useState(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [regBillingCycle, setRegBillingCycle] = useState('monthly'); // 'monthly' | 'annual'
   const [regRzpOrder, setRegRzpOrder] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [otpSending, setOtpSending] = useState(false);
-  const [forgotSending, setForgotSending] = useState(false);
-  const [forgotResetting, setForgotResetting] = useState(false);
-  const [forgotOpen, setForgotOpen] = useState(false);
-  const [forgotStep, setForgotStep] = useState(1);
-  const [forgotPhone, setForgotPhone] = useState('');
-  const [forgotOtp, setForgotOtp] = useState('');
-  const [forgotNewPass, setForgotNewPass] = useState('');
-  const [forgotHint, setForgotHint] = useState('');
-  const [regOtpCooldown, setRegOtpCooldown] = useState(0);
-  const [forgotOtpCooldown, setForgotOtpCooldown] = useState(0);
 
   useEffect(() => {
-    if (regOtpCooldown <= 0 && forgotOtpCooldown <= 0) return undefined;
-    const id = setInterval(() => {
-      setRegOtpCooldown((c) => (c > 0 ? c - 1 : 0));
-      setForgotOtpCooldown((c) => (c > 0 ? c - 1 : 0));
-    }, 1000);
-    return () => clearInterval(id);
-  }, [regOtpCooldown > 0, forgotOtpCooldown > 0]);
-
-  const parseCooldownFromErr = (err) => {
-    const msg = String(err?.response?.data?.error || '');
-    const m = msg.match(/wait\s+(\d+)\s*s/i);
-    return m ? Number(m[1]) : 0;
-  };
-
-  const closeForgotModal = () => {
-    setForgotOpen(false);
-    setForgotStep(1);
-    setForgotOtp('');
-    setForgotNewPass('');
-    setShowForgotPw(false);
-    setForgotHint('');
-  };
-
-  const handleSendOtp = async () => {
-    if (forgotSending || forgotOtpCooldown > 0) return;
-    if (!forgotPhone.trim()) {
-      showAlert({ title: 'Required', message: 'Enter your registered mobile number or email', type: 'error' });
-      return;
+    if (GoogleSignin && GOOGLE_WEB_CLIENT_ID) {
+      try {
+        GoogleSignin.configure({
+          webClientId: GOOGLE_WEB_CLIENT_ID,
+          scopes: ['profile', 'email'],
+        });
+      } catch {
+        // Ignore configure error until user taps button
+      }
     }
-    setForgotSending(true);
-    try {
-      const res = await api.post('/auth/forgot-password', { phoneOrEmail: forgotPhone.trim() });
-      setForgotStep(2);
-      setForgotOtpCooldown(Number(res.data?.cooldownSeconds || 30));
-      setForgotHint(
-        res.data.demoOtp
-          ? `OTP: ${res.data.demoOtp} (valid 10 mins)`
-          : res.data.message || 'OTP sent to your registered contact'
-      );
-    } catch (err) {
-      const wait = parseCooldownFromErr(err);
-      if (wait > 0) setForgotOtpCooldown(wait);
-      showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not send OTP', type: 'error' });
-    } finally {
-      setForgotSending(false);
+  }, []);
+
+  const clearGoogleState = () => {
+    setGoogleIdToken('');
+    setGoogleProfile(null);
+    if (GoogleSignin) {
+      GoogleSignin.signOut().catch(() => {});
     }
   };
 
-  const handleResetPassword = async () => {
-    if (forgotResetting) return;
-    if (!forgotOtp.trim() || forgotNewPass.length < 6) {
-      showAlert({ title: 'Invalid Input', message: 'Enter the 6-digit OTP and a password (min 6 chars)', type: 'error' });
-      return;
-    }
-    setForgotResetting(true);
-    try {
-      await api.post('/auth/reset-password', {
-        phoneOrEmail: forgotPhone.trim(),
-        otp: forgotOtp.trim(),
-        newPassword: forgotNewPass,
+  const handleGoogleAuth = async () => {
+    if (googleLoading || loading) return;
+    if (!GoogleSignin) {
+      showAlert({
+        title: 'Rebuild Required',
+        message: 'Google Sign-In requires a fresh Android build after installing the native package. Run npm run android:install or build a new APK.',
+        type: 'warning',
       });
-      closeForgotModal();
-      setPhone(forgotPhone.trim());
-      setPassword('');
-      setErrors((prev) => ({ ...prev, loginPhone: '', loginPassword: '' }));
-      showAlert({ title: 'Password Reset', message: 'Your password has been updated. Please sign in.', type: 'success' });
+      return;
+    }
+    if (!GOOGLE_WEB_CLIENT_ID) {
+      showAlert({
+        title: 'Google Setup Pending',
+        message: 'Add EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID in owner-mobile/.env and rebuild to enable Google Sign-In.',
+        type: 'warning',
+      });
+      return;
+    }
+    setGoogleLoading(true);
+    try {
+      GoogleSignin.configure({
+        webClientId: GOOGLE_WEB_CLIENT_ID,
+        scopes: ['profile', 'email'],
+      });
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      await GoogleSignin.signOut().catch(() => {});
+      const signInRes = await GoogleSignin.signIn();
+      if (signInRes?.type === 'cancelled') return;
+      const idToken = signInRes?.data?.idToken || '';
+      if (!idToken) {
+        showAlert({
+          title: 'Google Sign-In Failed',
+          message: 'Could not get Google ID token. Check that your Web Client ID and Android SHA-1 are configured in Google Cloud Console.',
+          type: 'error',
+        });
+        return;
+      }
+      const authRes = await loginWithGoogle(idToken);
+      if (authRes?.needsBusiness) {
+        const gp = authRes.googleProfile || {
+          name: signInRes?.data?.user?.name || '',
+          email: signInRes?.data?.user?.email || '',
+        };
+        const openRegisterWithGoogle = () => {
+          setGoogleIdToken(idToken);
+          setGoogleProfile(gp);
+          setErrors({});
+          setReg((prev) => ({
+            ...prev,
+            ownerName: prev.ownerName || gp.name || '',
+            email: gp.email || '',
+            password: '',
+            confirmPassword: '',
+          }));
+          setMode('register');
+        };
+        if (mode === 'login') {
+          if (GoogleSignin) {
+            GoogleSignin.signOut().catch(() => {});
+          }
+          showConfirm({
+            title: 'No Account Found',
+            message: `No owner or staff account is linked to ${gp.email}.\n\nStaff member? Ask your owner to link this Gmail in Team & Staff, or sign in with your Mobile + Password.\n\nNew business owner? Tap "Register Business" to continue.`,
+            confirmText: 'Register Business',
+            cancelText: 'Back to Sign In',
+            onConfirm: openRegisterWithGoogle,
+          });
+        } else {
+          openRegisterWithGoogle();
+          showAlert({
+            title: 'One Quick Step',
+            message: 'Google verified! Enter your Business Name and Mobile Number to finish creating your account.',
+            type: 'info',
+          });
+        }
+      }
     } catch (err) {
-      showAlert({ title: 'Reset Failed', message: err.response?.data?.error || 'Could not reset password', type: 'error' });
+      const code = err?.code || '';
+      if (code === googleStatusCodes?.SIGN_IN_CANCELLED || code === googleStatusCodes?.IN_PROGRESS) {
+        return;
+      }
+      if (code === googleStatusCodes?.PLAY_SERVICES_NOT_AVAILABLE) {
+        showAlert({
+          title: 'Play Services Unavailable',
+          message: 'Please update Google Play Services on this device and try again.',
+          type: 'error',
+        });
+        return;
+      }
+      showAlert({
+        title: 'Google Sign-In Failed',
+        message: err?.response?.data?.error || err?.message || 'Could not sign in with Google',
+        type: 'error',
+      });
     } finally {
-      setForgotResetting(false);
+      setGoogleLoading(false);
     }
   };
 
@@ -177,13 +225,15 @@ export function LoginScreen() {
     if (reg.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reg.email.trim())) {
       errs.email = 'Enter a valid email address';
     }
-    if (!reg.password || reg.password.length < 6) {
-      errs.password = 'Password is compulsory (minimum 6 characters)';
-    }
-    if (!reg.confirmPassword) {
-      errs.confirmPassword = 'Please confirm your password';
-    } else if (reg.password !== reg.confirmPassword) {
-      errs.confirmPassword = 'Passwords do not match — please re-enter';
+    if (!googleIdToken) {
+      if (!reg.password || reg.password.length < 6) {
+        errs.password = 'Password is compulsory (minimum 6 characters)';
+      }
+      if (!reg.confirmPassword) {
+        errs.confirmPassword = 'Please confirm your password';
+      } else if (reg.password !== reg.confirmPassword) {
+        errs.confirmPassword = 'Passwords do not match — please re-enter';
+      }
     }
     setErrors(errs);
     return Object.keys(errs).length === 0;
@@ -205,42 +255,9 @@ export function LoginScreen() {
     }
   };
 
-  const handleSendRegOtp = async () => {
-    if (otpSending || regOtpCooldown > 0) return;
-    if (!isValidIndianPhone(reg.phone)) {
-      setErrors((prev) => ({ ...prev, phone: 'Enter a valid 10-digit Indian mobile number (starts with 6-9)' }));
-      return;
-    }
-    setOtpSending(true);
-    try {
-      const res = await api.post('/auth/otp/send', {
-        phone: reg.phone.trim(),
-        channel: 'sms',
-        purpose: 'register',
-      });
-      setRegOtpCooldown(Number(res.data?.cooldownSeconds || 30));
-      setRegOtpHint(
-        res.data.demoOtp
-          ? `Demo SMS OTP: ${res.data.demoOtp}`
-          : res.data.message
-      );
-    } catch (err) {
-      const wait = parseCooldownFromErr(err);
-      if (wait > 0) setRegOtpCooldown(wait);
-      showAlert({ title: 'OTP Failed', message: err.response?.data?.error || 'Could not send OTP', type: 'error' });
-    } finally {
-      setOtpSending(false);
-    }
-  };
-
   const handleRegister = async () => {
     if (!validateRegister()) return;
     const isPaid = selectedPlan && selectedPlan.monthlyPricePaise > 0 && !reg.useFreeTrial;
-    if (isPaid && (!reg.otp || reg.otp.trim().length < 4)) {
-      setErrors((prev) => ({ ...prev, regOtp: 'Please tap Send OTP and enter the 6-digit OTP before paying' }));
-      showAlert({ title: 'OTP Required', message: 'Verify your mobile number with OTP before paying.', type: 'error' });
-      return;
-    }
     setLoading(true);
     try {
       if (isPaid) {
@@ -248,13 +265,17 @@ export function LoginScreen() {
           planId: selectedPlan._id,
           billingCycle: regBillingCycle,
           phone: reg.phone.trim(),
-          otp: reg.otp.trim(),
         });
         setRegRzpOrder({ ...orderRes.data, method: 'upi' });
         return;
       }
       const { confirmPassword, ...payload } = reg;
-      await register({ ...payload, email: reg.email.trim(), billingCycle: 'trial' });
+      await register({
+        ...payload,
+        email: reg.email.trim(),
+        ...(googleIdToken ? { googleIdToken, password: '' } : {}),
+        billingCycle: 'trial',
+      });
     } catch (err) {
       showAlert({
         title: 'Registration Failed',
@@ -283,6 +304,7 @@ export function LoginScreen() {
       await register({
         ...payload,
         email: reg.email.trim(),
+        ...(googleIdToken ? { googleIdToken, password: '' } : {}),
         useFreeTrial: false,
         billingCycle: regBillingCycle,
         razorpayOrderId: regRzpOrder.orderId,
@@ -324,6 +346,7 @@ export function LoginScreen() {
                 setShowLoginPw(false);
                 setShowRegPw(false);
                 setShowRegConfirmPw(false);
+                clearGoogleState();
                 setMode('login');
               }}
             >
@@ -381,26 +404,76 @@ export function LoginScreen() {
               </View>
               {errors.loginPassword && <Text style={styles.errorText}>{errors.loginPassword}</Text>}
 
-              <TouchableOpacity style={styles.btn} onPress={handleLogin} disabled={loading}>
+              <TouchableOpacity style={styles.btn} onPress={handleLogin} disabled={loading || googleLoading}>
                 <Text style={styles.btnText}>{loading ? 'Signing in...' : 'Sign In'}</Text>
               </TouchableOpacity>
 
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginVertical: 14, gap: 10 }}>
+                <View style={{ flex: 1, height: 1, backgroundColor: '#E2E8F0' }} />
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#94A3B8' }}>OR</Text>
+                <View style={{ flex: 1, height: 1, backgroundColor: '#E2E8F0' }} />
+              </View>
+
               <TouchableOpacity
-                onPress={() => {
-                  setForgotPhone(phone);
-                  setForgotStep(1);
-                  setForgotOtp('');
-                  setForgotNewPass('');
-                  setShowForgotPw(false);
-                  setForgotHint('');
-                  setForgotOpen(true);
+                onPress={handleGoogleAuth}
+                disabled={googleLoading || loading}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  borderWidth: 1,
+                  borderColor: '#CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: 12,
+                  paddingVertical: 13,
+                  opacity: googleLoading || loading ? 0.6 : 1,
                 }}
+              >
+                <Image
+                  source={require('../../assets/google-g.png')}
+                  style={{ width: 20, height: 20 }}
+                  resizeMode="contain"
+                />
+                <Text style={{ color: '#0F172A', fontWeight: '700', fontSize: 14 }}>
+                  {googleLoading ? 'Connecting Google...' : 'Continue with Google'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() =>
+                  showAlert({
+                    title: 'Reset Password',
+                    message: 'If your account uses Gmail, tap "Continue with Google" above to sign in directly. Otherwise, contact RentFlow support to reset your password.',
+                    type: 'info',
+                  })
+                }
                 style={{ alignItems: 'center', marginTop: 12 }}
               >
                 <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>
                   Forgot Password?
                 </Text>
               </TouchableOpacity>
+
+              <View
+                style={{
+                  marginTop: 12,
+                  backgroundColor: '#F8FAFC',
+                  borderWidth: 1,
+                  borderColor: '#E2E8F0',
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  flexDirection: 'row',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                }}
+              >
+                <Ionicons name="information-circle-outline" size={16} color="#64748B" style={{ marginTop: 1 }} />
+                <Text style={{ flex: 1, fontSize: 11.5, color: '#475569', lineHeight: 16 }}>
+                  Staff member? Sign in using the mobile number and password provided by your owner. If your owner has linked your Gmail, you can also use Google Login.
+                </Text>
+              </View>
 
               <TouchableOpacity
                 style={styles.demoBtn}
@@ -415,6 +488,76 @@ export function LoginScreen() {
             </>
           ) : (
             <>
+              {googleProfile ? (
+                <View
+                  style={{
+                    backgroundColor: '#F0FDF4',
+                    borderWidth: 1,
+                    borderColor: '#86EFAC',
+                    borderRadius: 12,
+                    padding: 10,
+                    marginBottom: 12,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <Ionicons name="checkmark-circle" size={22} color="#16A34A" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#166534' }}>
+                        Verified with Google
+                      </Text>
+                      <Text style={{ fontSize: 11, color: '#15803D' }} numberOfLines={1}>
+                        {googleProfile.email}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => {
+                        clearGoogleState();
+                        setReg((prev) => ({ ...prev, email: '' }));
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>Change</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={{ fontSize: 11, color: '#166534', marginTop: 6 }}>
+                    Staff member? Go back to Sign In and use your Mobile + Password.
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    onPress={handleGoogleAuth}
+                    disabled={googleLoading || loading}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 10,
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 12,
+                      paddingVertical: 12,
+                      marginBottom: 10,
+                      opacity: googleLoading || loading ? 0.6 : 1,
+                    }}
+                  >
+                    <Image
+                      source={require('../../assets/google-g.png')}
+                      style={{ width: 20, height: 20 }}
+                      resizeMode="contain"
+                    />
+                    <Text style={{ color: '#0F172A', fontWeight: '700', fontSize: 14 }}>
+                      {googleLoading ? 'Connecting Google...' : 'Sign up faster with Google'}
+                    </Text>
+                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10, gap: 10 }}>
+                    <View style={{ flex: 1, height: 1, backgroundColor: '#E2E8F0' }} />
+                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#94A3B8' }}>OR ENTER DETAILS</Text>
+                    <View style={{ flex: 1, height: 1, backgroundColor: '#E2E8F0' }} />
+                  </View>
+                </>
+              )}
+
               <Text style={styles.label}>Owner Name<ReqStar /></Text>
               <TextInput
                 style={[styles.input, errors.ownerName && styles.inputError]}
@@ -448,10 +591,8 @@ export function LoginScreen() {
                 value={reg.phone}
                 onChangeText={(v) => {
                   const nextPhone = sanitizeIndianPhone(v);
-                  const changed = nextPhone !== reg.phone;
-                  setErrors((prev) => ({ ...prev, phone: '', ...(changed ? { regOtp: '' } : {}) }));
-                  setReg((prev) => ({ ...prev, phone: nextPhone, ...(changed ? { otp: '' } : {}) }));
-                  if (changed) setRegOtpHint('');
+                  setErrors((prev) => ({ ...prev, phone: '' }));
+                  setReg((prev) => ({ ...prev, phone: nextPhone }));
                 }}
               />
               {errors.phone && <Text style={styles.errorText}>{errors.phone}</Text>}
@@ -482,59 +623,29 @@ export function LoginScreen() {
                   </Text>
                   <Text style={{ fontSize: 11, color: '#64748B' }}>
                     {reg.isWhatsappNumber
-                      ? 'Saved as WhatsApp contact • OTP is sent via SMS'
-                      : 'No WhatsApp on this number • OTP is sent via SMS'}
+                      ? 'Invoices can be shared via WhatsApp'
+                      : 'Invoices will use SMS sharing instead'}
                   </Text>
                 </View>
               </TouchableOpacity>
 
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                <TextInput
-                  style={[styles.input, { flex: 1, marginBottom: 0 }, errors.regOtp && styles.inputError]}
-                  placeholder={selectedPlan?.monthlyPricePaise > 0 && !reg.useFreeTrial ? '6-digit OTP * (required to pay)' : '6-digit OTP (optional in demo)'}
-                  keyboardType="numeric"
-                  value={reg.otp}
-                  onChangeText={(v) => {
-                    setErrors({ ...errors, regOtp: '' });
-                    setReg({ ...reg, otp: v });
-                  }}
-                />
-                <TouchableOpacity
-                  onPress={handleSendRegOtp}
-                  disabled={regOtpCooldown > 0 || otpSending}
-                  style={{
-                    backgroundColor: colors.primary,
-                    paddingHorizontal: 14,
-                    paddingVertical: 12,
-                    borderRadius: 10,
-                    opacity: regOtpCooldown > 0 || otpSending ? 0.6 : 1,
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>
-                    {otpSending ? 'Sending...' : regOtpCooldown > 0 ? `${regOtpCooldown}s` : regOtpHint ? 'Resend OTP' : 'Send OTP'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-              {!!regOtpHint && (
-                <Text style={{ color: '#16A34A', fontSize: 12, fontWeight: '700', marginBottom: 8 }}>
-                  {regOtpHint}
-                </Text>
+              {!googleProfile && (
+                <>
+                  <Text style={styles.label}>Email (Optional)</Text>
+                  <TextInput
+                    style={[styles.input, errors.email && styles.inputError]}
+                    placeholder="e.g. owner@business.com (optional)"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    value={reg.email}
+                    onChangeText={(v) => {
+                      setErrors((prev) => ({ ...prev, email: '' }));
+                      setReg((prev) => ({ ...prev, email: v }));
+                    }}
+                  />
+                  {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
+                </>
               )}
-              {!!errors.regOtp && <Text style={styles.errorText}>{errors.regOtp}</Text>}
-
-              <Text style={styles.label}>Email (Optional)</Text>
-              <TextInput
-                style={[styles.input, errors.email && styles.inputError]}
-                placeholder="e.g. owner@business.com (optional)"
-                keyboardType="email-address"
-                autoCapitalize="none"
-                value={reg.email}
-                onChangeText={(v) => {
-                  setErrors((prev) => ({ ...prev, email: '' }));
-                  setReg((prev) => ({ ...prev, email: v }));
-                }}
-              />
-              {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
 
               <Text style={styles.label}>Town / Area</Text>
               <TextInput
@@ -634,54 +745,58 @@ export function LoginScreen() {
                 ))}
               </View>
 
-              <Text style={styles.label}>Password<ReqStar /></Text>
-              <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.password && styles.inputError]}>
-                <TextInput
-                  style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
-                  placeholder="Minimum 6 characters"
-                  placeholderTextColor="#94A3B8"
-                  autoComplete="off"
-                  importantForAutofill="no"
-                  secureTextEntry={!showRegPw}
-                  value={reg.password}
-                  onChangeText={(v) => {
-                    setErrors({ ...errors, password: '' });
-                    setReg({ ...reg, password: v });
-                  }}
-                />
-                <TouchableOpacity onPress={() => setShowRegPw((v) => !v)} style={{ padding: 6 }}>
-                  <Ionicons name={showRegPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
-                </TouchableOpacity>
-              </View>
-              {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
+              {!googleProfile && (
+                <>
+                  <Text style={styles.label}>Password<ReqStar /></Text>
+                  <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.password && styles.inputError]}>
+                    <TextInput
+                      style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
+                      placeholder="Minimum 6 characters"
+                      placeholderTextColor="#94A3B8"
+                      autoComplete="off"
+                      importantForAutofill="no"
+                      secureTextEntry={!showRegPw}
+                      value={reg.password}
+                      onChangeText={(v) => {
+                        setErrors({ ...errors, password: '' });
+                        setReg({ ...reg, password: v });
+                      }}
+                    />
+                    <TouchableOpacity onPress={() => setShowRegPw((v) => !v)} style={{ padding: 6 }}>
+                      <Ionicons name={showRegPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
+                    </TouchableOpacity>
+                  </View>
+                  {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
 
-              <Text style={styles.label}>Confirm Password<ReqStar /></Text>
-              <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.confirmPassword && styles.inputError]}>
-                <TextInput
-                  style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
-                  placeholder="Re-enter password"
-                  placeholderTextColor="#94A3B8"
-                  autoComplete="off"
-                  importantForAutofill="no"
-                  secureTextEntry={!showRegConfirmPw}
-                  value={reg.confirmPassword}
-                  onChangeText={(v) => {
-                    setErrors({ ...errors, confirmPassword: '' });
-                    setReg({ ...reg, confirmPassword: v });
-                  }}
-                />
-                <TouchableOpacity onPress={() => setShowRegConfirmPw((v) => !v)} style={{ padding: 6 }}>
-                  <Ionicons name={showRegConfirmPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
-                </TouchableOpacity>
-              </View>
-              {errors.confirmPassword && <Text style={styles.errorText}>{errors.confirmPassword}</Text>}
+                  <Text style={styles.label}>Confirm Password<ReqStar /></Text>
+                  <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.confirmPassword && styles.inputError]}>
+                    <TextInput
+                      style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
+                      placeholder="Re-enter password"
+                      placeholderTextColor="#94A3B8"
+                      autoComplete="off"
+                      importantForAutofill="no"
+                      secureTextEntry={!showRegConfirmPw}
+                      value={reg.confirmPassword}
+                      onChangeText={(v) => {
+                        setErrors({ ...errors, confirmPassword: '' });
+                        setReg({ ...reg, confirmPassword: v });
+                      }}
+                    />
+                    <TouchableOpacity onPress={() => setShowRegConfirmPw((v) => !v)} style={{ padding: 6 }}>
+                      <Ionicons name={showRegConfirmPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
+                    </TouchableOpacity>
+                  </View>
+                  {errors.confirmPassword && <Text style={styles.errorText}>{errors.confirmPassword}</Text>}
+                </>
+              )}
 
-              <TouchableOpacity style={styles.btn} onPress={handleRegister} disabled={loading}>
+              <TouchableOpacity style={styles.btn} onPress={handleRegister} disabled={loading || googleLoading}>
                 <Text style={styles.btnText}>
                   {loading
                     ? 'Please wait...'
                     : selectedPlan?.monthlyPricePaise === 0 || reg.useFreeTrial
-                    ? 'Start Free Trial'
+                    ? googleProfile ? 'Create Business & Start Trial' : 'Start Free Trial'
                     : `Pay ${formatINR(regBillingCycle === 'annual' ? selectedPlan?.annualPricePaise : selectedPlan?.monthlyPricePaise)} & Register`}
                 </Text>
               </TouchableOpacity>
@@ -805,91 +920,6 @@ export function LoginScreen() {
               )}
             </View>
           )}
-        </View>
-      </Modal>
-
-      <Modal visible={forgotOpen} transparent animationType="fade" onRequestClose={closeForgotModal}>
-        <View style={styles.dropdownOverlay}>
-          <View style={styles.dropdownModal}>
-            <Text style={styles.dropdownModalTitle}>Reset Password</Text>
-            {!!forgotHint && (
-              <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 12, marginBottom: 10 }}>
-                {forgotHint}
-              </Text>
-            )}
-            <Text style={styles.label}>Mobile Number or Email<ReqStar /></Text>
-            <TextInput
-              style={styles.input}
-              placeholder="10-digit mobile or email"
-              autoCapitalize="none"
-              editable={forgotStep === 1}
-              value={forgotPhone}
-              onChangeText={setForgotPhone}
-            />
-            {forgotStep === 2 && (
-              <>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <Text style={[styles.label, { marginBottom: 0 }]}>6-Digit OTP<ReqStar /></Text>
-                  <TouchableOpacity
-                    disabled={forgotOtpCooldown > 0 || forgotSending}
-                    onPress={handleSendOtp}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: forgotOtpCooldown > 0 || forgotSending ? '#94A3B8' : colors.primary }}>
-                      {forgotSending ? 'Sending...' : forgotOtpCooldown > 0 ? `Resend in ${forgotOtpCooldown}s` : 'Resend OTP'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Enter OTP"
-                  keyboardType="numeric"
-                  value={forgotOtp}
-                  onChangeText={setForgotOtp}
-                />
-                <Text style={styles.label}>New Password<ReqStar /></Text>
-                <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }]}>
-                  <TextInput
-                    style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
-                    placeholder="Min 6 characters"
-                    placeholderTextColor="#94A3B8"
-                    secureTextEntry={!showForgotPw}
-                    value={forgotNewPass}
-                    onChangeText={setForgotNewPass}
-                  />
-                  <TouchableOpacity onPress={() => setShowForgotPw((v) => !v)} style={{ padding: 6 }}>
-                    <Ionicons name={showForgotPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
-                  </TouchableOpacity>
-                </View>
-              </>
-            )}
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
-              <TouchableOpacity
-                style={[styles.demoBtn, { flex: 1, marginTop: 0 }]}
-                onPress={closeForgotModal}
-              >
-                <Text style={styles.demoText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                disabled={forgotStep === 1 ? (forgotSending || forgotOtpCooldown > 0) : forgotResetting}
-                style={[
-                  styles.btn,
-                  {
-                    flex: 1,
-                    marginTop: 0,
-                    paddingVertical: 12,
-                    opacity: (forgotStep === 1 ? (forgotSending || forgotOtpCooldown > 0) : forgotResetting) ? 0.6 : 1,
-                  },
-                ]}
-                onPress={forgotStep === 1 ? handleSendOtp : handleResetPassword}
-              >
-                <Text style={styles.btnText}>
-                  {forgotStep === 1
-                    ? (forgotSending ? 'Sending...' : forgotOtpCooldown > 0 ? `${forgotOtpCooldown}s` : 'Send OTP')
-                    : (forgotResetting ? 'Resetting...' : 'Reset')}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </View>
         </View>
       </Modal>
     </KeyboardAvoidingView>

@@ -102,12 +102,29 @@ export function BusinessesPage() {
   const [equipDeleteTarget, setEquipDeleteTarget] = useState(null);
   const [equipDeleteError, setEquipDeleteError] = useState('');
   const [openAddStaff, setOpenAddStaff] = useState(false);
+  const [editingStaffId, setEditingStaffId] = useState(null);
+  const [staffDeleteTarget, setStaffDeleteTarget] = useState(null);
+  const [editingEquipId, setEditingEquipId] = useState(null);
+  const [branchModalOpen, setBranchModalOpen] = useState(false);
+  const [branchErr, setBranchErr] = useState('');
+  const [branchDeleteTarget, setBranchDeleteTarget] = useState(null);
+  const [branchForm, setBranchForm] = useState({
+    _editId: null,
+    name: '',
+    phone: '',
+    town: '',
+    district: '',
+    address: '',
+    isMain: false,
+  });
   const [bizStaffForm, setBizStaffForm] = useState({
     name: '',
     phone: '',
     email: '',
     password: '',
     roleKey: 'staff',
+    roleIds: [],
+    status: 'active',
     canLogin: true,
     excludeFromBookingStaff: false,
   });
@@ -146,6 +163,7 @@ export function BusinessesPage() {
 
   const handleOpenAddEquip = () => {
     const defaultCat = detailsData?.business?.primaryCategorySlug || categories[0]?.slug || '';
+    setEditingEquipId(null);
     setEquipForm({
       categorySlug: defaultCat,
       subcategorySlug: '',
@@ -159,11 +177,45 @@ export function BusinessesPage() {
     setOpenAddEquip(true);
   };
 
+  const handleOpenEditEquip = (eq) => {
+    setEditingEquipId(eq._id);
+    const attrs = { ...(eq.attributes || {}) };
+    if (!attrs.equipmentName && eq.name) attrs.equipmentName = eq.name;
+    if (!attrs.dailyRate && eq.rates?.dailyPaise > 0) attrs.dailyRate = String(Math.round(eq.rates.dailyPaise / 100));
+    if (!attrs.hourlyRate && eq.rates?.hourlyPaise > 0) attrs.hourlyRate = String(Math.round(eq.rates.hourlyPaise / 100));
+    if (!attrs.weeklyRate && eq.rates?.weeklyPaise > 0) attrs.weeklyRate = String(Math.round(eq.rates.weeklyPaise / 100));
+    if (!attrs.monthlyRate && eq.rates?.monthlyPaise > 0) attrs.monthlyRate = String(Math.round(eq.rates.monthlyPaise / 100));
+    if (!attrs.customRate && eq.rates?.customPaise > 0) attrs.customRate = String(Math.round(eq.rates.customPaise / 100));
+    setEquipForm({
+      categorySlug: eq.categorySlug,
+      subcategorySlug: eq.subcategorySlug || '',
+      branchId: eq.branchId?._id || eq.branchId || '',
+      defaultUnit: eq.defaultUnit || 'day',
+      attributes: attrs,
+      customFields: Array.isArray(eq.customFields) ? eq.customFields.map((f) => ({ ...f })) : [],
+    });
+    setNewCustomField({ label: '', value: '' });
+    setEquipError('');
+    setEquipSuccess('');
+    setOpenAddEquip(true);
+  };
+
   const handleAddBusinessEquipment = async (e, keepOpen = false) => {
     e?.preventDefault?.();
     setEquipError('');
     setEquipSuccess('');
     try {
+      if (editingEquipId) {
+        await adminApi.patch(
+          `/admin/businesses/${detailsData.business._id}/equipment/${editingEquipId}`,
+          equipForm
+        );
+        await refreshDetails(detailsData.business._id);
+        load();
+        setEditingEquipId(null);
+        setOpenAddEquip(false);
+        return;
+      }
       await adminApi.post(`/admin/businesses/${detailsData.business._id}/equipment`, equipForm);
       await refreshDetails(detailsData.business._id);
       load();
@@ -242,28 +294,90 @@ export function BusinessesPage() {
     }
   };
 
-  const handleAddBusinessStaff = async (e) => {
+  const isValidIndianPhone = (val) => {
+    let digits = String(val || '').replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+    return /^[6-9]\d{9}$/.test(digits);
+  };
+
+  const handleSaveBranch = async (e) => {
     e.preventDefault();
-    setBizStaffError('');
-    if (!bizStaffForm.name.trim() || !bizStaffForm.phone.trim() || bizStaffForm.password.length < 6) {
-      setBizStaffError('Name, valid phone, and password (min 6 chars) are required');
+    setBranchErr('');
+    if (!branchForm.name.trim() || branchForm.name.trim().length < 2) {
+      setBranchErr('Branch name is required (min 2 chars)');
+      return;
+    }
+    if (branchForm.phone.trim() && !isValidIndianPhone(branchForm.phone)) {
+      setBranchErr('Enter a valid 10-digit Indian mobile number (starts with 6-9)');
       return;
     }
     try {
-      await adminApi.post(`/admin/businesses/${detailsData.business._id}/staff`, bizStaffForm);
+      const payload = {
+        name: branchForm.name.trim(),
+        phone: branchForm.phone.trim(),
+        town: branchForm.town.trim(),
+        district: branchForm.district.trim(),
+        address: branchForm.address.trim(),
+        isMain: !!branchForm.isMain,
+      };
+      if (branchForm._editId) {
+        await adminApi.patch(`/admin/businesses/${detailsData.business._id}/branches/${branchForm._editId}`, payload);
+      } else {
+        await adminApi.post(`/admin/businesses/${detailsData.business._id}/branches`, payload);
+      }
+      setBranchModalOpen(false);
+      await refreshDetails(detailsData.business._id);
+    } catch (err) {
+      setBranchErr(err.response?.data?.error || 'Could not save branch');
+    }
+  };
+
+  const handleAddBusinessStaff = async (e) => {
+    e.preventDefault();
+    setBizStaffError('');
+    if (!bizStaffForm.name.trim() || !isValidIndianPhone(bizStaffForm.phone)) {
+      setBizStaffError('Name and valid 10-digit Indian phone (starts with 6-9) are required');
+      return;
+    }
+    if (!editingStaffId && bizStaffForm.password.length < 6) {
+      setBizStaffError('Password (min 6 chars) is required for new staff');
+      return;
+    }
+    if (editingStaffId && bizStaffForm.password && bizStaffForm.password.length < 6) {
+      setBizStaffError('New password must be at least 6 characters');
+      return;
+    }
+    try {
+      if (editingStaffId) {
+        await adminApi.patch(`/admin/businesses/${detailsData.business._id}/staff/${editingStaffId}`, {
+          name: bizStaffForm.name.trim(),
+          phone: bizStaffForm.phone.trim(),
+          email: bizStaffForm.email.trim(),
+          ...(bizStaffForm.password ? { password: bizStaffForm.password } : {}),
+          canLogin: bizStaffForm.canLogin !== false,
+          excludeFromBookingStaff: !!bizStaffForm.excludeFromBookingStaff,
+          status: bizStaffForm.status || 'active',
+          roleIds: bizStaffForm.roleIds || [],
+        });
+      } else {
+        await adminApi.post(`/admin/businesses/${detailsData.business._id}/staff`, bizStaffForm);
+      }
       setOpenAddStaff(false);
+      setEditingStaffId(null);
       setBizStaffForm({
         name: '',
         phone: '',
         email: '',
         password: '',
         roleKey: 'staff',
+        roleIds: [],
+        status: 'active',
         canLogin: true,
         excludeFromBookingStaff: false,
       });
       await refreshDetails(detailsData.business._id);
     } catch (err) {
-      setBizStaffError(err.response?.data?.error || 'Failed to add staff');
+      setBizStaffError(err.response?.data?.error || 'Failed to save staff');
     }
   };
 
@@ -272,7 +386,7 @@ export function BusinessesPage() {
     const errs = {};
     if (!createForm.businessName.trim()) errs.businessName = 'Business name is compulsory';
     if (!createForm.ownerName.trim()) errs.ownerName = 'Owner name is compulsory';
-    if (!createForm.phone.trim() || createForm.phone.trim().length < 8) errs.phone = 'Valid mobile number is compulsory';
+    if (!isValidIndianPhone(createForm.phone)) errs.phone = 'Enter valid 10-digit Indian mobile (starts with 6-9)';
     if (!createForm.password.trim() || createForm.password.trim().length < 6) errs.password = 'App password (min 6 chars) is compulsory';
     setCreateErrors(errs);
     if (Object.keys(errs).length) return;
@@ -343,12 +457,14 @@ export function BusinessesPage() {
     e.preventDefault();
     const errs = {};
     if (!editTarget?.name?.trim()) errs.name = 'Business name is compulsory';
-    if (!editTarget?.phone?.trim()) errs.phone = 'Mobile number is compulsory';
+    if (!isValidIndianPhone(editTarget?.phone)) errs.phone = 'Enter valid 10-digit Indian mobile (starts with 6-9)';
     setEditErrors(errs);
     if (Object.keys(errs).length) return;
     await adminApi.patch(`/admin/businesses/${editTarget._id}`, {
       name: editTarget.name,
       phone: editTarget.phone,
+      email: editTarget.email || '',
+      gstin: (editTarget.gstin || '').toUpperCase(),
       town: editTarget.town,
       district: editTarget.district,
       primaryCategorySlug: editTarget.primaryCategorySlug,
@@ -657,6 +773,22 @@ export function BusinessesPage() {
               </Grid>
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
+                  fullWidth
+                  label="Email (Optional)"
+                  value={editTarget?.email || ''}
+                  onChange={(e) => setEditTarget({ ...editTarget, email: e.target.value })}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <TextField
+                  fullWidth
+                  label="GSTIN (Optional)"
+                  value={editTarget?.gstin || ''}
+                  onChange={(e) => setEditTarget({ ...editTarget, gstin: e.target.value.toUpperCase() })}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <TextField
                   select
                   fullWidth
                   label="Assigned Category"
@@ -898,18 +1030,74 @@ export function BusinessesPage() {
                       </Grid>
                     </Grid>
 
-                    {(detailsData.branches || []).length > 0 && (
-                      <Box>
-                        <Typography variant="subtitle2" fontWeight={700} mb={1}>
-                          Branches / Yards ({detailsData.branches.length})
+                    <Box>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
+                        <Typography variant="subtitle2" fontWeight={700}>
+                          Branches / Yards ({(detailsData.branches || []).length})
                         </Typography>
-                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<AddIcon />}
+                          onClick={() => {
+                            setBranchErr('');
+                            setBranchForm({
+                              _editId: null,
+                              name: '',
+                              phone: '',
+                              town: detailsData.business?.town || '',
+                              district: detailsData.business?.district || '',
+                              address: '',
+                              isMain: (detailsData.branches || []).length === 0,
+                            });
+                            setBranchModalOpen(true);
+                          }}
+                        >
+                          Add Branch
+                        </Button>
+                      </Stack>
+                      {(detailsData.branches || []).length === 0 ? (
+                        <Typography variant="caption" color="text.secondary">
+                          No branches added yet.
+                        </Typography>
+                      ) : (
+                        <Stack spacing={1}>
                           {detailsData.branches.map((br) => (
-                            <Chip key={br._id} size="small" variant="outlined" label={`${br.name}${br.town ? ` (${br.town})` : ''}`} />
+                            <Box
+                              key={br._id}
+                              sx={{ p: 1.25, borderRadius: '10px', border: '1px solid', borderColor: 'divider' }}
+                            >
+                              <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
+                                <Box>
+                                  <Typography variant="body2" fontWeight={700}>
+                                    {br.name} {br.isMain ? <Chip size="small" label="MAIN" color="success" sx={{ ml: 0.5, height: 18, fontSize: 10 }} /> : null}
+                                  </Typography>
+                                  <Typography variant="caption" color="text.secondary">
+                                    {[br.town, br.district, br.phone].filter(Boolean).join(' • ') || '-'}
+                                  </Typography>
+                                </Box>
+                                <SoftIconActions
+                                  onEdit={() => {
+                                    setBranchErr('');
+                                    setBranchForm({
+                                      _editId: br._id,
+                                      name: br.name || '',
+                                      phone: br.phone || '',
+                                      town: br.town || '',
+                                      district: br.district || '',
+                                      address: br.address || '',
+                                      isMain: !!br.isMain,
+                                    });
+                                    setBranchModalOpen(true);
+                                  }}
+                                  onDelete={() => setBranchDeleteTarget(br)}
+                                />
+                              </Stack>
+                            </Box>
                           ))}
                         </Stack>
-                      </Box>
-                    )}
+                      )}
+                    </Box>
                   </>
                 )}
 
@@ -1132,6 +1320,7 @@ export function BusinessesPage() {
                                     <Chip size="small" label={catInfo?.name || eq.categorySlug} color="primary" variant="outlined" />
                                     {eq.branchId?.name && <Chip size="small" label={`Branch: ${eq.branchId.name}`} variant="outlined" />}
                                     <SoftIconActions
+                                      onEdit={() => handleOpenEditEquip(eq)}
                                       onDelete={() => {
                                         setEquipDeleteError('');
                                         setEquipDeleteTarget(eq);
@@ -1215,12 +1404,15 @@ export function BusinessesPage() {
                           variant="outlined"
                           startIcon={<AddIcon />}
                           onClick={() => {
+                            setEditingStaffId(null);
                             setBizStaffForm({
                               name: '',
                               phone: '',
                               email: '',
                               password: '',
                               roleKey: 'staff',
+                              roleIds: [],
+                              status: 'active',
                               canLogin: true,
                               excludeFromBookingStaff: false,
                             });
@@ -1248,10 +1440,39 @@ export function BusinessesPage() {
                         <Stack spacing={1}>
                           {pagedStaff.map((m) => (
                             <Box key={m._id} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: '10px' }}>
-                              <Typography variant="body2" fontWeight={700}>{m.userId?.name}</Typography>
-                              <Typography variant="caption" color="text.secondary">
-                                {m.userId?.phone} • {m.isOwner ? 'Owner' : (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ') || 'Staff'}
-                              </Typography>
+                              <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
+                                <Box>
+                                  <Typography variant="body2" fontWeight={700}>
+                                    {m.userId?.name}
+                                    {m.canLogin === false ? <Chip size="small" label="No Login" sx={{ ml: 0.75, height: 18, fontSize: 10 }} /> : null}
+                                    {m.excludeFromBookingStaff ? <Chip size="small" label="Hidden in Attendance" variant="outlined" sx={{ ml: 0.75, height: 18, fontSize: 10 }} /> : null}
+                                  </Typography>
+                                  <Typography variant="caption" color="text.secondary">
+                                    {m.userId?.phone} • {m.isOwner ? 'Owner' : (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ') || 'Staff'}
+                                  </Typography>
+                                </Box>
+                                {!m.isOwner && (
+                                  <SoftIconActions
+                                    onEdit={() => {
+                                      setEditingStaffId(m._id);
+                                      setBizStaffForm({
+                                        name: m.userId?.name || '',
+                                        phone: m.userId?.phone || '',
+                                        email: m.userId?.email || '',
+                                        password: '',
+                                        roleKey: 'staff',
+                                        roleIds: (m.roleIds || []).map((r) => r?._id || r).filter(Boolean),
+                                        status: m.status || 'active',
+                                        canLogin: m.canLogin !== false,
+                                        excludeFromBookingStaff: !!m.excludeFromBookingStaff,
+                                      });
+                                      setBizStaffError('');
+                                      setOpenAddStaff(true);
+                                    }}
+                                    onDelete={() => setStaffDeleteTarget(m)}
+                                  />
+                                )}
+                              </Stack>
                             </Box>
                           ))}
                         </Stack>
@@ -1283,9 +1504,11 @@ export function BusinessesPage() {
         )}
       </Dialog>
 
-      <Dialog open={openAddEquip} onClose={() => setOpenAddEquip(false)} fullWidth maxWidth="md">
+      <Dialog open={openAddEquip} onClose={() => { setEditingEquipId(null); setOpenAddEquip(false); }} fullWidth maxWidth="md">
         <form onSubmit={(e) => handleAddBusinessEquipment(e, false)}>
-          <DialogTitle fontWeight={800}>Add Equipment to {detailsData?.business?.name}</DialogTitle>
+          <DialogTitle fontWeight={800}>
+            {editingEquipId ? `Edit Equipment — ${detailsData?.business?.name}` : `Add Equipment to ${detailsData?.business?.name}`}
+          </DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
               {equipError && (
@@ -1536,22 +1759,65 @@ export function BusinessesPage() {
                 onChange={(e) => setBizStaffForm({ ...bizStaffForm, email: e.target.value })}
               />
               <TextField
-                required
+                required={!editingStaffId}
                 type="password"
-                label="Login Password (min 6 chars) *"
+                label={editingStaffId ? 'New Password (leave blank to keep)' : 'Login Password (min 6 chars) *'}
                 value={bizStaffForm.password}
                 onChange={(e) => setBizStaffForm({ ...bizStaffForm, password: e.target.value })}
               />
-              <TextField
-                select
-                label="Role"
-                value={bizStaffForm.roleKey}
-                onChange={(e) => setBizStaffForm({ ...bizStaffForm, roleKey: e.target.value })}
-              >
-                <MenuItem value="manager">Manager</MenuItem>
-                <MenuItem value="operator">Operator</MenuItem>
-                <MenuItem value="staff">Staff</MenuItem>
-              </TextField>
+              {editingStaffId ? (
+                <>
+                  <TextField
+                    select
+                    label="Status"
+                    value={bizStaffForm.status || 'active'}
+                    onChange={(e) => setBizStaffForm({ ...bizStaffForm, status: e.target.value })}
+                  >
+                    <MenuItem value="active">Active</MenuItem>
+                    <MenuItem value="inactive">Inactive</MenuItem>
+                  </TextField>
+                  {(detailsData?.roles || []).length > 0 && (
+                    <Box>
+                      <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ mb: 0.75, display: 'block' }}>
+                        Assigned Roles
+                      </Typography>
+                      <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                        {detailsData.roles.map((r) => {
+                          const selected = (bizStaffForm.roleIds || []).includes(r._id);
+                          return (
+                            <Chip
+                              key={r._id}
+                              label={r.name}
+                              clickable
+                              color={selected ? 'primary' : 'default'}
+                              variant={selected ? 'filled' : 'outlined'}
+                              onClick={() =>
+                                setBizStaffForm((prev) => ({
+                                  ...prev,
+                                  roleIds: selected
+                                    ? (prev.roleIds || []).filter((id) => id !== r._id)
+                                    : [...(prev.roleIds || []), r._id],
+                                }))
+                              }
+                            />
+                          );
+                        })}
+                      </Stack>
+                    </Box>
+                  )}
+                </>
+              ) : (
+                <TextField
+                  select
+                  label="Role"
+                  value={bizStaffForm.roleKey}
+                  onChange={(e) => setBizStaffForm({ ...bizStaffForm, roleKey: e.target.value })}
+                >
+                  <MenuItem value="manager">Manager</MenuItem>
+                  <MenuItem value="operator">Operator</MenuItem>
+                  <MenuItem value="staff">Staff</MenuItem>
+                </TextField>
+              )}
               <FormControlLabel
                 control={
                   <Switch
@@ -1573,11 +1839,93 @@ export function BusinessesPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setOpenAddStaff(false)} variant="outlined">Cancel</Button>
-            <Button type="submit" variant="contained">Add Staff</Button>
+            <Button onClick={() => { setEditingStaffId(null); setOpenAddStaff(false); }} variant="outlined">Cancel</Button>
+            <Button type="submit" variant="contained">{editingStaffId ? 'Update Staff' : 'Add Staff'}</Button>
           </DialogActions>
         </form>
       </Dialog>
+
+      <Dialog open={branchModalOpen} onClose={() => setBranchModalOpen(false)} fullWidth maxWidth="xs">
+        <form onSubmit={handleSaveBranch}>
+          <DialogTitle fontWeight={800}>{branchForm._editId ? 'Edit Branch' : 'Add Branch / Yard'}</DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={1.5}>
+              {branchErr && (
+                <Typography variant="caption" color="error" fontWeight={700}>
+                  {branchErr}
+                </Typography>
+              )}
+              <TextField
+                required
+                label="Branch Name *"
+                value={branchForm.name}
+                onChange={(e) => setBranchForm((p) => ({ ...p, name: e.target.value }))}
+              />
+              <TextField
+                label="Phone (Optional)"
+                value={branchForm.phone}
+                onChange={(e) => setBranchForm((p) => ({ ...p, phone: e.target.value }))}
+              />
+              <TextField
+                label="Town"
+                value={branchForm.town}
+                onChange={(e) => setBranchForm((p) => ({ ...p, town: e.target.value }))}
+              />
+              <TextField
+                label="District"
+                value={branchForm.district}
+                onChange={(e) => setBranchForm((p) => ({ ...p, district: e.target.value }))}
+              />
+              <TextField
+                label="Address (Optional)"
+                value={branchForm.address}
+                onChange={(e) => setBranchForm((p) => ({ ...p, address: e.target.value }))}
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={!!branchForm.isMain}
+                    onChange={(e) => setBranchForm((p) => ({ ...p, isMain: e.target.checked }))}
+                  />
+                }
+                label="Main Branch"
+              />
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setBranchModalOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="contained">{branchForm._editId ? 'Update Branch' : 'Save Branch'}</Button>
+          </DialogActions>
+        </form>
+      </Dialog>
+
+      <ConfirmDeleteDialog
+        open={!!branchDeleteTarget}
+        title="Delete Branch?"
+        message={`Delete branch "${branchDeleteTarget?.name}"?`}
+        confirmText="Delete"
+        variant="danger"
+        onClose={() => setBranchDeleteTarget(null)}
+        onConfirm={async () => {
+          await adminApi.delete(`/admin/businesses/${detailsData.business._id}/branches/${branchDeleteTarget._id}`);
+          setBranchDeleteTarget(null);
+          await refreshDetails(detailsData.business._id);
+        }}
+      />
+
+      <ConfirmDeleteDialog
+        open={!!staffDeleteTarget}
+        title="Remove Staff Member?"
+        message={`Remove "${staffDeleteTarget?.userId?.name}" from this business?`}
+        confirmText="Remove"
+        variant="danger"
+        onClose={() => setStaffDeleteTarget(null)}
+        onConfirm={async () => {
+          await adminApi.delete(`/admin/businesses/${detailsData.business._id}/staff/${staffDeleteTarget._id}`);
+          setStaffDeleteTarget(null);
+          await refreshDetails(detailsData.business._id);
+        }}
+      />
     </Stack>
   );
 }

@@ -21,16 +21,11 @@ import { colors, shadow } from '../theme';
 import { formatINR } from '../utils/format';
 
 export function LoginScreen() {
-  const { login, loginWithOtp, register } = useAuth();
+  const { login, register } = useAuth();
   const { showAlert } = usePopup();
   const [mode, setMode] = useState('login');
-  const [loginMethod, setLoginMethod] = useState('password'); // 'password' | 'otp'
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [otpChannel, setOtpChannel] = useState('whatsapp');
-  const [loginOtp, setLoginOtp] = useState('');
-  const [loginOtpSent, setLoginOtpSent] = useState(false);
-  const [loginOtpHint, setLoginOtpHint] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
   const [showForgotPw, setShowForgotPw] = useState(false);
   const [showRegPw, setShowRegPw] = useState(false);
@@ -41,6 +36,7 @@ export function LoginScreen() {
     ownerName: '',
     businessName: '',
     phone: '',
+    email: '',
     isWhatsappNumber: true,
     otp: '',
     town: 'Marthandam',
@@ -59,21 +55,42 @@ export function LoginScreen() {
   const [forgotOtp, setForgotOtp] = useState('');
   const [forgotNewPass, setForgotNewPass] = useState('');
   const [forgotHint, setForgotHint] = useState('');
+  const [regOtpCooldown, setRegOtpCooldown] = useState(0);
+  const [forgotOtpCooldown, setForgotOtpCooldown] = useState(0);
+
+  useEffect(() => {
+    if (regOtpCooldown <= 0 && forgotOtpCooldown <= 0) return undefined;
+    const id = setInterval(() => {
+      setRegOtpCooldown((c) => (c > 0 ? c - 1 : 0));
+      setForgotOtpCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [regOtpCooldown > 0, forgotOtpCooldown > 0]);
+
+  const parseCooldownFromErr = (err) => {
+    const msg = String(err?.response?.data?.error || '');
+    const m = msg.match(/wait\s+(\d+)\s*s/i);
+    return m ? Number(m[1]) : 0;
+  };
 
   const handleSendOtp = async () => {
+    if (forgotOtpCooldown > 0) return;
     if (!forgotPhone.trim()) {
-      showAlert({ title: 'Required', message: 'Enter your registered phone or email', type: 'error' });
+      showAlert({ title: 'Required', message: 'Enter your registered mobile number or email', type: 'error' });
       return;
     }
     try {
       const res = await api.post('/auth/forgot-password', { phoneOrEmail: forgotPhone.trim() });
       setForgotStep(2);
+      setForgotOtpCooldown(Number(res.data?.cooldownSeconds || 30));
       setForgotHint(
         res.data.demoOtp
           ? `OTP: ${res.data.demoOtp} (valid 10 mins)`
-          : 'OTP sent to your registered contact'
+          : res.data.message || 'OTP sent to your registered contact'
       );
     } catch (err) {
+      const wait = parseCooldownFromErr(err);
+      if (wait > 0) setForgotOtpCooldown(wait);
       showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not send OTP', type: 'error' });
     }
   };
@@ -140,6 +157,9 @@ export function LoginScreen() {
     if (!isValidIndianPhone(reg.phone)) {
       errs.phone = 'Enter a valid 10-digit Indian mobile number (starts with 6-9)';
     }
+    if (reg.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reg.email.trim())) {
+      errs.email = 'Enter a valid email address';
+    }
     if (!reg.password || reg.password.length < 6) {
       errs.password = 'Password is compulsory (minimum 6 characters)';
     }
@@ -168,64 +188,27 @@ export function LoginScreen() {
     }
   };
 
-  const handleSendLoginOtp = async () => {
-    if (!isValidIndianPhone(phone)) {
-      setErrors({ ...errors, loginPhone: 'Enter a valid 10-digit Indian mobile number (starts with 6-9)' });
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await api.post('/auth/otp/send', {
-        phone: phone.trim(),
-        channel: otpChannel,
-        purpose: 'login',
-      });
-      setLoginOtpSent(true);
-      setLoginOtpHint(
-        res.data.demoOtp
-          ? `Demo ${res.data.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} OTP: ${res.data.demoOtp}`
-          : res.data.message
-      );
-    } catch (err) {
-      showAlert({ title: 'OTP Failed', message: err.response?.data?.error || 'Could not send OTP', type: 'error' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyLoginOtp = async () => {
-    if (!phone.trim() || !loginOtp.trim()) {
-      showAlert({ title: 'Required', message: 'Enter mobile number and 6-digit OTP', type: 'error' });
-      return;
-    }
-    setLoading(true);
-    try {
-      await loginWithOtp(phone.trim(), loginOtp.trim());
-    } catch (err) {
-      showAlert({ title: 'OTP Login Failed', message: err.response?.data?.error || 'Invalid or expired OTP', type: 'error' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleSendRegOtp = async () => {
+    if (regOtpCooldown > 0) return;
     if (!isValidIndianPhone(reg.phone)) {
       setErrors({ ...errors, phone: 'Enter a valid 10-digit Indian mobile number (starts with 6-9)' });
       return;
     }
     try {
-      const channel = reg.isWhatsappNumber ? 'whatsapp' : 'sms';
       const res = await api.post('/auth/otp/send', {
         phone: reg.phone.trim(),
-        channel,
+        channel: 'sms',
         purpose: 'register',
       });
+      setRegOtpCooldown(Number(res.data?.cooldownSeconds || 30));
       setRegOtpHint(
         res.data.demoOtp
-          ? `Demo ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} OTP: ${res.data.demoOtp}`
+          ? `Demo SMS OTP: ${res.data.demoOtp}`
           : res.data.message
       );
     } catch (err) {
+      const wait = parseCooldownFromErr(err);
+      if (wait > 0) setRegOtpCooldown(wait);
       showAlert({ title: 'OTP Failed', message: err.response?.data?.error || 'Could not send OTP', type: 'error' });
     }
   };
@@ -329,165 +312,57 @@ export function LoginScreen() {
 
           {mode === 'login' ? (
             <>
-              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
-                {[
-                  { key: 'password', label: 'Password' },
-                  { key: 'otp', label: 'OTP Login' },
-                ].map((m) => {
-                  const active = loginMethod === m.key;
-                  return (
-                    <TouchableOpacity
-                      key={m.key}
-                      onPress={() => {
-                        setLoginMethod(m.key);
-                        setErrors({});
-                      }}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 8,
-                        borderRadius: 10,
-                        borderWidth: 1,
-                        borderColor: active ? colors.primary : '#E2E8F0',
-                        backgroundColor: active ? '#EEF2FF' : '#F8FAFC',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: active ? colors.primary : '#64748B' }}>
-                        {m.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <Text style={styles.label}>
-                {loginMethod === 'otp' ? 'Registered Mobile Number *' : 'Mobile Number or Email *'}
-              </Text>
+              <Text style={styles.label}>Mobile Number or Email<ReqStar /></Text>
               <TextInput
                 style={[styles.input, errors.loginPhone && styles.inputError]}
-                placeholder="e.g. 9876543210"
-                keyboardType={loginMethod === 'otp' ? 'phone-pad' : 'default'}
-                maxLength={loginMethod === 'otp' ? 10 : undefined}
+                placeholder="10-digit mobile or email"
+                autoCapitalize="none"
                 value={phone}
                 onChangeText={(v) => {
                   setErrors({ ...errors, loginPhone: '' });
-                  setPhone(loginMethod === 'otp' ? sanitizeIndianPhone(v) : v);
+                  setPhone(v);
                 }}
-                autoCapitalize="none"
               />
               {errors.loginPhone && <Text style={styles.errorText}>{errors.loginPhone}</Text>}
 
-              {loginMethod === 'password' ? (
-                <>
-                  <Text style={styles.label}>Password<ReqStar /></Text>
-                  <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.loginPassword && styles.inputError]}>
-                    <TextInput
-                      style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
-                      placeholder="Enter password"
-                      placeholderTextColor="#94A3B8"
-                      autoComplete="off"
-                      importantForAutofill="no"
-                      secureTextEntry={!showLoginPw}
-                      value={password}
-                      onChangeText={(v) => {
-                        setErrors({ ...errors, loginPassword: '' });
-                        setPassword(v);
-                      }}
-                    />
-                    <TouchableOpacity onPress={() => setShowLoginPw((v) => !v)} style={{ padding: 6 }}>
-                      <Ionicons name={showLoginPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
-                    </TouchableOpacity>
-                  </View>
-                  {errors.loginPassword && <Text style={styles.errorText}>{errors.loginPassword}</Text>}
+              <Text style={styles.label}>Password<ReqStar /></Text>
+              <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.loginPassword && styles.inputError]}>
+                <TextInput
+                  style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
+                  placeholder="Enter password"
+                  placeholderTextColor="#94A3B8"
+                  autoComplete="off"
+                  importantForAutofill="no"
+                  secureTextEntry={!showLoginPw}
+                  value={password}
+                  onChangeText={(v) => {
+                    setErrors({ ...errors, loginPassword: '' });
+                    setPassword(v);
+                  }}
+                />
+                <TouchableOpacity onPress={() => setShowLoginPw((v) => !v)} style={{ padding: 6 }}>
+                  <Ionicons name={showLoginPw ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
+                </TouchableOpacity>
+              </View>
+              {errors.loginPassword && <Text style={styles.errorText}>{errors.loginPassword}</Text>}
 
-                  <TouchableOpacity style={styles.btn} onPress={handleLogin} disabled={loading}>
-                    <Text style={styles.btnText}>{loading ? 'Signing in...' : 'Sign In'}</Text>
-                  </TouchableOpacity>
+              <TouchableOpacity style={styles.btn} onPress={handleLogin} disabled={loading}>
+                <Text style={styles.btnText}>{loading ? 'Signing in...' : 'Sign In'}</Text>
+              </TouchableOpacity>
 
-                  <TouchableOpacity
-                    onPress={() => {
-                      setForgotPhone(phone);
-                      setForgotStep(1);
-                      setForgotHint('');
-                      setForgotOpen(true);
-                    }}
-                    style={{ alignItems: 'center', marginTop: 12 }}
-                  >
-                    <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>
-                      Forgot Password?
-                    </Text>
-                  </TouchableOpacity>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.label}>Send OTP Via</Text>
-                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
-                    {[
-                      { key: 'whatsapp', label: 'WhatsApp OTP' },
-                      { key: 'sms', label: 'Normal SMS' },
-                    ].map((ch) => {
-                      const active = otpChannel === ch.key;
-                      return (
-                        <TouchableOpacity
-                          key={ch.key}
-                          onPress={() => setOtpChannel(ch.key)}
-                          style={{
-                            flex: 1,
-                            paddingVertical: 8,
-                            borderRadius: 10,
-                            borderWidth: 1,
-                            borderColor: active ? '#16A34A' : '#E2E8F0',
-                            backgroundColor: active ? '#F0FDF4' : '#F8FAFC',
-                            alignItems: 'center',
-                          }}
-                        >
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#16A34A' : '#64748B' }}>
-                            {ch.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-
-                  {!!loginOtpHint && (
-                    <Text style={{ color: '#16A34A', fontSize: 12, fontWeight: '700', marginBottom: 8 }}>
-                      {loginOtpHint}
-                    </Text>
-                  )}
-
-                  {loginOtpSent && (
-                    <>
-                      <Text style={styles.label}>6-Digit OTP<ReqStar /></Text>
-                      <TextInput
-                        style={styles.input}
-                        placeholder="Enter 6-digit OTP"
-                        keyboardType="numeric"
-                        value={loginOtp}
-                        onChangeText={setLoginOtp}
-                      />
-                    </>
-                  )}
-
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TouchableOpacity
-                      style={[styles.btn, { flex: 1, backgroundColor: loginOtpSent ? '#475569' : colors.primary }]}
-                      onPress={handleSendLoginOtp}
-                      disabled={loading}
-                    >
-                      <Text style={styles.btnText}>{loginOtpSent ? 'Resend OTP' : 'Send OTP'}</Text>
-                    </TouchableOpacity>
-                    {loginOtpSent && (
-                      <TouchableOpacity
-                        style={[styles.btn, { flex: 1 }]}
-                        onPress={handleVerifyLoginOtp}
-                        disabled={loading}
-                      >
-                        <Text style={styles.btnText}>{loading ? 'Verifying...' : 'Verify & Sign In'}</Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                </>
-              )}
+              <TouchableOpacity
+                onPress={() => {
+                  setForgotPhone(phone);
+                  setForgotStep(1);
+                  setForgotHint('');
+                  setForgotOpen(true);
+                }}
+                style={{ alignItems: 'center', marginTop: 12 }}
+              >
+                <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>
+                  Forgot Password?
+                </Text>
+              </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.demoBtn}
@@ -565,7 +440,9 @@ export function LoginScreen() {
                     This is my WhatsApp number
                   </Text>
                   <Text style={{ fontSize: 11, color: '#64748B' }}>
-                    {reg.isWhatsappNumber ? 'OTP will be sent via WhatsApp' : 'Unchecked: OTP will be sent via normal SMS'}
+                    {reg.isWhatsappNumber
+                      ? 'Saved as WhatsApp contact • OTP is sent via SMS'
+                      : 'No WhatsApp on this number • OTP is sent via SMS'}
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -583,14 +460,18 @@ export function LoginScreen() {
                 />
                 <TouchableOpacity
                   onPress={handleSendRegOtp}
+                  disabled={regOtpCooldown > 0}
                   style={{
-                    backgroundColor: reg.isWhatsappNumber ? '#16A34A' : colors.primary,
+                    backgroundColor: colors.primary,
                     paddingHorizontal: 14,
                     paddingVertical: 12,
                     borderRadius: 10,
+                    opacity: regOtpCooldown > 0 ? 0.6 : 1,
                   }}
                 >
-                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Send OTP</Text>
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>
+                    {regOtpCooldown > 0 ? `${regOtpCooldown}s` : regOtpHint ? 'Resend OTP' : 'Send OTP'}
+                  </Text>
                 </TouchableOpacity>
               </View>
               {!!regOtpHint && (
@@ -599,6 +480,20 @@ export function LoginScreen() {
                 </Text>
               )}
               {!!errors.regOtp && <Text style={styles.errorText}>{errors.regOtp}</Text>}
+
+              <Text style={styles.label}>Email (Optional)</Text>
+              <TextInput
+                style={[styles.input, errors.email && styles.inputError]}
+                placeholder="e.g. owner@business.com (optional)"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                value={reg.email}
+                onChangeText={(v) => {
+                  setErrors({ ...errors, email: '' });
+                  setReg({ ...reg, email: v.trim() });
+                }}
+              />
+              {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
 
               <Text style={styles.label}>Town / Area</Text>
               <TextInput
@@ -857,10 +752,10 @@ export function LoginScreen() {
                 {forgotHint}
               </Text>
             )}
-            <Text style={styles.label}>Phone or Email<ReqStar /></Text>
+            <Text style={styles.label}>Mobile Number or Email<ReqStar /></Text>
             <TextInput
               style={styles.input}
-              placeholder="9876543210"
+              placeholder="10-digit mobile or email"
               autoCapitalize="none"
               editable={forgotStep === 1}
               value={forgotPhone}
@@ -868,7 +763,17 @@ export function LoginScreen() {
             />
             {forgotStep === 2 && (
               <>
-                <Text style={styles.label}>6-Digit OTP<ReqStar /></Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <Text style={[styles.label, { marginBottom: 0 }]}>6-Digit OTP<ReqStar /></Text>
+                  <TouchableOpacity
+                    disabled={forgotOtpCooldown > 0}
+                    onPress={handleSendOtp}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: forgotOtpCooldown > 0 ? '#94A3B8' : colors.primary }}>
+                      {forgotOtpCooldown > 0 ? `Resend in ${forgotOtpCooldown}s` : 'Resend OTP'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
                 <TextInput
                   style={styles.input}
                   placeholder="Enter OTP"

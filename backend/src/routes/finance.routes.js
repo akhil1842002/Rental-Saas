@@ -11,7 +11,11 @@ export async function financeRoutes(app) {
   app.get('/invoices', { preHandler: requirePermission('invoices.view') }, async (req) => {
     const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
     const search = String(req.query?.search || '').trim();
+    const status = String(req.query?.status || 'all').trim().toLowerCase();
     const filter = { businessId: req.businessId };
+    if (['paid', 'partial', 'unpaid', 'cancelled'].includes(status)) {
+      filter.status = status;
+    }
     if (search) {
       filter.$or = [
         { invoiceNumber: { $regex: search, $options: 'i' } },
@@ -19,13 +23,38 @@ export async function financeRoutes(app) {
         { customerPhone: { $regex: search, $options: 'i' } },
       ];
     }
-    const baseQuery = Invoice.find(filter).sort({ createdAt: -1 });
-    const [invoices, total] = await Promise.all([
+    const baseQuery = Invoice.find(filter)
+      .sort({ createdAt: -1 })
+      .populate('customerId', 'name phone email isWhatsappNumber')
+      .populate(
+        'bookingId',
+        'bookingNumber customerName customerPhone startDate endDate status items pricing additionalCharges returnInfo dispatchInfo customAttributes notes'
+      );
+    const [invoices, total, summaryAgg] = await Promise.all([
       hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
       Invoice.countDocuments(filter),
+      Invoice.aggregate([
+        { $match: filter.status ? filter : { ...filter, status: { $ne: 'cancelled' } } },
+        {
+          $group: {
+            _id: null,
+            totalBilledPaise: { $sum: '$totalPaise' },
+            totalPaidPaise: { $sum: '$paidPaise' },
+            totalBalancePaise: { $sum: '$balancePaise' },
+          },
+        },
+      ]),
     ]);
+    const summary = summaryAgg[0]
+      ? {
+          totalBilledPaise: summaryAgg[0].totalBilledPaise || 0,
+          totalPaidPaise: summaryAgg[0].totalPaidPaise || 0,
+          totalBalancePaise: summaryAgg[0].totalBalancePaise || 0,
+        }
+      : { totalBilledPaise: 0, totalPaidPaise: 0, totalBalancePaise: 0 };
     return {
       invoices,
+      summary,
       pagination: buildPaginationMeta(page, limit, total, invoices.length),
     };
   });

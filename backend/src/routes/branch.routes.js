@@ -4,11 +4,12 @@ import { BusinessMember } from '../models/BusinessMember.js';
 import { requireAnyPermission } from '../middleware/auth.js';
 import { assertFound } from '../utils/errors.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
+import { indianPhoneOptional } from '../utils/validators.js';
 
 const branchSchema = z.object({
   name: z.string().min(2),
   code: z.string().optional().default(''),
-  phone: z.string().optional().default(''),
+  phone: indianPhoneOptional,
   address: z.string().optional().default(''),
   town: z.string().optional().default(''),
   district: z.string().optional().default(''),

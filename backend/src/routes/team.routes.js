@@ -22,6 +22,7 @@ import { recordAudit } from '../utils/audit.js';
 import { createPlatformNotification } from '../utils/notifications.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
+import { indianPhoneRequired } from '../utils/validators.js';
 
 export async function teamRoutes(app) {
   app.get('/permissions', { preHandler: requirePermission('roles.view') }, async () => {
@@ -128,7 +129,7 @@ export async function teamRoutes(app) {
     await assertPlanLimit({ businessId: req.businessId, resource: 'staff' });
     const schema = z.object({
       name: z.string().min(2),
-      phone: z.string().min(8),
+      phone: indianPhoneRequired,
       email: z.string().email().optional().or(z.literal('')),
       password: z.string().min(6).optional().or(z.literal('')),
       canLogin: z.boolean().default(true),
@@ -188,7 +189,7 @@ export async function teamRoutes(app) {
   app.patch('/employees/:id', { preHandler: requirePermission('employees.manage') }, async (req) => {
     const schema = z.object({
       name: z.string().min(2).optional(),
-      phone: z.string().min(8).optional(),
+      phone: indianPhoneRequired.optional(),
       email: z.string().email().optional().or(z.literal('')),
       password: z.string().min(6).optional().or(z.literal('')),
       canLogin: z.boolean().optional(),
@@ -367,7 +368,9 @@ export async function teamRoutes(app) {
   app.patch('/business/settings', { preHandler: requirePermission('settings.manage') }, async (req) => {
     const schema = z.object({
       name: z.string().min(2).optional(),
-      phone: z.string().min(8).optional(),
+      phone: indianPhoneRequired.optional(),
+      email: z.string().email().optional().or(z.literal('')),
+      isWhatsappNumber: z.boolean().optional(),
       address: z.string().optional(),
       town: z.string().optional(),
       district: z.string().optional(),
@@ -395,7 +398,18 @@ export async function teamRoutes(app) {
     });
     const body = schema.parse(req.body);
 
-    const update = { ...body };
+    const { isWhatsappNumber, email, ...bizFields } = body;
+    const update = { ...bizFields };
+    if (email !== undefined) {
+      const cleanEmail = email ? email.trim().toLowerCase() : '';
+      if (cleanEmail && req.membership?.isOwner) {
+        const dupEmail = await User.findOne({ email: cleanEmail, _id: { $ne: req.user._id } });
+        if (dupEmail) {
+          throw new AppError('This email address is already registered with another account', 409, 'EMAIL_EXISTS');
+        }
+      }
+      update.email = cleanEmail;
+    }
     if (body.settings) {
       update.settings = { ...req.business.settings.toObject(), ...body.settings };
     }
@@ -405,7 +419,29 @@ export async function teamRoutes(app) {
       { $set: update },
       { new: true }
     );
-    return { business };
+
+    let updatedUser = null;
+    if (req.membership?.isOwner) {
+      const userSet = {};
+      if (typeof isWhatsappNumber === 'boolean') userSet.isWhatsappNumber = isWhatsappNumber;
+      if (email !== undefined) userSet.email = email ? email.trim().toLowerCase() : undefined;
+      const userUnset = {};
+      if (email === '') {
+        delete userSet.email;
+        userUnset.email = '';
+      }
+      const userUpdateDoc = {
+        ...(Object.keys(userSet).length ? { $set: userSet } : {}),
+        ...(Object.keys(userUnset).length ? { $unset: userUnset } : {}),
+      };
+      if (Object.keys(userUpdateDoc).length) {
+        updatedUser = await User.findByIdAndUpdate(req.user._id, userUpdateDoc, { new: true }).select(
+          '-passwordHash -resetOtp'
+        );
+      }
+    }
+
+    return { business, ...(updatedUser ? { user: updatedUser } : {}) };
   });
 
   app.get('/support', { preHandler: requireAnyPermission(['support.view', 'settings.view']) }, async (req) => {

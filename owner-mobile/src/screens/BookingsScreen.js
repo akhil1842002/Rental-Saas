@@ -19,7 +19,7 @@ import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { colors, shadow } from '../theme';
-import { formatDate, formatDateTime, formatINR, shareBookingOnWhatsApp } from '../utils/format';
+import { formatDate, formatDateTime, formatINR, shareBookingBySms, shareBookingOnWhatsApp } from '../utils/format';
 import { printBookingPdf, shareBookingPdf } from '../utils/invoicePdf';
 import { DatePickerField, toYMD } from '../components/DatePickerField';
 
@@ -61,7 +61,7 @@ function getBookingStatusStyle(status, themeColors) {
 }
 
 export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, onMutated }) {
-  const { business, can, isOwner, t, themeColors, fs } = useAuth();
+  const { user, business, can, isOwner, t, themeColors, fs } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const getRangeForPreset = (preset) => {
     const now = new Date();
@@ -1251,12 +1251,21 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     <Text style={styles.actText}>{t.pay}</Text>
                   </TouchableOpacity>
                 )}
-                <TouchableOpacity
-                  style={[styles.actBtn, { backgroundColor: '#16A34A' }]}
-                  onPress={() => shareBookingOnWhatsApp(b, business?.name)}
-                >
-                  <Text style={styles.actText}>{t.whatsapp}</Text>
-                </TouchableOpacity>
+                {user?.isWhatsappNumber === false || (b.customerPhone && b.customerId?.isWhatsappNumber === false) ? (
+                  <TouchableOpacity
+                    style={[styles.actBtn, { backgroundColor: '#0284C7' }]}
+                    onPress={() => shareBookingBySms(b, business?.name)}
+                  >
+                    <Text style={styles.actText}>SMS</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.actBtn, { backgroundColor: '#16A34A' }]}
+                    onPress={() => shareBookingOnWhatsApp(b, business?.name)}
+                  >
+                    <Text style={styles.actText}>{t.whatsapp}</Text>
+                  </TouchableOpacity>
+                )}
                 {!['completed', 'cancelled'].includes(b.status) && can('bookings.cancel') && (
                   <TouchableOpacity
                     style={[styles.actBtn, { backgroundColor: themeColors.danger }]}
@@ -3152,6 +3161,42 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     )}
                   </TouchableOpacity>
                 </View>
+
+                {(() => {
+                  const ownerNoWa = user?.isWhatsappNumber === false;
+                  const custNoWa =
+                    Boolean(String(invBk.customerPhone || '').trim()) &&
+                    invBk.customerId?.isWhatsappNumber === false;
+                  const canWa = !ownerNoWa && !custNoWa;
+                  return (
+                    <>
+                      {!canWa && (
+                        <Text style={{ fontSize: 11, color: themeColors.textMuted, textAlign: 'center', marginTop: 8 }}>
+                          {ownerNoWa
+                            ? 'Your account has No WhatsApp — use SMS or Share PDF'
+                            : 'Customer has no WhatsApp — use SMS or Share PDF'}
+                        </Text>
+                      )}
+                      <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                        {canWa ? (
+                          <TouchableOpacity
+                            style={[styles.submitBtn, { flex: 1, backgroundColor: '#16A34A', marginTop: 0 }]}
+                            onPress={() => shareBookingOnWhatsApp(invBk, business?.name)}
+                          >
+                            <Text style={styles.submitText}>Send WhatsApp</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            style={[styles.submitBtn, { flex: 1, backgroundColor: '#0284C7', marginTop: 0 }]}
+                            onPress={() => shareBookingBySms(invBk, business?.name)}
+                          >
+                            <Text style={styles.submitText}>Send SMS</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </>
+                  );
+                })()}
               </ScrollView>
             );
           })()}

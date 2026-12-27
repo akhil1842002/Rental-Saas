@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Box,
@@ -31,20 +31,34 @@ export function AdminLoginPage() {
   const [newPassword, setNewPassword] = useState('');
   const [forgotMsg, setForgotMsg] = useState('');
   const [forgotErr, setForgotErr] = useState('');
+  const [forgotCooldown, setForgotCooldown] = useState(0);
+
+  useEffect(() => {
+    if (forgotCooldown <= 0) return undefined;
+    const id = setInterval(() => {
+      setForgotCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [forgotCooldown > 0]);
 
   const handleSendOtp = async () => {
+    if (forgotCooldown > 0) return;
     setForgotErr('');
     setForgotMsg('');
     try {
       const res = await adminApi.post('/auth/forgot-password', { phoneOrEmail: forgotPhone });
       setForgotStep(2);
+      setForgotCooldown(Number(res.data?.cooldownSeconds || 30));
       setForgotMsg(
         res.data.demoOtp
           ? `OTP generated: ${res.data.demoOtp} (valid 10 mins)`
-          : 'OTP sent to your registered contact'
+          : res.data.message || 'OTP sent to your registered contact'
       );
     } catch (err) {
-      setForgotErr(err.response?.data?.error || 'Could not send OTP');
+      const msg = String(err.response?.data?.error || 'Could not send OTP');
+      const m = msg.match(/wait\s+(\d+)\s*s/i);
+      if (m) setForgotCooldown(Number(m[1]));
+      setForgotErr(msg);
     }
   };
 
@@ -188,13 +202,18 @@ export function AdminLoginPage() {
         <DialogActions sx={{ p: 2 }}>
           <Button onClick={() => setForgotOpen(false)}>Cancel</Button>
           {forgotStep === 1 ? (
-            <Button variant="contained" onClick={handleSendOtp} disabled={!forgotPhone.trim()}>
-              Send OTP
+            <Button variant="contained" onClick={handleSendOtp} disabled={!forgotPhone.trim() || forgotCooldown > 0}>
+              {forgotCooldown > 0 ? `Wait ${forgotCooldown}s` : 'Send OTP'}
             </Button>
           ) : (
-            <Button variant="contained" onClick={handleResetPassword}>
-              Reset Password
-            </Button>
+            <>
+              <Button variant="text" onClick={handleSendOtp} disabled={forgotCooldown > 0}>
+                {forgotCooldown > 0 ? `Resend (${forgotCooldown}s)` : 'Resend OTP'}
+              </Button>
+              <Button variant="contained" onClick={handleResetPassword}>
+                Reset Password
+              </Button>
+            </>
           )}
         </DialogActions>
       </Dialog>

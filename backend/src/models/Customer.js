@@ -5,6 +5,7 @@ const customerSchema = new mongoose.Schema(
     businessId: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true },
     name: { type: String, required: true, trim: true },
     phone: { type: String, default: '', trim: true },
+    isWhatsappNumber: { type: Boolean, default: true },
     alternatePhone: { type: String, default: '' },
     email: { type: String, default: '', lowercase: true, trim: true },
     customerType: {

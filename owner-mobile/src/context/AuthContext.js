@@ -429,6 +429,7 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider
       value={{
         user,
+        setUser,
         business,
         setBusiness,
         isOwner,

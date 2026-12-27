@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -9,6 +10,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Grid2 as Grid,
   MenuItem,
   Stack,
   Tab,
@@ -44,10 +46,26 @@ const formatDateTime = (value) => {
   });
 };
 
+const toYmd = (value) => {
+  const d = value ? new Date(value) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const computeEndDate = (startYmd, cycle) => {
+  const base = startYmd ? new Date(`${startYmd}T12:00:00`) : new Date();
+  if (cycle === 'annual') base.setFullYear(base.getFullYear() + 1);
+  else if (cycle === 'trial') base.setDate(base.getDate() + 14);
+  else base.setMonth(base.getMonth() + 1);
+  return toYmd(base);
+};
+
 export function SubscriptionsPage() {
   const [activeTab, setActiveTab] = useState(0); // 0 = Subscriptions, 1 = Refunds
 
   const [subscriptions, setSubscriptions] = useState([]);
+  const [businesses, setBusinesses] = useState([]);
+  const [plans, setPlans] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -60,11 +78,141 @@ export function SubscriptionsPage() {
 
   const [statusConfirm, setStatusConfirm] = useState(null);
   const [refundConfirm, setRefundConfirm] = useState(null);
+  const [refundAmountRupees, setRefundAmountRupees] = useState('');
+  const [refundNotes, setRefundNotes] = useState('');
   const [approveRefundConfirm, setApproveRefundConfirm] = useState(null);
   const [editRefundTarget, setEditRefundTarget] = useState(null);
   const [editRefundStatus, setEditRefundStatus] = useState('processing');
   const [editRefundReason, setEditRefundReason] = useState('');
   const [detailRefund, setDetailRefund] = useState(null);
+
+  const [openManualModal, setOpenManualModal] = useState(false);
+  const [manualMode, setManualMode] = useState('payment'); // 'payment' | 'update_only'
+  const [manualSubId, setManualSubId] = useState(null);
+  const [manualSaving, setManualSaving] = useState(false);
+  const [manualErr, setManualErr] = useState('');
+  const [manualForm, setManualForm] = useState({
+    businessId: '',
+    planId: '',
+    billingCycle: 'monthly',
+    status: 'active',
+    startDate: toYmd(),
+    renewalDate: computeEndDate(toYmd(), 'monthly'),
+    paidDate: toYmd(),
+    amountRupees: '',
+    method: 'upi',
+    referenceNumber: '',
+    notes: '',
+  });
+
+  useEffect(() => {
+    adminApi.get('/admin/plans').then((r) => setPlans(r.data.plans || [])).catch(() => {});
+    adminApi.get('/admin/businesses', { params: { limit: 100 } }).then((r) => setBusinesses(r.data.businesses || [])).catch(() => {});
+  }, []);
+
+  const openAddManualPayment = () => {
+    const defPlan = plans.find((p) => p.monthlyPricePaise > 0) || plans[0];
+    const today = toYmd();
+    setManualMode('payment');
+    setManualSubId(null);
+    setManualErr('');
+    setManualForm({
+      businessId: businesses[0]?._id || '',
+      planId: defPlan?._id || '',
+      billingCycle: 'monthly',
+      status: 'active',
+      startDate: today,
+      renewalDate: computeEndDate(today, 'monthly'),
+      paidDate: today,
+      amountRupees: defPlan ? String(Math.round((defPlan.monthlyPricePaise || 0) / 100)) : '',
+      method: 'upi',
+      referenceNumber: '',
+      notes: '',
+    });
+    setOpenManualModal(true);
+  };
+
+  const openManageSub = (sub) => {
+    const today = toYmd();
+    const startStr = sub.startDate ? toYmd(sub.startDate) : today;
+    const endStr = sub.renewalDate ? toYmd(sub.renewalDate) : computeEndDate(startStr, sub.billingCycle || 'monthly');
+    const pObj = plans.find((p) => p._id === (sub.planId?._id || sub.planId));
+    const cycle = sub.billingCycle || 'monthly';
+    const defAmtPaise =
+      cycle === 'annual' ? pObj?.annualPricePaise || 0 : cycle === 'trial' ? 0 : pObj?.monthlyPricePaise || 0;
+    setManualMode('payment');
+    setManualSubId(sub._id);
+    setManualErr('');
+    setManualForm({
+      businessId: sub.businessId?._id || sub.businessId || '',
+      planId: sub.planId?._id || sub.planId || pObj?._id || '',
+      billingCycle: cycle,
+      status: sub.status || 'active',
+      startDate: startStr,
+      renewalDate: endStr,
+      paidDate: today,
+      amountRupees: defAmtPaise > 0 ? String(Math.round(defAmtPaise / 100)) : '',
+      method: 'upi',
+      referenceNumber: '',
+      notes: '',
+    });
+    setOpenManualModal(true);
+  };
+
+  const saveManualSub = async (e) => {
+    e.preventDefault();
+    setManualErr('');
+    if (!manualForm.businessId || !manualForm.planId) {
+      setManualErr('Please select both business and plan.');
+      return;
+    }
+    if (!manualForm.startDate || !manualForm.renewalDate) {
+      setManualErr('Please select both start date and renewal/end date.');
+      return;
+    }
+    if (manualForm.renewalDate < manualForm.startDate) {
+      setManualErr('Renewal date cannot be before start date.');
+      return;
+    }
+    const rupees = Number(manualForm.amountRupees || 0);
+    if (manualMode === 'payment' && (!Number.isFinite(rupees) || rupees < 0)) {
+      setManualErr('Enter a valid amount (₹).');
+      return;
+    }
+    setManualSaving(true);
+    try {
+      if (manualMode === 'update_only' && manualSubId) {
+        await adminApi.patch(`/admin/subscriptions/${manualSubId}`, {
+          planId: manualForm.planId,
+          billingCycle: manualForm.billingCycle,
+          status: manualForm.status,
+          startDate: manualForm.startDate,
+          renewalDate: manualForm.renewalDate,
+          amountPaise: Math.round(Math.max(0, rupees) * 100),
+        });
+      } else {
+        await adminApi.post('/admin/subscriptions/manual-payment', {
+          businessId: manualForm.businessId,
+          planId: manualForm.planId,
+          billingCycle: manualForm.billingCycle,
+          status: manualForm.status === 'trialing' ? 'trialing' : 'active',
+          startDate: manualForm.startDate,
+          renewalDate: manualForm.renewalDate,
+          paidDate: manualForm.paidDate || toYmd(),
+          amountPaise: Math.round(Math.max(0, rupees) * 100),
+          method: manualForm.method,
+          referenceNumber: manualForm.referenceNumber.trim(),
+          notes: manualForm.notes.trim(),
+        });
+      }
+      setOpenManualModal(false);
+      loadAll();
+    } catch (err) {
+      setManualErr(err.response?.data?.error || 'Could not save subscription update.');
+    } finally {
+      setManualSaving(false);
+    }
+  };
 
   const loadSubscriptions = () => {
     adminApi
@@ -128,8 +276,10 @@ export function SubscriptionsPage() {
   };
 
   const issueRefund = async (s) => {
+    const rupees = Number(refundAmountRupees || 0);
     await adminApi.post(`/admin/subscriptions/${s._id}/refund`, {
-      notes: 'Refund issued by Super Admin',
+      ...(rupees > 0 ? { amountPaise: Math.round(rupees * 100) } : {}),
+      notes: refundNotes.trim() || 'Refund issued by Super Admin',
     });
     loadAll();
   };
@@ -174,6 +324,13 @@ export function SubscriptionsPage() {
               Subscriptions & Refunds
             </Typography>
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+              <Button
+                size="small"
+                variant="contained"
+                onClick={openAddManualPayment}
+              >
+                + Record Payment / Assign Plan
+              </Button>
               {activeTab === 0 &&
                 ['all', 'active', 'trialing', 'expiring', 'expired', 'cancelled', 'suspended'].map((st) => (
                   <Chip
@@ -293,7 +450,15 @@ export function SubscriptionsPage() {
                       <StatusPill status={s.status} />
                     </TableCell>
                     <TableCell align="right">
-                      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>
+                      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          sx={{ borderRadius: 99 }}
+                          onClick={() => openManageSub(s)}
+                        >
+                          Manage
+                        </Button>
                         <Button
                           size="small"
                           variant="outlined"
@@ -308,7 +473,12 @@ export function SubscriptionsPage() {
                             color="warning"
                             variant="outlined"
                             sx={{ borderRadius: 99 }}
-                            onClick={() => setRefundConfirm(s)}
+                            onClick={() => {
+                              const defPaise = s.amountPaise || s.planId?.monthlyPricePaise || 0;
+                              setRefundAmountRupees(defPaise > 0 ? String(Math.round(defPaise / 100)) : '');
+                              setRefundNotes('');
+                              setRefundConfirm(s);
+                            }}
                           >
                             Refund
                           </Button>
@@ -477,18 +647,284 @@ export function SubscriptionsPage() {
         }}
       />
 
-      <ConfirmDeleteDialog
-        open={!!refundConfirm}
-        title="Issue Subscription Refund?"
-        message={`Refund ${formatINR(refundConfirm?.amountPaise || refundConfirm?.planId?.monthlyPricePaise || 0)} to "${refundConfirm?.businessId?.name}" and cancel their subscription? The owner will be notified.`}
-        confirmText="Issue Refund"
-        variant="warning"
-        onClose={() => setRefundConfirm(null)}
-        onConfirm={async () => {
-          await issueRefund(refundConfirm);
-          setRefundConfirm(null);
-        }}
-      />
+      <Dialog open={openManualModal} onClose={() => setOpenManualModal(false)} maxWidth="sm" fullWidth>
+        <form onSubmit={saveManualSub}>
+          <DialogTitle fontWeight={800}>
+            {manualSubId ? 'Manage Subscription / Record Payment' : 'Record Manual Payment / Assign Plan'}
+          </DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={2}>
+              {manualErr && <Alert severity="error">{manualErr}</Alert>}
+
+              {manualSubId && (
+                <Stack direction="row" spacing={1}>
+                  <Chip
+                    label="Record Payment & Activate"
+                    clickable
+                    color={manualMode === 'payment' ? 'primary' : 'default'}
+                    variant={manualMode === 'payment' ? 'filled' : 'outlined'}
+                    onClick={() => setManualMode('payment')}
+                  />
+                  <Chip
+                    label="Update Plan / Dates Only"
+                    clickable
+                    color={manualMode === 'update_only' ? 'primary' : 'default'}
+                    variant={manualMode === 'update_only' ? 'filled' : 'outlined'}
+                    onClick={() => setManualMode('update_only')}
+                  />
+                </Stack>
+              )}
+
+              <TextField
+                select
+                required
+                fullWidth
+                size="small"
+                label="Business"
+                disabled={!!manualSubId}
+                value={manualForm.businessId}
+                onChange={(e) => setManualForm((p) => ({ ...p, businessId: e.target.value }))}
+              >
+                {businesses.map((b) => (
+                  <MenuItem key={b._id} value={b._id}>
+                    {b.name} ({b.phone})
+                  </MenuItem>
+                ))}
+              </TextField>
+
+              <Grid container spacing={1.5}>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <TextField
+                    select
+                    required
+                    fullWidth
+                    size="small"
+                    label="Plan"
+                    value={manualForm.planId}
+                    onChange={(e) => {
+                      const pObj = plans.find((x) => x._id === e.target.value);
+                      const amtPaise =
+                        manualForm.billingCycle === 'annual'
+                          ? pObj?.annualPricePaise || 0
+                          : manualForm.billingCycle === 'trial'
+                            ? 0
+                            : pObj?.monthlyPricePaise || 0;
+                      setManualForm((p) => ({
+                        ...p,
+                        planId: e.target.value,
+                        amountRupees: amtPaise > 0 ? String(Math.round(amtPaise / 100)) : '0',
+                      }));
+                    }}
+                  >
+                    {plans.map((pl) => (
+                      <MenuItem key={pl._id} value={pl._id}>
+                        {pl.name} ({formatINR(pl.monthlyPricePaise)}/mo)
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    label="Billing Cycle"
+                    value={manualForm.billingCycle}
+                    onChange={(e) => {
+                      const cyc = e.target.value;
+                      const pObj = plans.find((x) => x._id === manualForm.planId);
+                      const amtPaise =
+                        cyc === 'annual'
+                          ? pObj?.annualPricePaise || 0
+                          : cyc === 'trial'
+                            ? 0
+                            : pObj?.monthlyPricePaise || 0;
+                      setManualForm((p) => ({
+                        ...p,
+                        billingCycle: cyc,
+                        status: cyc === 'trial' ? 'trialing' : 'active',
+                        renewalDate: computeEndDate(p.startDate, cyc),
+                        amountRupees: amtPaise > 0 ? String(Math.round(amtPaise / 100)) : '0',
+                      }));
+                    }}
+                  >
+                    <MenuItem value="monthly">Monthly</MenuItem>
+                    <MenuItem value="annual">Annual</MenuItem>
+                    <MenuItem value="trial">Free Trial</MenuItem>
+                  </TextField>
+                </Grid>
+              </Grid>
+
+              <Grid container spacing={1.5}>
+                <Grid size={{ xs: 12, sm: 4 }}>
+                  <TextField
+                    required
+                    fullWidth
+                    size="small"
+                    type="date"
+                    label="Start Date"
+                    InputLabelProps={{ shrink: true }}
+                    value={manualForm.startDate}
+                    onChange={(e) =>
+                      setManualForm((p) => ({
+                        ...p,
+                        startDate: e.target.value,
+                        renewalDate: computeEndDate(e.target.value, p.billingCycle),
+                      }))
+                    }
+                  />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 4 }}>
+                  <TextField
+                    required
+                    fullWidth
+                    size="small"
+                    type="date"
+                    label="Renewal / End Date"
+                    InputLabelProps={{ shrink: true }}
+                    value={manualForm.renewalDate}
+                    onChange={(e) => setManualForm((p) => ({ ...p, renewalDate: e.target.value }))}
+                  />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 4 }}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    label="Status"
+                    value={manualForm.status}
+                    onChange={(e) => setManualForm((p) => ({ ...p, status: e.target.value }))}
+                  >
+                    <MenuItem value="active">Active</MenuItem>
+                    <MenuItem value="trialing">Trialing</MenuItem>
+                    <MenuItem value="expiring">Expiring</MenuItem>
+                    <MenuItem value="expired">Expired</MenuItem>
+                    <MenuItem value="suspended">Suspended</MenuItem>
+                    <MenuItem value="cancelled">Cancelled</MenuItem>
+                  </TextField>
+                </Grid>
+              </Grid>
+
+              {manualMode === 'payment' && (
+                <>
+                  <Grid container spacing={1.5}>
+                    <Grid size={{ xs: 12, sm: 4 }}>
+                      <TextField
+                        required
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Amount Received (₹)"
+                        value={manualForm.amountRupees}
+                        onChange={(e) => setManualForm((p) => ({ ...p, amountRupees: e.target.value }))}
+                      />
+                    </Grid>
+                    <Grid size={{ xs: 12, sm: 4 }}>
+                      <TextField
+                        select
+                        fullWidth
+                        size="small"
+                        label="Payment Method"
+                        value={manualForm.method}
+                        onChange={(e) => setManualForm((p) => ({ ...p, method: e.target.value }))}
+                      >
+                        <MenuItem value="upi">GPay / UPI</MenuItem>
+                        <MenuItem value="cash">Cash</MenuItem>
+                        <MenuItem value="bank_transfer">Bank Transfer</MenuItem>
+                        <MenuItem value="card">Card</MenuItem>
+                        <MenuItem value="other">Other</MenuItem>
+                      </TextField>
+                    </Grid>
+                    <Grid size={{ xs: 12, sm: 4 }}>
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="date"
+                        label="Paid Date"
+                        InputLabelProps={{ shrink: true }}
+                        value={manualForm.paidDate}
+                        onChange={(e) => setManualForm((p) => ({ ...p, paidDate: e.target.value }))}
+                      />
+                    </Grid>
+                  </Grid>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="GPay / UTR / Reference # (Optional)"
+                    placeholder="e.g. 436123456789"
+                    value={manualForm.referenceNumber}
+                    onChange={(e) => setManualForm((p) => ({ ...p, referenceNumber: e.target.value }))}
+                  />
+                  <TextField
+                    fullWidth
+                    size="small"
+                    multiline
+                    rows={2}
+                    label="Notes (Optional)"
+                    placeholder="e.g. Paid via GPay to owner number"
+                    value={manualForm.notes}
+                    onChange={(e) => setManualForm((p) => ({ ...p, notes: e.target.value }))}
+                  />
+                </>
+              )}
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setOpenManualModal(false)}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={manualSaving}>
+              {manualSaving
+                ? 'Saving...'
+                : manualMode === 'update_only'
+                  ? 'Save Plan & Dates'
+                  : 'Record Payment & Activate'}
+            </Button>
+          </DialogActions>
+        </form>
+      </Dialog>
+
+      <Dialog open={!!refundConfirm} onClose={() => setRefundConfirm(null)} maxWidth="xs" fullWidth>
+        <DialogTitle fontWeight={800}>Issue Subscription Refund</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            <Typography variant="body2" color="text.secondary">
+              Business: <strong>{refundConfirm?.businessId?.name}</strong> • Plan: <strong>{refundConfirm?.planId?.name}</strong>
+              <br />
+              Issuing a refund will cancel their subscription and notify the owner.
+            </Typography>
+            <TextField
+              fullWidth
+              size="small"
+              type="number"
+              label="Refund Amount (₹) — edit for partial refund"
+              value={refundAmountRupees}
+              onChange={(e) => setRefundAmountRupees(e.target.value)}
+            />
+            <TextField
+              fullWidth
+              size="small"
+              multiline
+              rows={2}
+              label="Reason / Notes"
+              placeholder="e.g. Partial refund via GPay"
+              value={refundNotes}
+              onChange={(e) => setRefundNotes(e.target.value)}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setRefundConfirm(null)}>Cancel</Button>
+          <Button
+            color="warning"
+            variant="contained"
+            onClick={async () => {
+              await issueRefund(refundConfirm);
+              setRefundConfirm(null);
+            }}
+          >
+            Issue Refund
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <ConfirmDeleteDialog
         open={!!approveRefundConfirm}

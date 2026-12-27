@@ -38,9 +38,8 @@ export function isValidIndianPhone(val) {
   return /^[6-9]\d{9}$/.test(sanitizeIndianPhone(val));
 }
 
-export function shareBookingOnWhatsApp(booking, businessName = 'RentFlow Rental') {
-  const phone = String(booking.customerPhone || '').replace(/\D/g, '');
-  const fullPhone = phone.length === 10 ? `91${phone}` : phone;
+function buildBookingInvoiceLines(booking, businessName = 'RentFlow Rental', bold = true) {
+  const b = (s) => (bold ? `*${s}*` : s);
   const p = booking.pricing || {};
   const isHourly = (booking.items || []).some((it) => it.rentalUnit === 'hour');
   const isFixedOnly =
@@ -66,9 +65,9 @@ export function shareBookingOnWhatsApp(booking, businessName = 'RentFlow Rental'
     (c) => `+ ${c.label}: ${formatINR(c.amountPaise)}`
   );
 
-  const lines = [
-    `*${businessName}*`,
-    `Invoice / Booking: *${booking.bookingNumber}*`,
+  return [
+    b(businessName),
+    `Invoice / Booking: ${b(booking.bookingNumber)}`,
     `Customer: ${booking.customerName}`,
     `Period: ${periodStr}`,
     '',
@@ -78,14 +77,29 @@ export function shareBookingOnWhatsApp(booking, businessName = 'RentFlow Rental'
     ...(p.discountPaise > 0 ? [`Discount: -${formatINR(p.discountPaise)}`] : []),
     ...(p.taxPaise > 0 ? [`GST/Tax: ${formatINR(p.taxPaise)}`] : []),
     '',
-    `Total Bill: *${formatINR(p.totalAmountPaise)}*`,
+    `Total Bill: ${b(formatINR(p.totalAmountPaise))}`,
     `Paid: ${formatINR(p.paidAmountPaise)}`,
-    `Balance Due: *${formatINR(p.balancePaise)}*`,
+    `Balance Due: ${b(formatINR(p.balancePaise))}`,
   ];
+}
 
+export function shareBookingOnWhatsApp(booking, businessName = 'RentFlow Rental') {
+  const phone = String(booking.customerPhone || '').replace(/\D/g, '');
+  const fullPhone = phone.length === 10 ? `91${phone}` : phone;
+  const lines = buildBookingInvoiceLines(booking, businessName, true);
   const url = fullPhone
     ? `https://wa.me/${fullPhone}?text=${encodeURIComponent(lines.join('\n'))}`
     : `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+  Linking.openURL(url);
+}
+
+export function shareBookingBySms(booking, businessName = 'RentFlow Rental') {
+  const phone = String(booking.customerPhone || '').replace(/\D/g, '');
+  const fullPhone = phone.length === 10 ? `+91${phone}` : phone;
+  const body = buildBookingInvoiceLines(booking, businessName, false).join('\n');
+  const url = fullPhone
+    ? `sms:${fullPhone}?body=${encodeURIComponent(body)}`
+    : `sms:?body=${encodeURIComponent(body)}`;
   Linking.openURL(url);
 }
 

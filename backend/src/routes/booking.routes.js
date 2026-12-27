@@ -11,6 +11,7 @@ import { checkAvailability } from '../utils/availability.js';
 import { assertActiveSubscription } from '../utils/planLimits.js';
 import { recordAudit } from '../utils/audit.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
+import { indianPhoneOptional } from '../utils/validators.js';
 
 const bookingItemInput = z.object({
   equipmentId: z.string(),
@@ -27,7 +28,8 @@ const createBookingSchema = z.object({
   newCustomer: z
     .object({
       name: z.string().min(2),
-      phone: z.string().trim().optional().default(''),
+      phone: indianPhoneOptional,
+      isWhatsappNumber: z.boolean().optional().default(true),
       town: z.string().optional().default(''),
     })
     .optional(),
@@ -123,7 +125,8 @@ export async function bookingRoutes(app) {
     const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
     const baseQuery = Booking.find(filter)
       .sort({ createdAt: -1 })
-      .populate('items.equipmentId', 'categorySlug trackingType');
+      .populate('items.equipmentId', 'categorySlug trackingType')
+      .populate('customerId', 'name phone email isWhatsappNumber');
     const [bookings, total] = await Promise.all([
       hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
       Booking.countDocuments(filter),
@@ -187,6 +190,7 @@ export async function bookingRoutes(app) {
             businessId: req.businessId,
             name: body.newCustomer.name.trim(),
             phone: cleanPhone,
+            isWhatsappNumber: cleanPhone ? body.newCustomer.isWhatsappNumber !== false : false,
             town: body.newCustomer.town || '',
           });
         } catch (err) {
@@ -196,6 +200,7 @@ export async function bookingRoutes(app) {
               businessId: req.businessId,
               name: body.newCustomer.name.trim(),
               phone: '',
+              isWhatsappNumber: false,
               town: body.newCustomer.town || '',
             });
           } else {
@@ -367,11 +372,13 @@ export async function bookingRoutes(app) {
 
   app.get('/bookings/:id', { preHandler: requirePermission('bookings.view') }, async (req) => {
     const booking = assertFound(
-      await Booking.findOne({ _id: req.params.id, businessId: req.businessId }).populate({
-        path: 'items.equipmentId',
-        select: 'categorySlug trackingType branchId',
-        populate: { path: 'branchId', select: 'name town' },
-      }),
+      await Booking.findOne({ _id: req.params.id, businessId: req.businessId })
+        .populate({
+          path: 'items.equipmentId',
+          select: 'categorySlug trackingType branchId',
+          populate: { path: 'branchId', select: 'name town' },
+        })
+        .populate('customerId', 'name phone email isWhatsappNumber'),
       'Booking not found'
     );
     const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });

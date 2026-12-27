@@ -49,6 +49,116 @@ async function sendViaTwilio({ to, from, body, channel, cleanPhone, purpose, cos
   }
 }
 
+function hasLiveSmsConfig() {
+  return Boolean(
+    process.env.FAST2SMS_API_KEY?.trim() ||
+    (process.env.MSG91_AUTH_KEY?.trim() && process.env.MSG91_TEMPLATE_ID?.trim()) ||
+    (process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim() && process.env.TWILIO_SMS_FROM?.trim())
+  );
+}
+
+async function sendSmsOtp({ clean10, e164, phone, otp, purpose, smsCostPaise }) {
+  // SMS Channel: Fast2SMS -> MSG91 -> Twilio SMS
+  const fast2smsKey = process.env.FAST2SMS_API_KEY?.trim();
+  if (fast2smsKey && clean10.length === 10) {
+    try {
+      const res = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+        method: 'POST',
+        headers: {
+          authorization: fast2smsKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          route: 'otp',
+          variables_values: String(otp),
+          numbers: clean10,
+        }),
+      });
+      const ok = res.ok;
+      const errText = ok ? '' : await res.text().catch(() => 'Fast2SMS API error');
+      await OtpUsageLog.create({
+        phone: clean10,
+        channel: 'sms',
+        purpose,
+        provider: 'fast2sms',
+        status: ok ? 'sent' : 'failed',
+        estimatedCostPaise: ok ? smsCostPaise : 0,
+        errorMessage: errText.slice(0, 300),
+      });
+      return { liveSent: ok, provider: 'fast2sms', actualChannel: 'sms' };
+    } catch (err) {
+      await OtpUsageLog.create({
+        phone: clean10,
+        channel: 'sms',
+        purpose,
+        provider: 'fast2sms',
+        status: 'failed',
+        estimatedCostPaise: 0,
+        errorMessage: String(err?.message || 'Fast2SMS request failed').slice(0, 300),
+      });
+      return { liveSent: false, provider: 'fast2sms', actualChannel: 'sms' };
+    }
+  }
+
+  const msg91Key = process.env.MSG91_AUTH_KEY?.trim();
+  const msg91Template = process.env.MSG91_TEMPLATE_ID?.trim();
+  if (msg91Key && msg91Template) {
+    try {
+      const res = await fetch('https://control.msg91.com/api/v5/otp', {
+        method: 'POST',
+        headers: {
+          authkey: msg91Key,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          template_id: msg91Template,
+          mobile: e164,
+          otp: String(otp),
+        }),
+      });
+      const ok = res.ok;
+      const errText = ok ? '' : await res.text().catch(() => 'MSG91 API error');
+      await OtpUsageLog.create({
+        phone: clean10 || phone,
+        channel: 'sms',
+        purpose,
+        provider: 'msg91',
+        status: ok ? 'sent' : 'failed',
+        estimatedCostPaise: ok ? smsCostPaise : 0,
+        errorMessage: errText.slice(0, 300),
+      });
+      return { liveSent: ok, provider: 'msg91', actualChannel: 'sms' };
+    } catch (err) {
+      await OtpUsageLog.create({
+        phone: clean10 || phone,
+        channel: 'sms',
+        purpose,
+        provider: 'msg91',
+        status: 'failed',
+        estimatedCostPaise: 0,
+        errorMessage: String(err?.message || 'MSG91 request failed').slice(0, 300),
+      });
+      return { liveSent: false, provider: 'msg91', actualChannel: 'sms' };
+    }
+  }
+
+  const twilioSmsFrom = process.env.TWILIO_SMS_FROM?.trim();
+  if (twilioSmsFrom) {
+    const twilioRes = await sendViaTwilio({
+      to: `+${e164}`,
+      from: twilioSmsFrom,
+      body: `Your RentFlow verification OTP is ${otp}. Valid for 10 minutes.`,
+      channel: 'sms',
+      cleanPhone: clean10 || phone,
+      purpose,
+      costPaise: smsCostPaise,
+    });
+    if (twilioRes) return { ...twilioRes, actualChannel: 'sms' };
+  }
+
+  return null;
+}
+
 export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose = 'login' }) {
   const clean10 = normalizeIndianDigits(phone);
   const e164 = clean10.length === 10 ? `91${clean10}` : String(phone || '').replace(/\D/g, '');
@@ -56,11 +166,14 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
   const smsCostPaise = Math.max(0, Number(process.env.SMS_COST_PAISE ?? 25));
 
   if (channel === 'whatsapp') {
+    let attemptedWa = false;
+    let waResult = null;
     const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
     const waToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
     const waTemplate = process.env.WHATSAPP_OTP_TEMPLATE?.trim() || 'otp_verification';
 
     if (waPhoneId && waToken) {
+      attemptedWa = true;
       try {
         const res = await fetch(`https://graph.facebook.com/v20.0/${waPhoneId}/messages`, {
           method: 'POST',
@@ -93,7 +206,8 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
           estimatedCostPaise: ok ? waCostPaise : 0,
           errorMessage: errText.slice(0, 300),
         });
-        return { liveSent: ok, provider: 'meta_whatsapp' };
+        if (ok) return { liveSent: true, provider: 'meta_whatsapp', actualChannel: 'whatsapp', fallbackUsed: false };
+        waResult = { liveSent: false, provider: 'meta_whatsapp', actualChannel: 'whatsapp', fallbackUsed: false };
       } catch (err) {
         await OtpUsageLog.create({
           phone: clean10 || phone,
@@ -104,12 +218,13 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
           estimatedCostPaise: 0,
           errorMessage: String(err?.message || 'WhatsApp request failed').slice(0, 300),
         });
-        return { liveSent: false, provider: 'meta_whatsapp' };
+        waResult = { liveSent: false, provider: 'meta_whatsapp', actualChannel: 'whatsapp', fallbackUsed: false };
       }
     }
 
     const twilioWaFrom = process.env.TWILIO_WHATSAPP_FROM?.trim();
-    if (twilioWaFrom) {
+    if (!waResult && twilioWaFrom) {
+      attemptedWa = true;
       const normalizedFrom = twilioWaFrom.startsWith('whatsapp:') ? twilioWaFrom : `whatsapp:${twilioWaFrom}`;
       const twilioRes = await sendViaTwilio({
         to: `whatsapp:+${e164}`,
@@ -120,8 +235,23 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
         purpose,
         costPaise: waCostPaise,
       });
-      if (twilioRes) return twilioRes;
+      if (twilioRes?.liveSent) {
+        return { ...twilioRes, actualChannel: 'whatsapp', fallbackUsed: false };
+      }
+      if (twilioRes) {
+        waResult = { ...twilioRes, actualChannel: 'whatsapp', fallbackUsed: false };
+      }
     }
+
+    // Auto-fallback to SMS if WhatsApp failed (or wasn't configured) and SMS is available
+    if (hasLiveSmsConfig()) {
+      const smsRes = await sendSmsOtp({ clean10, e164, phone, otp, purpose, smsCostPaise });
+      if (smsRes) {
+        return { ...smsRes, fallbackUsed: attemptedWa };
+      }
+    }
+
+    if (waResult) return waResult;
 
     await OtpUsageLog.create({
       phone: clean10 || phone,
@@ -131,106 +261,11 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
       status: 'sent',
       estimatedCostPaise: waCostPaise,
     });
-    return { liveSent: false, provider: 'demo' };
+    return { liveSent: false, provider: 'demo', actualChannel: 'whatsapp', fallbackUsed: false };
   }
 
-  // SMS Channel: Fast2SMS or MSG91
-  const fast2smsKey = process.env.FAST2SMS_API_KEY?.trim();
-  if (fast2smsKey && clean10.length === 10) {
-    try {
-      const res = await fetch('https://www.fast2sms.com/dev/bulkV2', {
-        method: 'POST',
-        headers: {
-          authorization: fast2smsKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          route: 'otp',
-          variables_values: String(otp),
-          numbers: clean10,
-        }),
-      });
-      const ok = res.ok;
-      const errText = ok ? '' : await res.text().catch(() => 'Fast2SMS API error');
-      await OtpUsageLog.create({
-        phone: clean10,
-        channel: 'sms',
-        purpose,
-        provider: 'fast2sms',
-        status: ok ? 'sent' : 'failed',
-        estimatedCostPaise: ok ? smsCostPaise : 0,
-        errorMessage: errText.slice(0, 300),
-      });
-      return { liveSent: ok, provider: 'fast2sms' };
-    } catch (err) {
-      await OtpUsageLog.create({
-        phone: clean10,
-        channel: 'sms',
-        purpose,
-        provider: 'fast2sms',
-        status: 'failed',
-        estimatedCostPaise: 0,
-        errorMessage: String(err?.message || 'Fast2SMS request failed').slice(0, 300),
-      });
-      return { liveSent: false, provider: 'fast2sms' };
-    }
-  }
-
-  const msg91Key = process.env.MSG91_AUTH_KEY?.trim();
-  const msg91Template = process.env.MSG91_TEMPLATE_ID?.trim();
-  if (msg91Key && msg91Template) {
-    try {
-      const res = await fetch('https://control.msg91.com/api/v5/otp', {
-        method: 'POST',
-        headers: {
-          authkey: msg91Key,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          template_id: msg91Template,
-          mobile: e164,
-          otp: String(otp),
-        }),
-      });
-      const ok = res.ok;
-      const errText = ok ? '' : await res.text().catch(() => 'MSG91 API error');
-      await OtpUsageLog.create({
-        phone: clean10 || phone,
-        channel: 'sms',
-        purpose,
-        provider: 'msg91',
-        status: ok ? 'sent' : 'failed',
-        estimatedCostPaise: ok ? smsCostPaise : 0,
-        errorMessage: errText.slice(0, 300),
-      });
-      return { liveSent: ok, provider: 'msg91' };
-    } catch (err) {
-      await OtpUsageLog.create({
-        phone: clean10 || phone,
-        channel: 'sms',
-        purpose,
-        provider: 'msg91',
-        status: 'failed',
-        estimatedCostPaise: 0,
-        errorMessage: String(err?.message || 'MSG91 request failed').slice(0, 300),
-      });
-      return { liveSent: false, provider: 'msg91' };
-    }
-  }
-
-  const twilioSmsFrom = process.env.TWILIO_SMS_FROM?.trim();
-  if (twilioSmsFrom) {
-    const twilioRes = await sendViaTwilio({
-      to: `+${e164}`,
-      from: twilioSmsFrom,
-      body: `Your RentFlow verification OTP is ${otp}. Valid for 10 minutes.`,
-      channel: 'sms',
-      cleanPhone: clean10 || phone,
-      purpose,
-      costPaise: smsCostPaise,
-    });
-    if (twilioRes) return twilioRes;
-  }
+  const smsRes = await sendSmsOtp({ clean10, e164, phone, otp, purpose, smsCostPaise });
+  if (smsRes) return { ...smsRes, fallbackUsed: false };
 
   await OtpUsageLog.create({
     phone: clean10 || phone,
@@ -240,6 +275,6 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
     status: 'sent',
     estimatedCostPaise: smsCostPaise,
   });
-  return { liveSent: false, provider: 'demo' };
+  return { liveSent: false, provider: 'demo', actualChannel: 'sms', fallbackUsed: false };
 }
 

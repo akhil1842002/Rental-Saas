@@ -8,10 +8,41 @@ import { SubscriptionPlan } from '../models/SubscriptionPlan.js';
 import { Subscription } from '../models/Subscription.js';
 import { SubscriptionPayment } from '../models/SubscriptionPayment.js';
 import { OtpCode } from '../models/OtpCode.js';
-import { requireAuth, signTokens } from '../middleware/auth.js';
+import { requireAuth, requireTenant, signTokens } from '../middleware/auth.js';
 import { AppError } from '../utils/errors.js';
 import { createPlatformNotification } from '../utils/notifications.js';
 import { sendOtpMessage } from '../utils/messaging.js';
+import { OtpUsageLog } from '../models/OtpUsageLog.js';
+import { indianPhoneOptional, indianPhoneRequired } from '../utils/validators.js';
+
+const OTP_COOLDOWN_SEC = 30;
+const OTP_HOURLY_LIMIT = 6;
+
+async function enforceOtpRateLimit(phone) {
+  const cleanDigits = String(phone || '').replace(/\D/g, '');
+  const clean10 = cleanDigits.length === 12 && cleanDigits.startsWith('91') ? cleanDigits.slice(2) : cleanDigits;
+  if (!clean10) return;
+
+  const last = await OtpUsageLog.findOne({ phone: clean10 }).sort({ createdAt: -1 }).lean();
+  if (last) {
+    const elapsedSec = Math.floor((Date.now() - new Date(last.createdAt).getTime()) / 1000);
+    if (elapsedSec < OTP_COOLDOWN_SEC) {
+      const waitSec = Math.max(1, OTP_COOLDOWN_SEC - elapsedSec);
+      const err = new AppError(`Please wait ${waitSec}s before requesting another OTP`, 429, 'OTP_COOLDOWN');
+      err.retryAfterSeconds = waitSec;
+      throw err;
+    }
+  }
+
+  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+  const recentCount = await OtpUsageLog.countDocuments({
+    phone: clean10,
+    createdAt: { $gte: oneHourAgo },
+  });
+  if (recentCount >= OTP_HOURLY_LIMIT) {
+    throw new AppError('Too many OTP requests. Please try again after 1 hour.', 429, 'OTP_RATE_LIMIT');
+  }
+}
 import { TENANT_PERMISSIONS } from '../constants/permissions.js';
 
 function mapMembershipsToBusinesses(memberships) {
@@ -34,7 +65,7 @@ function mapMembershipsToBusinesses(memberships) {
 
 const registerSchema = z.object({
   ownerName: z.string().min(2),
-  phone: z.string().min(8),
+  phone: indianPhoneRequired,
   email: z.string().email().optional().or(z.literal('')),
   password: z.string().min(6),
   businessName: z.string().min(2),
@@ -64,7 +95,7 @@ export async function authRoutes(app) {
     const schema = z.object({
       planId: z.string(),
       billingCycle: z.enum(['monthly', 'annual', 'trial']).default('monthly'),
-      phone: z.string().optional().default(''),
+      phone: indianPhoneOptional,
       otp: z.string().optional().default(''),
     });
     const body = schema.parse(req.body || {});
@@ -180,7 +211,7 @@ export async function authRoutes(app) {
       passwordHash,
       userType: 'business_owner',
       isWhatsappNumber: body.isWhatsappNumber !== false,
-      otpChannel: body.isWhatsappNumber !== false ? 'whatsapp' : 'sms',
+      otpChannel: 'sms',
     });
 
     const business = await Business.create({
@@ -288,6 +319,7 @@ export async function authRoutes(app) {
         email: user.email,
         userType: user.userType,
         preferredLanguage: user.preferredLanguage,
+        isWhatsappNumber: user.isWhatsappNumber !== false,
       },
       business,
     });
@@ -325,6 +357,17 @@ export async function authRoutes(app) {
     ) {
       throw new AppError('App login is disabled for this staff member', 403, 'LOGIN_DISABLED');
     }
+    if (
+      ['business_owner', 'business_employee'].includes(user.userType) &&
+      memberships.length > 0 &&
+      memberships.every((m) => m.businessId?.status === 'suspended')
+    ) {
+      throw new AppError(
+        'Your business account has been suspended. Please contact support.',
+        403,
+        'BUSINESS_SUSPENDED'
+      );
+    }
     const tokens = signTokens(user);
 
     return {
@@ -337,6 +380,7 @@ export async function authRoutes(app) {
         userType: user.userType,
         platformPermissions: user.platformPermissions,
         preferredLanguage: user.preferredLanguage,
+        isWhatsappNumber: user.isWhatsappNumber !== false,
       },
       businesses: mapMembershipsToBusinesses(memberships),
     };
@@ -344,13 +388,14 @@ export async function authRoutes(app) {
 
   app.post('/auth/otp/send', async (req) => {
     const schema = z.object({
-      phone: z.string().min(8),
+      phone: indianPhoneRequired,
       channel: z.enum(['whatsapp', 'sms']).optional(),
       purpose: z.enum(['login', 'register']).default('login'),
     });
     const body = schema.parse(req.body || {});
     const phone = body.phone.trim();
-    let channel = body.channel || 'whatsapp';
+    // SMS-only OTP (Fast2SMS): never attempt WhatsApp OTP even if user has WhatsApp number
+    const channel = 'sms';
 
     if (body.purpose === 'login') {
       const user = await User.findOne({ phone });
@@ -360,13 +405,14 @@ export async function authRoutes(app) {
       if (user.status !== 'active') {
         throw new AppError('Your account has been suspended', 403, 'USER_SUSPENDED');
       }
-      channel = body.channel || user.otpChannel || 'whatsapp';
     } else {
       const existing = await User.findOne({ phone });
       if (existing) {
         throw new AppError('Phone number is already registered', 409, 'PHONE_EXISTS');
       }
     }
+
+    await enforceOtpRateLimit(phone);
 
     const otp = String(Math.floor(100000 + Math.random() * 900000));
     const codeHash = await bcrypt.hash(otp, 8);
@@ -382,25 +428,36 @@ export async function authRoutes(app) {
     const delivery = await sendOtpMessage({
       phone,
       otp,
-      channel,
+      channel: 'sms',
       purpose: body.purpose,
     });
 
+    if (delivery.provider !== 'demo' && !delivery.liveSent) {
+      throw new AppError(
+        'Could not deliver SMS OTP right now. Please retry after 30 seconds.',
+        502,
+        'OTP_DELIVERY_FAILED'
+      );
+    }
+
     const showDemoOtp =
       !delivery.liveSent &&
+      delivery.provider === 'demo' &&
       (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_OTP === 'true');
     return {
       sent: true,
-      channel,
+      channel: 'sms',
+      fallbackUsed: false,
       provider: delivery.provider,
-      message: `OTP sent via ${channel === 'whatsapp' ? 'WhatsApp' : 'SMS'} (valid 10 mins)`,
+      cooldownSeconds: OTP_COOLDOWN_SEC,
+      message: 'OTP sent via SMS (valid 10 mins)',
       demoOtp: showDemoOtp ? otp : undefined,
     };
   });
 
   app.post('/auth/otp/verify', async (req) => {
     const schema = z.object({
-      phone: z.string().min(8),
+      phone: indianPhoneRequired,
       otp: z.string().min(4),
     });
     const body = schema.parse(req.body || {});
@@ -503,6 +560,8 @@ export async function authRoutes(app) {
     if (!user) {
       throw new AppError('No account found with that phone or email', 404, 'USER_NOT_FOUND');
     }
+    await enforceOtpRateLimit(user.phone);
+
     const otp = String(Math.floor(100000 + Math.random() * 900000));
     const codeHash = await bcrypt.hash(otp, 8);
     user.resetOtp = {
@@ -510,19 +569,33 @@ export async function authRoutes(app) {
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     };
     await user.save();
+    // SMS-only OTP (Fast2SMS)
     const delivery = await sendOtpMessage({
       phone: user.phone,
       otp,
-      channel: user.otpChannel || 'whatsapp',
+      channel: 'sms',
       purpose: 'reset_password',
     });
+
+    if (delivery.provider !== 'demo' && !delivery.liveSent) {
+      throw new AppError(
+        'Could not deliver reset SMS OTP right now. Please retry after 30 seconds.',
+        502,
+        'OTP_DELIVERY_FAILED'
+      );
+    }
+
     const showDemoOtp =
       !delivery.liveSent &&
+      delivery.provider === 'demo' &&
       (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_OTP === 'true');
     return {
       sent: true,
+      channel: 'sms',
+      fallbackUsed: false,
       provider: delivery.provider,
-      message: 'OTP generated for password reset (valid 10 minutes)',
+      cooldownSeconds: OTP_COOLDOWN_SEC,
+      message: 'Reset OTP sent via SMS (valid 10 mins)',
       demoOtp: showDemoOtp ? otp : undefined,
     };
   });
@@ -552,6 +625,130 @@ export async function authRoutes(app) {
     user.resetOtp = { codeHash: '', expiresAt: null };
     await user.save();
     return { reset: true };
+  });
+
+  app.post('/auth/phone-change/send-otp', { preHandler: requireTenant }, async (req) => {
+    const schema = z.object({
+      newPhone: z.string().regex(/^[6-9]\d{9}$/, 'Enter valid 10-digit Indian mobile number'),
+    });
+    const { newPhone } = schema.parse(req.body || {});
+    const cleanPhone = newPhone.trim();
+
+    if (cleanPhone === req.user.phone) {
+      throw new AppError('New mobile number is the same as your current number', 400, 'SAME_PHONE');
+    }
+    const existing = await User.findOne({ phone: cleanPhone, _id: { $ne: req.user._id } });
+    if (existing) {
+      throw new AppError('This mobile number is already registered with another account', 409, 'PHONE_EXISTS');
+    }
+
+    await enforceOtpRateLimit(cleanPhone);
+
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    const codeHash = await bcrypt.hash(otp, 8);
+    await OtpCode.deleteMany({ phone: cleanPhone, purpose: 'phone_change' });
+    await OtpCode.create({
+      phone: cleanPhone,
+      purpose: 'phone_change',
+      channel: 'sms',
+      codeHash,
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    });
+
+    const delivery = await sendOtpMessage({
+      phone: cleanPhone,
+      otp,
+      channel: 'sms',
+      purpose: 'phone_change',
+    });
+
+    if (delivery.provider !== 'demo' && !delivery.liveSent) {
+      throw new AppError(
+        'Could not deliver SMS OTP right now. Please retry after 30 seconds.',
+        502,
+        'OTP_DELIVERY_FAILED'
+      );
+    }
+
+    const showDemoOtp =
+      !delivery.liveSent &&
+      delivery.provider === 'demo' &&
+      (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEMO_OTP === 'true');
+    return {
+      sent: true,
+      channel: 'sms',
+      provider: delivery.provider,
+      cooldownSeconds: OTP_COOLDOWN_SEC,
+      message: 'Verification OTP sent via SMS (valid 10 mins)',
+      demoOtp: showDemoOtp ? otp : undefined,
+    };
+  });
+
+  app.post('/auth/phone-change/verify-otp', { preHandler: requireTenant }, async (req) => {
+    const schema = z.object({
+      newPhone: z.string().regex(/^[6-9]\d{9}$/, 'Enter valid 10-digit Indian mobile number'),
+      otp: z.string().min(4),
+      isWhatsappNumber: z.boolean().optional(),
+    });
+    const { newPhone, otp, isWhatsappNumber } = schema.parse(req.body || {});
+    const cleanPhone = newPhone.trim();
+
+    const otpRec = await OtpCode.findOne({ phone: cleanPhone, purpose: 'phone_change' }).sort({ createdAt: -1 });
+    if (!otpRec || otpRec.expiresAt < new Date()) {
+      throw new AppError('OTP expired or not requested. Please tap Send OTP.', 400, 'OTP_EXPIRED');
+    }
+    const valid = await bcrypt.compare(otp.trim(), otpRec.codeHash);
+    if (!valid) {
+      throw new AppError('Invalid OTP code', 400, 'INVALID_OTP');
+    }
+
+    const existing = await User.findOne({ phone: cleanPhone, _id: { $ne: req.user._id } });
+    if (existing) {
+      throw new AppError('This mobile number is already registered with another account', 409, 'PHONE_EXISTS');
+    }
+
+    await OtpCode.deleteMany({ phone: cleanPhone, purpose: 'phone_change' });
+
+    const userUpdate = { phone: cleanPhone };
+    if (typeof isWhatsappNumber === 'boolean') {
+      userUpdate.isWhatsappNumber = isWhatsappNumber;
+    }
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: userUpdate },
+      { new: true }
+    ).select('-passwordHash -resetOtp');
+
+    let updatedBusiness = req.business;
+    if (req.membership?.isOwner) {
+      updatedBusiness = await Business.findByIdAndUpdate(
+        req.businessId,
+        { $set: { phone: cleanPhone } },
+        { new: true }
+      );
+    }
+
+    return { user: updatedUser, business: updatedBusiness };
+  });
+
+  app.post('/auth/change-password', { preHandler: requireAuth }, async (req) => {
+    const schema = z.object({
+      currentPassword: z.string().min(1, 'Current password is required'),
+      newPassword: z.string().min(6, 'New password must be at least 6 characters'),
+    });
+    const { currentPassword, newPassword } = schema.parse(req.body || {});
+    if (currentPassword === newPassword) {
+      throw new AppError('New password must be different from your current password', 400, 'SAME_PASSWORD');
+    }
+    const user = await User.findById(req.user._id);
+    if (!user) throw new AppError('User not found', 404, 'USER_NOT_FOUND');
+    const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!valid) {
+      throw new AppError('Current password is incorrect', 400, 'INVALID_CURRENT_PASSWORD');
+    }
+    user.passwordHash = await bcrypt.hash(newPassword, 10);
+    await user.save();
+    return { changed: true };
   });
 }
 

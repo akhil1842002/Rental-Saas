@@ -20,7 +20,16 @@ import { API_URL, api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { colors, shadow } from '../theme';
-import { formatDate, formatDateTime, formatINR, isValidIndianPhone, sanitizeIndianPhone } from '../utils/format';
+import {
+  formatDate,
+  formatDateTime,
+  formatINR,
+  isValidIndianPhone,
+  sanitizeIndianPhone,
+  shareBookingBySms,
+  shareBookingOnWhatsApp,
+} from '../utils/format';
+import { printBookingPdf, shareBookingPdf } from '../utils/invoicePdf';
 import { DatePickerField, toYMD } from '../components/DatePickerField';
 import { QuickBookingModal } from '../components/QuickBookingModal';
 
@@ -28,7 +37,7 @@ const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 
 export function MoreScreen({ route }) {
   const navigation = useNavigation();
-  const { user, business, setBusiness, can, lang, t, themeMode, themeColors, fontPreset, fs, setFontPreset, setLanguage, toggleTheme, logout } = useAuth();
+  const { user, setUser, business, setBusiness, isOwner, can, lang, t, themeMode, themeColors, fontPreset, fs, setFontPreset, setLanguage, toggleTheme, logout } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const [section, setSection] = useState('menu'); // menu | customers | maintenance | calendar | reports | support
   const [sectionLoading, setSectionLoading] = useState(false);
@@ -74,6 +83,11 @@ export function MoreScreen({ route }) {
   const [customers, setCustomers] = useState([]);
   const [maintenance, setMaintenance] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [invoices, setInvoices] = useState([]);
+  const [invStatusFilter, setInvStatusFilter] = useState('all');
+  const [invSummary, setInvSummary] = useState({ totalBilledPaise: 0, totalPaidPaise: 0, totalBalancePaise: 0 });
+  const [invBusyId, setInvBusyId] = useState(null);
+  const [detailInvoice, setDetailInvoice] = useState(null);
   const [attTab, setAttTab] = useState('daily'); // 'daily' | 'monthly'
   const [attDate, setAttDate] = useState(() => toYMD(new Date()));
   const [attMonth, setAttMonth] = useState(() => {
@@ -132,16 +146,35 @@ export function MoreScreen({ route }) {
   const [openCalAddBooking, setOpenCalAddBooking] = useState(false);
   const [openBizEdit, setOpenBizEdit] = useState(false);
   const [bizSaving, setBizSaving] = useState(false);
+  const [openChangePw, setOpenChangePw] = useState(false);
+  const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
+  const [pwSaving, setPwSaving] = useState(false);
+  const [showPwFields, setShowPwFields] = useState(false);
   const [bizForm, setBizForm] = useState({
     name: '',
     phone: '',
+    email: '',
+    isWhatsappNumber: true,
     address: '',
     town: '',
     district: '',
     pinCode: '',
     gstin: '',
   });
-  const [custForm, setCustForm] = useState({ name: '', phone: '', town: '' });
+  const [phoneOtp, setPhoneOtp] = useState('');
+  const [phoneOtpSent, setPhoneOtpSent] = useState(false);
+  const [phoneOtpCooldown, setPhoneOtpCooldown] = useState(0);
+  const [phoneOtpHint, setPhoneOtpHint] = useState('');
+  const [phoneOtpBusy, setPhoneOtpBusy] = useState(false);
+  const [custForm, setCustForm] = useState({ name: '', phone: '', isWhatsappNumber: true, town: '' });
+
+  useEffect(() => {
+    if (phoneOtpCooldown <= 0) return undefined;
+    const id = setInterval(() => {
+      setPhoneOtpCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [phoneOtpCooldown > 0]);
 
   const [openAddMaint, setOpenAddMaint] = useState(false);
   const [maintForm, setMaintForm] = useState({
@@ -313,6 +346,17 @@ export function MoreScreen({ route }) {
         const list = res.data.expenses || [];
         setExpenses((prev) => (append ? [...prev, ...list] : list));
         if (res.data?.pagination) setSecPagination(res.data.pagination);
+      } else if (sec === 'invoices') {
+        const res = await api.get('/invoices', {
+          params: {
+            ...pageParams,
+            ...(invStatusFilter !== 'all' ? { status: invStatusFilter } : {}),
+          },
+        });
+        const list = res.data.invoices || [];
+        setInvoices((prev) => (append ? [...prev, ...list] : list));
+        if (res.data?.summary) setInvSummary(res.data.summary);
+        if (res.data?.pagination) setSecPagination(res.data.pagination);
       } else if (sec === 'calendar') {
         const res = await api.get('/bookings/calendar');
         setCalendar(res.data.events || []);
@@ -366,12 +410,12 @@ export function MoreScreen({ route }) {
   };
 
   useEffect(() => {
-    if (!['customers', 'maintenance', 'expenses', 'support'].includes(section)) return undefined;
+    if (!['customers', 'maintenance', 'expenses', 'invoices', 'support'].includes(section)) return undefined;
     const timer = setTimeout(() => {
       loadSection(section, true, 1, false, sectionSearch);
     }, 350);
     return () => clearTimeout(timer);
-  }, [sectionSearch, section]);
+  }, [sectionSearch, section, invStatusFilter]);
 
   const renderLoadMoreBtn = (loadedCount) => {
     if (!secPagination?.hasMore) return null;
@@ -561,7 +605,7 @@ export function MoreScreen({ route }) {
       showAlert({ title: 'Name Required', message: 'Enter customer name (at least 2 characters).', type: 'error' });
       return;
     }
-    if (!isValidIndianPhone(cleanPhone)) {
+    if (cleanPhone && !isValidIndianPhone(cleanPhone)) {
       showAlert({ title: 'Invalid Mobile Number', message: 'Enter a valid 10-digit Indian mobile number (starts with 6-9).', type: 'error' });
       return;
     }
@@ -570,17 +614,19 @@ export function MoreScreen({ route }) {
         await api.patch(`/customers/${custForm._editId}`, {
           name: custForm.name.trim(),
           phone: cleanPhone,
+          isWhatsappNumber: cleanPhone ? custForm.isWhatsappNumber !== false : false,
           town: custForm.town.trim(),
         });
       } else {
         await api.post('/customers', {
           name: custForm.name.trim(),
           phone: cleanPhone,
+          isWhatsappNumber: cleanPhone ? custForm.isWhatsappNumber !== false : false,
           town: custForm.town.trim(),
         });
       }
       setOpenAddCust(false);
-      setCustForm({ _editId: null, name: '', phone: '', town: '' });
+      setCustForm({ _editId: null, name: '', phone: '', isWhatsappNumber: true, town: '' });
       loadSection('customers');
     } catch (err) {
       showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save customer', type: 'error' });
@@ -777,7 +823,7 @@ export function MoreScreen({ route }) {
           </View>
         ) : (
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
-            {['customers', 'maintenance', 'expenses', 'team', 'branches', 'support'].includes(section) && (
+            {['customers', 'maintenance', 'expenses', 'invoices', 'team', 'branches', 'support'].includes(section) && (
               <View
                 style={{
                   flexDirection: 'row',
@@ -822,7 +868,7 @@ export function MoreScreen({ route }) {
                     <TouchableOpacity
                       style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
                       onPress={() => {
-                        setCustForm({ _editId: null, name: '', phone: '', town: '' });
+                        setCustForm({ _editId: null, name: '', phone: '', isWhatsappNumber: true, town: '' });
                         setOpenAddCust(true);
                       }}
                     >
@@ -841,7 +887,8 @@ export function MoreScreen({ route }) {
                       <Text style={[styles.itemTitle, { color: themeColors.text }]}>{c.name}</Text>
                       <View style={styles.rowBetween}>
                         <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
-                          {c.phone} • {c.town || '-'}
+                          {c.phone || 'No phone'} • {c.town || '-'}
+                          {c.phone && c.isWhatsappNumber === false ? ' • No WA' : ''}
                         </Text>
                         <Text
                           style={{
@@ -863,6 +910,7 @@ export function MoreScreen({ route }) {
                                   _editId: c._id,
                                   name: c.name || '',
                                   phone: c.phone || '',
+                                  isWhatsappNumber: c.isWhatsappNumber !== false,
                                   town: c.town || '',
                                 });
                                 setOpenAddCust(true);
@@ -999,7 +1047,7 @@ export function MoreScreen({ route }) {
               };
               const [my, mm] = attMonth.split('-').map(Number);
               const monthLabel = `${MONTHS_SHORT[(mm || 1) - 1]} ${my}`;
-              const activeStaff = attStaff.filter((m) => m.status !== 'inactive' && !m.excludeFromBookingStaff);
+              const activeStaff = attStaff.filter((m) => !m.isOwner && m.status !== 'inactive' && !m.excludeFromBookingStaff);
               const markStatus = async (emp, clickedStatus) => {
                 const empId = String(emp._id);
                 const current = attRecords[empId];
@@ -1137,9 +1185,11 @@ export function MoreScreen({ route }) {
                                 <View style={{ flex: 1, paddingRight: 8 }}>
                                   <Text style={[styles.itemTitle, { color: themeColors.text }]}>
                                     {emp.userId?.name || emp.name || 'Staff'}
+                                    {emp.isSelf ? ' (You)' : ''}
                                   </Text>
                                   <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 1 }}>
                                     {st === 'present' ? 'Full Day' : st === 'half_day' ? 'Half Day' : st === 'absent' ? 'Absent' : 'No Work / Off'}
+                                    {!isOwner && emp.isSelf ? '  •  Owner marks your attendance' : ''}
                                   </Text>
                                 </View>
                                 {busy && <ActivityIndicator size="small" color={attAccent} />}
@@ -1151,7 +1201,7 @@ export function MoreScreen({ route }) {
                                   { key: 'absent', label: 'Absent', bg: '#DC2626' },
                                 ].map((opt) => {
                                   const active = st === opt.key;
-                                  const canMark = can('attendance.manage');
+                                  const canMark = can('attendance.manage') && (isOwner || !emp.isSelf);
                                   return (
                                     <TouchableOpacity
                                       key={opt.key}
@@ -1258,6 +1308,197 @@ export function MoreScreen({ route }) {
                       )}
                     </>
                   )}
+                </>
+              );
+            })()}
+
+            {section === 'invoices' && (() => {
+              const ownerNoWa = user?.isWhatsappNumber === false;
+              const canSendEmail = Boolean(
+                String(user?.email || '').trim() || String(business?.email || '').trim()
+              );
+              const invStatusStyle = (st) => {
+                if (st === 'paid') return { bg: themeMode === 'dark' ? '#14532D' : '#DCFCE7', text: themeMode === 'dark' ? '#86EFAC' : '#15803D' };
+                if (st === 'partial') return { bg: themeMode === 'dark' ? '#78350F' : '#FEF3C7', text: themeMode === 'dark' ? '#FDE68A' : '#B45309' };
+                if (st === 'cancelled') return { bg: themeMode === 'dark' ? '#881337' : '#FFE4E6', text: themeMode === 'dark' ? '#FECDD3' : '#BE123C' };
+                return { bg: themeMode === 'dark' ? '#7F1D1D' : '#FEE2E2', text: themeMode === 'dark' ? '#FECACA' : '#B91C1C' };
+              };
+              const buildShareBk = (inv) => {
+                const bkObj = inv.bookingId && typeof inv.bookingId === 'object' ? inv.bookingId : {};
+                return {
+                  ...bkObj,
+                  bookingNumber: bkObj.bookingNumber || inv.invoiceNumber,
+                  customerName: inv.customerName || bkObj.customerName || '',
+                  customerPhone: inv.customerPhone || bkObj.customerPhone || '',
+                  customerId: inv.customerId,
+                  startDate: bkObj.startDate || inv.issueDate || inv.createdAt,
+                  endDate: bkObj.endDate || inv.dueDate || inv.issueDate || inv.createdAt,
+                  items: bkObj.items || [],
+                  pricing: bkObj.pricing || {
+                    rentalSubtotalPaise: inv.subtotalPaise || 0,
+                    deliveryChargePaise: 0,
+                    discountPaise: inv.discountPaise || 0,
+                    taxPaise: inv.taxPaise || 0,
+                    totalAmountPaise: inv.totalPaise || 0,
+                    paidAmountPaise: inv.paidPaise || 0,
+                    balancePaise: inv.balancePaise || 0,
+                  },
+                };
+              };
+              return (
+                <>
+                  <View style={[cardStyle, { paddingVertical: 12 }]}>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <View style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: themeColors.textMuted }}>BILLED</Text>
+                        <Text style={{ fontSize: 14, fontWeight: '900', color: themeColors.text, marginTop: 2 }}>
+                          {formatINR(invSummary.totalBilledPaise)}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: themeColors.textMuted }}>PAID</Text>
+                        <Text style={{ fontSize: 14, fontWeight: '900', color: '#16A34A', marginTop: 2 }}>
+                          {formatINR(invSummary.totalPaidPaise)}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: themeColors.textMuted }}>DUE</Text>
+                        <Text style={{ fontSize: 14, fontWeight: '900', color: '#DC2626', marginTop: 2 }}>
+                          {formatINR(invSummary.totalBalancePaise)}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {[
+                        { key: 'all', label: 'All' },
+                        { key: 'paid', label: 'Paid' },
+                        { key: 'partial', label: 'Partial' },
+                        { key: 'unpaid', label: 'Unpaid' },
+                      ].map((f) => {
+                        const active = invStatusFilter === f.key;
+                        return (
+                          <TouchableOpacity
+                            key={f.key}
+                            onPress={() => setInvStatusFilter(f.key)}
+                            style={[
+                              styles.pill,
+                              { marginRight: 0, backgroundColor: themeColors.card, borderColor: themeColors.border },
+                              active && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
+                            ]}
+                          >
+                            <Text style={[styles.pillText, { color: themeColors.text }, active && styles.pillTextActive]}>
+                              {f.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+
+                  {invoices.length === 0 ? (
+                    <View style={[cardStyle, { alignItems: 'center', paddingVertical: 32 }]}>
+                      <Ionicons name="receipt-outline" size={34} color={themeColors.textMuted} />
+                      <Text style={{ color: themeColors.textMuted, fontSize: fs(14), fontWeight: '700', marginTop: 8 }}>
+                        No invoices found.
+                      </Text>
+                    </View>
+                  ) : (
+                    invoices.map((inv) => {
+                      const st = invStatusStyle(inv.status);
+                      const shareBk = buildShareBk(inv);
+                      const custNoWa =
+                        Boolean(String(inv.customerPhone || '').trim()) &&
+                        inv.customerId?.isWhatsappNumber === false;
+                      const canWa = !ownerNoWa && !custNoWa;
+                      const showEmail = canSendEmail || Boolean(String(inv.customerId?.email || '').trim());
+                      const busy = invBusyId === inv._id;
+                      return (
+                        <TouchableOpacity
+                          key={inv._id}
+                          activeOpacity={0.85}
+                          onPress={() => setDetailInvoice(inv)}
+                          style={cardStyle}
+                        >
+                          <View style={[styles.rowBetween, { marginBottom: 4 }]}>
+                            <Text style={[styles.itemTitle, { color: themeColors.text, flex: 1 }]}>
+                              {inv.invoiceNumber}
+                              {shareBk.bookingNumber && shareBk.bookingNumber !== inv.invoiceNumber
+                                ? ` • ${shareBk.bookingNumber}`
+                                : ''}
+                            </Text>
+                            <View style={{ backgroundColor: st.bg, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: st.text, textTransform: 'uppercase' }}>
+                                {inv.status}
+                              </Text>
+                            </View>
+                          </View>
+                          <Text style={[styles.itemSub, { color: themeColors.text }]}>
+                            {inv.customerName}
+                            {inv.customerPhone ? ` • ${inv.customerPhone}` : ''}
+                            {custNoWa ? ' • No WA' : ''}
+                          </Text>
+                          <View style={[styles.rowBetween, { marginTop: 6 }]}>
+                            <Text style={{ fontSize: 11, color: themeColors.textMuted }}>
+                              {formatDate(inv.issueDate || inv.createdAt)} • Tap for details
+                            </Text>
+                            <Text style={{ fontSize: 12, fontWeight: '800', color: themeColors.text }}>
+                              Total {formatINR(inv.totalPaise)}
+                              {inv.balancePaise > 0 ? `  •  Due ${formatINR(inv.balancePaise)}` : ''}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                            <TouchableOpacity
+                              disabled={busy}
+                              style={[styles.smallBtn, { backgroundColor: themeColors.primary, opacity: busy ? 0.6 : 1 }]}
+                              onPress={async () => {
+                                setInvBusyId(inv._id);
+                                try {
+                                  await shareBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                                } finally {
+                                  setInvBusyId(null);
+                                }
+                              }}
+                            >
+                              <Text style={styles.smallBtnText}>{busy ? '...' : 'Share PDF'}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              disabled={busy}
+                              style={[styles.smallBtn, { backgroundColor: '#475569', opacity: busy ? 0.6 : 1 }]}
+                              onPress={async () => {
+                                setInvBusyId(inv._id);
+                                try {
+                                  await printBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                                } finally {
+                                  setInvBusyId(null);
+                                }
+                              }}
+                            >
+                              <Text style={styles.smallBtnText}>Print</Text>
+                            </TouchableOpacity>
+                            {canWa ? (
+                              <TouchableOpacity
+                                style={[styles.smallBtn, { backgroundColor: '#16A34A' }]}
+                                onPress={() => shareBookingOnWhatsApp(shareBk, business?.name)}
+                              >
+                                <Text style={styles.smallBtnText}>WhatsApp</Text>
+                              </TouchableOpacity>
+                            ) : (
+                              <TouchableOpacity
+                                style={[styles.smallBtn, { backgroundColor: '#0284C7' }]}
+                                onPress={() => shareBookingBySms(shareBk, business?.name)}
+                              >
+                                <Text style={styles.smallBtnText}>SMS</Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })
+                  )}
+                  {renderLoadMoreBtn(invoices.length)}
                 </>
               );
             })()}
@@ -2625,7 +2866,9 @@ export function MoreScreen({ route }) {
 
                           <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
                             <Text style={{ fontSize: 12, color: themeColors.textMuted }}>
-                              {sub?.billingCycle === 'trial' ? 'Free Trial' : `${formatINR(sub?.amountPaise)} / month`}
+                              {sub?.billingCycle === 'trial'
+                                ? 'Free Trial'
+                                : `${formatINR(sub?.amountPaise)} / ${sub?.billingCycle === 'annual' ? 'year' : 'month'}`}
                             </Text>
                             <Text style={{ fontSize: 12, fontWeight: '700', color: daysLeft <= 3 ? themeColors.danger : themeColors.text }}>
                               {st === 'EXPIRED' || st === 'CANCELLED' ? 'Expired / Inactive' : `${daysLeft} day(s) left`}
@@ -2660,15 +2903,20 @@ export function MoreScreen({ route }) {
                           </View>
 
                           <View style={{ flexDirection: 'row', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
-                            {(st === 'EXPIRED' || st === 'CANCELLED' || daysLeft <= 3) && sub?.planId && (
+                            {(st === 'EXPIRED' || st === 'EXPIRING' || st === 'CANCELLED' || daysLeft <= 3) && sub?.planId && (
                               <TouchableOpacity
                                 style={[styles.smallBtn, { backgroundColor: themeColors.success }]}
-                                onPress={() => handleChangePlan(sub.planId, 'Renew')}
+                                onPress={() => {
+                                  if (sub.billingCycle === 'annual' || sub.billingCycle === 'monthly') {
+                                    setSubBillingCycle(sub.billingCycle);
+                                  }
+                                  handleChangePlan(sub.planId, 'Renew');
+                                }}
                               >
                                 <Text style={styles.smallBtnText}>Renew Plan</Text>
                               </TouchableOpacity>
                             )}
-                            {sub?.status !== 'cancelled' && (
+                            {!['cancelled', 'expired'].includes(sub?.status) && (
                               <>
                                 <TouchableOpacity
                                   style={[styles.smallBtn, { backgroundColor: themeColors.danger }]}
@@ -2961,12 +3209,17 @@ export function MoreScreen({ route }) {
                       setBizForm({
                         name: business?.name || '',
                         phone: business?.phone || '',
+                        email: business?.email || user?.email || '',
+                        isWhatsappNumber: user?.isWhatsappNumber !== false,
                         address: business?.address || '',
                         town: business?.town || '',
                         district: business?.district || '',
                         pinCode: business?.pinCode || '',
                         gstin: business?.gstin || '',
                       });
+                      setPhoneOtp('');
+                      setPhoneOtpSent(false);
+                      setPhoneOtpHint('');
                       setOpenBizEdit(true);
                     }}
                     style={[
@@ -3005,6 +3258,41 @@ export function MoreScreen({ route }) {
                     ) : null}
                   </TouchableOpacity>
                 )}
+
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => {
+                    setPwForm({ current: '', next: '', confirm: '' });
+                    setShowPwFields(false);
+                    setOpenChangePw(true);
+                  }}
+                  style={[
+                    shadow,
+                    {
+                      backgroundColor: themeColors.card,
+                      borderColor: themeColors.border,
+                      borderWidth: 1,
+                      borderRadius: 14,
+                      padding: 14,
+                      marginBottom: 12,
+                    },
+                  ]}
+                >
+                  <View style={styles.rowBetween}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                      <Ionicons name="lock-closed-outline" size={20} color={themeColors.primary} />
+                      <View>
+                        <Text style={[styles.menuText, { color: themeColors.text, marginLeft: 0, fontSize: fs(14) }]}>
+                          Change Password
+                        </Text>
+                        <Text style={{ color: themeColors.textMuted, fontSize: fs(11), marginTop: 1 }}>
+                          Update your login password
+                        </Text>
+                      </View>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
+                  </View>
+                </TouchableOpacity>
 
                 <View
                   style={[
@@ -3394,7 +3682,164 @@ export function MoreScreen({ route }) {
                 keyboardType="phone-pad"
                 maxLength={10}
                 value={bizForm.phone}
-                onChangeText={(v) => setBizForm((p) => ({ ...p, phone: sanitizeIndianPhone(v) }))}
+                onChangeText={(v) => {
+                  const cleaned = sanitizeIndianPhone(v);
+                  setBizForm((p) => ({ ...p, phone: cleaned }));
+                  if (cleaned !== (user?.phone || business?.phone || '')) {
+                    setPhoneOtpSent(false);
+                    setPhoneOtp('');
+                    setPhoneOtpHint('');
+                  }
+                }}
+              />
+              {isOwner && bizForm.phone.trim() !== String(user?.phone || business?.phone || '').trim() && (
+                <View
+                  style={{
+                    padding: 10,
+                    borderRadius: 10,
+                    backgroundColor: themeMode === 'dark' ? '#1E293B' : '#EFF6FF',
+                    borderWidth: 1,
+                    borderColor: themeColors.primary,
+                    marginBottom: 12,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: themeColors.primary, marginBottom: 6 }}>
+                    Verify New Mobile Number (SMS OTP Required)
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text },
+                      ]}
+                      placeholder="6-digit SMS OTP"
+                      placeholderTextColor={themeColors.textMuted}
+                      keyboardType="numeric"
+                      value={phoneOtp}
+                      onChangeText={setPhoneOtp}
+                    />
+                    <TouchableOpacity
+                      disabled={phoneOtpBusy || phoneOtpCooldown > 0}
+                      onPress={async () => {
+                        const cleanNew = sanitizeIndianPhone(bizForm.phone);
+                        if (!isValidIndianPhone(cleanNew)) {
+                          showAlert({ title: 'Invalid Number', message: 'Enter a valid 10-digit Indian mobile number', type: 'error' });
+                          return;
+                        }
+                        setPhoneOtpBusy(true);
+                        try {
+                          const res = await api.post('/auth/phone-change/send-otp', { newPhone: cleanNew });
+                          setPhoneOtpSent(true);
+                          setPhoneOtpCooldown(Number(res.data?.cooldownSeconds || 30));
+                          setPhoneOtpHint(
+                            res.data.demoOtp
+                              ? `Demo SMS OTP: ${res.data.demoOtp}`
+                              : res.data.message || 'Verification OTP sent via SMS'
+                          );
+                        } catch (err) {
+                          const msg = String(err.response?.data?.error || 'Could not send OTP');
+                          const m = msg.match(/wait\s+(\d+)\s*s/i);
+                          if (m) setPhoneOtpCooldown(Number(m[1]));
+                          showAlert({ title: 'OTP Failed', message: msg, type: 'error' });
+                        } finally {
+                          setPhoneOtpBusy(false);
+                        }
+                      }}
+                      style={{
+                        backgroundColor: themeColors.primary,
+                        paddingHorizontal: 12,
+                        paddingVertical: 11,
+                        borderRadius: 10,
+                        opacity: phoneOtpBusy || phoneOtpCooldown > 0 ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
+                        {phoneOtpCooldown > 0 ? `${phoneOtpCooldown}s` : phoneOtpSent ? 'Resend' : 'Send OTP'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  {!!phoneOtpHint && (
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#16A34A', marginTop: 6 }}>
+                      {phoneOtpHint}
+                    </Text>
+                  )}
+                  {phoneOtpSent && (
+                    <TouchableOpacity
+                      disabled={phoneOtpBusy || phoneOtp.trim().length < 4}
+                      onPress={async () => {
+                        setPhoneOtpBusy(true);
+                        try {
+                          const res = await api.post('/auth/phone-change/verify-otp', {
+                            newPhone: sanitizeIndianPhone(bizForm.phone),
+                            otp: phoneOtp.trim(),
+                            isWhatsappNumber: !!bizForm.isWhatsappNumber,
+                          });
+                          if (res.data?.user) setUser(res.data.user);
+                          if (res.data?.business) setBusiness(res.data.business);
+                          setPhoneOtp('');
+                          setPhoneOtpSent(false);
+                          setPhoneOtpHint('');
+                          showAlert({ title: 'Mobile Updated', message: 'Login & company phone number updated!', type: 'success' });
+                        } catch (err) {
+                          showAlert({ title: 'Verification Failed', message: err.response?.data?.error || 'Invalid OTP', type: 'error' });
+                        } finally {
+                          setPhoneOtpBusy(false);
+                        }
+                      }}
+                      style={{
+                        marginTop: 8,
+                        backgroundColor: '#16A34A',
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        alignItems: 'center',
+                        opacity: phoneOtpBusy || phoneOtp.trim().length < 4 ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 13, fontWeight: '800' }}>
+                        Verify & Update Phone
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+              <TouchableOpacity
+                onPress={() => setBizForm((p) => ({ ...p, isWhatsappNumber: !p.isWhatsappNumber }))}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  paddingVertical: 9,
+                  paddingHorizontal: 10,
+                  borderRadius: 10,
+                  backgroundColor: themeColors.card,
+                  borderWidth: 1,
+                  borderColor: bizForm.isWhatsappNumber ? '#16A34A' : themeColors.border,
+                  marginBottom: 12,
+                }}
+              >
+                <Ionicons
+                  name={bizForm.isWhatsappNumber ? 'checkbox' : 'square-outline'}
+                  size={20}
+                  color={bizForm.isWhatsappNumber ? '#16A34A' : themeColors.textMuted}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.text }}>
+                    This is my WhatsApp number
+                  </Text>
+                  <Text style={{ fontSize: 11, color: themeColors.textMuted }}>
+                    Contact preference only • OTPs are always sent via SMS
+                  </Text>
+                </View>
+              </TouchableOpacity>
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Email (Optional)</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="e.g. owner@business.com (optional)"
+                placeholderTextColor={themeColors.textMuted}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                value={bizForm.email}
+                onChangeText={(v) => setBizForm((p) => ({ ...p, email: v.trim() }))}
               />
               <Text style={[styles.label, { color: themeColors.textMuted }]}>Address</Text>
               <TextInput
@@ -3451,6 +3896,7 @@ export function MoreScreen({ route }) {
                 onPress={async () => {
                   const trimmedName = bizForm.name.trim();
                   const trimmedPhone = bizForm.phone.trim();
+                  const trimmedEmail = (bizForm.email || '').trim().toLowerCase();
                   if (!trimmedName || trimmedName.length < 2) {
                     showAlert({ title: 'Company Name Required', message: 'Please enter a company name (at least 2 characters).', type: 'error' });
                     return;
@@ -3459,11 +3905,25 @@ export function MoreScreen({ route }) {
                     showAlert({ title: 'Invalid Phone Number', message: 'Please enter a valid 10-digit Indian mobile number (starts with 6-9).', type: 'error' });
                     return;
                   }
+                  if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+                    showAlert({ title: 'Invalid Email', message: 'Please enter a valid email address.', type: 'error' });
+                    return;
+                  }
+                  if (isOwner && trimmedPhone !== String(user?.phone || business?.phone || '').trim()) {
+                    showAlert({
+                      title: 'Verify New Phone First',
+                      message: 'Tap "Send OTP" above and verify your new mobile number via SMS OTP before saving.',
+                      type: 'warning',
+                    });
+                    return;
+                  }
                   setBizSaving(true);
                   try {
                     const payload = {
                       name: trimmedName,
                       phone: trimmedPhone,
+                      email: trimmedEmail,
+                      isWhatsappNumber: !!bizForm.isWhatsappNumber,
                       address: bizForm.address.trim(),
                       town: bizForm.town.trim(),
                       district: bizForm.district.trim(),
@@ -3472,6 +3932,7 @@ export function MoreScreen({ route }) {
                     };
                     const res = await api.patch('/business/settings', payload);
                     if (res.data?.business) setBusiness(res.data.business);
+                    if (res.data?.user) setUser(res.data.user);
                     setOpenBizEdit(false);
                   } catch (err) {
                     showAlert({
@@ -3489,6 +3950,331 @@ export function MoreScreen({ route }) {
                 </Text>
               </TouchableOpacity>
             </ScrollView>
+          </View>
+        </Modal>
+
+        {/* Change Password Modal */}
+        <Modal visible={openChangePw} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenChangePw(false)}>
+          <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
+            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]}>Change Password</Text>
+              <TouchableOpacity onPress={() => setOpenChangePw(false)}>
+                <Ionicons name="close" size={24} color={themeColors.text} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Current Password<ReqStar /></Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="Enter current password"
+                placeholderTextColor={themeColors.textMuted}
+                secureTextEntry={!showPwFields}
+                value={pwForm.current}
+                onChangeText={(v) => setPwForm((p) => ({ ...p, current: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>New Password (min 6 chars)<ReqStar /></Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="Enter new password"
+                placeholderTextColor={themeColors.textMuted}
+                secureTextEntry={!showPwFields}
+                value={pwForm.next}
+                onChangeText={(v) => setPwForm((p) => ({ ...p, next: v }))}
+              />
+              <Text style={[styles.label, { color: themeColors.textMuted }]}>Confirm New Password<ReqStar /></Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
+                placeholder="Re-enter new password"
+                placeholderTextColor={themeColors.textMuted}
+                secureTextEntry={!showPwFields}
+                value={pwForm.confirm}
+                onChangeText={(v) => setPwForm((p) => ({ ...p, confirm: v }))}
+              />
+              <TouchableOpacity
+                onPress={() => setShowPwFields((v) => !v)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14 }}
+              >
+                <Ionicons
+                  name={showPwFields ? 'checkbox' : 'square-outline'}
+                  size={18}
+                  color={showPwFields ? themeColors.primary : themeColors.textMuted}
+                />
+                <Text style={{ fontSize: 12, fontWeight: '600', color: themeColors.textMuted }}>
+                  Show passwords
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={pwSaving}
+                style={[styles.primaryBtn, { backgroundColor: themeColors.primary, opacity: pwSaving ? 0.6 : 1 }]}
+                onPress={async () => {
+                  if (!pwForm.current) {
+                    showAlert({ title: 'Required', message: 'Enter your current password.', type: 'error' });
+                    return;
+                  }
+                  if (!pwForm.next || pwForm.next.length < 6) {
+                    showAlert({ title: 'Too Short', message: 'New password must be at least 6 characters.', type: 'error' });
+                    return;
+                  }
+                  if (pwForm.next !== pwForm.confirm) {
+                    showAlert({ title: 'Mismatch', message: 'New password and confirm password do not match.', type: 'error' });
+                    return;
+                  }
+                  setPwSaving(true);
+                  try {
+                    await api.post('/auth/change-password', {
+                      currentPassword: pwForm.current,
+                      newPassword: pwForm.next,
+                    });
+                    setOpenChangePw(false);
+                    setPwForm({ current: '', next: '', confirm: '' });
+                    showAlert({ title: 'Password Updated', message: 'Your login password has been changed successfully.', type: 'success' });
+                  } catch (err) {
+                    showAlert({
+                      title: 'Update Failed',
+                      message: err.response?.data?.error || 'Could not change password',
+                      type: 'error',
+                    });
+                  } finally {
+                    setPwSaving(false);
+                  }
+                }}
+              >
+                <Text style={styles.primaryBtnText}>{pwSaving ? 'Updating...' : 'Update Password'}</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </Modal>
+
+        {/* Invoice Details Modal */}
+        <Modal visible={!!detailInvoice} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetailInvoice(null)}>
+          <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
+            <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]}>Invoice Details</Text>
+              <TouchableOpacity onPress={() => setDetailInvoice(null)}>
+                <Ionicons name="close" size={26} color={themeColors.text} />
+              </TouchableOpacity>
+            </View>
+            {detailInvoice && (() => {
+              const inv = detailInvoice;
+              const bkObj = inv.bookingId && typeof inv.bookingId === 'object' ? inv.bookingId : {};
+              const shareBk = {
+                ...bkObj,
+                bookingNumber: bkObj.bookingNumber || inv.invoiceNumber,
+                customerName: inv.customerName || bkObj.customerName || '',
+                customerPhone: inv.customerPhone || bkObj.customerPhone || '',
+                customerId: inv.customerId,
+                startDate: bkObj.startDate || inv.issueDate || inv.createdAt,
+                endDate: bkObj.endDate || inv.dueDate || inv.issueDate || inv.createdAt,
+                items: bkObj.items || [],
+                pricing: bkObj.pricing || {
+                  rentalSubtotalPaise: inv.subtotalPaise || 0,
+                  deliveryChargePaise: 0,
+                  discountPaise: inv.discountPaise || 0,
+                  taxPaise: inv.taxPaise || 0,
+                  totalAmountPaise: inv.totalPaise || 0,
+                  paidAmountPaise: inv.paidPaise || 0,
+                  balancePaise: inv.balancePaise || 0,
+                },
+              };
+              const isDark = themeMode === 'dark';
+              const stColors =
+                inv.status === 'paid'
+                  ? { bg: isDark ? '#14532D' : '#DCFCE7', text: isDark ? '#86EFAC' : '#15803D' }
+                  : inv.status === 'partial'
+                    ? { bg: isDark ? '#78350F' : '#FEF3C7', text: isDark ? '#FDE68A' : '#B45309' }
+                    : inv.status === 'cancelled'
+                      ? { bg: isDark ? '#881337' : '#FFE4E6', text: isDark ? '#FECDD3' : '#BE123C' }
+                      : { bg: isDark ? '#7F1D1D' : '#FEE2E2', text: isDark ? '#FECACA' : '#B91C1C' };
+              const ownerNoWa = user?.isWhatsappNumber === false;
+              const custNoWa =
+                Boolean(String(inv.customerPhone || '').trim()) &&
+                inv.customerId?.isWhatsappNumber === false;
+              const canWa = !ownerNoWa && !custNoWa;
+              const canSendEmail = Boolean(
+                String(user?.email || '').trim() ||
+                String(business?.email || '').trim() ||
+                String(inv.customerId?.email || '').trim()
+              );
+              const busy = invBusyId === inv._id;
+              return (
+                <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
+                  <View style={cardStyle}>
+                    <View style={[styles.rowBetween, { marginBottom: 6 }]}>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={[styles.itemTitle, { color: themeColors.text, fontSize: fs(18) }]}>
+                          {inv.invoiceNumber}
+                        </Text>
+                        {!!bkObj.bookingNumber && (
+                          <Text style={{ fontSize: fs(12), color: themeColors.textMuted, marginTop: 2 }}>
+                            Booking: {bkObj.bookingNumber}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ backgroundColor: stColors.bg, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: stColors.text, textTransform: 'uppercase' }}>
+                          {inv.status}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={{ fontSize: fs(12), color: themeColors.textMuted }}>
+                      Issued: {formatDate(inv.issueDate || inv.createdAt)}
+                      {inv.dueDate ? `  •  Due: ${formatDate(inv.dueDate)}` : ''}
+                    </Text>
+                  </View>
+
+                  <View style={cardStyle}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: themeColors.textMuted, marginBottom: 6 }}>
+                      CUSTOMER
+                    </Text>
+                    <Text style={[styles.itemTitle, { color: themeColors.text }]}>
+                      {inv.customerName || '-'}
+                    </Text>
+                    <Text style={{ fontSize: fs(13), color: themeColors.textMuted, marginTop: 2 }}>
+                      {inv.customerPhone || 'No mobile number'}
+                      {custNoWa ? '  •  No WhatsApp' : ''}
+                    </Text>
+                    {!!inv.customerId?.email && (
+                      <Text style={{ fontSize: fs(12), color: themeColors.textMuted, marginTop: 2 }}>
+                        {inv.customerId.email}
+                      </Text>
+                    )}
+                    {(bkObj.startDate || bkObj.endDate) && (
+                      <Text style={{ fontSize: fs(12), color: themeColors.primary, fontWeight: '700', marginTop: 6 }}>
+                        Rental Period: {formatDate(bkObj.startDate)} → {formatDate(bkObj.endDate)}
+                      </Text>
+                    )}
+                  </View>
+
+                  {(bkObj.items || []).length > 0 && (
+                    <View style={cardStyle}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: themeColors.textMuted, marginBottom: 8 }}>
+                        ITEMS ({bkObj.items.length})
+                      </Text>
+                      {(bkObj.items || []).map((it, idx) => (
+                        <View
+                          key={`${it.equipmentId || idx}-${idx}`}
+                          style={[
+                            styles.rowBetween,
+                            {
+                              paddingVertical: 7,
+                              borderBottomWidth: idx < bkObj.items.length - 1 ? 1 : 0,
+                              borderBottomColor: themeColors.border,
+                            },
+                          ]}
+                        >
+                          <View style={{ flex: 1, paddingRight: 8 }}>
+                            <Text style={{ fontSize: fs(13), fontWeight: '700', color: themeColors.text }}>
+                              {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
+                            </Text>
+                            <Text style={{ fontSize: fs(11), color: themeColors.textMuted, marginTop: 1 }}>
+                              Qty {it.quantity} •{' '}
+                              {it.rentalUnit === 'fixed'
+                                ? 'Load / Fixed'
+                                : `${it.duration} ${it.rentalUnit}${it.duration > 1 ? 's' : ''}`}{' '}
+                              × {formatINR(it.unitRatePaise)}
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: fs(13), fontWeight: '800', color: themeColors.text }}>
+                            {formatINR(it.lineTotalPaise)}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+
+                  <View style={cardStyle}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: themeColors.textMuted, marginBottom: 8 }}>
+                      BILL BREAKDOWN
+                    </Text>
+                    {[
+                      { label: 'Rental Subtotal', value: formatINR(inv.subtotalPaise || 0) },
+                      ...(inv.extraChargesPaise > 0 ? [{ label: 'Extra Charges (+)', value: formatINR(inv.extraChargesPaise) }] : []),
+                      ...(inv.discountPaise > 0 ? [{ label: 'Discount (−)', value: `-${formatINR(inv.discountPaise)}` }] : []),
+                      ...(inv.taxPaise > 0 ? [{ label: 'GST / Tax (+)', value: formatINR(inv.taxPaise) }] : []),
+                      { label: 'Total Bill', value: formatINR(inv.totalPaise || 0), bold: true },
+                      { label: 'Paid', value: formatINR(inv.paidPaise || 0), color: '#16A34A' },
+                      { label: 'Balance Due', value: formatINR(inv.balancePaise || 0), bold: true, color: (inv.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A' },
+                    ].map((row, idx, arr) => (
+                      <View
+                        key={row.label}
+                        style={[
+                          styles.rowBetween,
+                          {
+                            paddingVertical: 7,
+                            borderBottomWidth: idx < arr.length - 1 ? 1 : 0,
+                            borderBottomColor: themeColors.border,
+                          },
+                        ]}
+                      >
+                        <Text style={{ fontSize: fs(13), color: row.bold ? themeColors.text : themeColors.textMuted, fontWeight: row.bold ? '800' : '600' }}>
+                          {row.label}
+                        </Text>
+                        <Text style={{ fontSize: fs(13), color: row.color || themeColors.text, fontWeight: row.bold ? '900' : '700' }}>
+                          {row.value}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+                    <TouchableOpacity
+                      disabled={busy}
+                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.card, borderWidth: 1.5, borderColor: themeColors.primary, marginBottom: 0, opacity: busy ? 0.6 : 1 }]}
+                      onPress={async () => {
+                        setInvBusyId(inv._id);
+                        try {
+                          await printBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                        } finally {
+                          setInvBusyId(null);
+                        }
+                      }}
+                    >
+                      <Text style={[styles.primaryBtnText, { color: themeColors.primary }]}>Print / Save</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={busy}
+                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0, opacity: busy ? 0.6 : 1 }]}
+                      onPress={async () => {
+                        setInvBusyId(inv._id);
+                        try {
+                          await shareBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                        } finally {
+                          setInvBusyId(null);
+                        }
+                      }}
+                    >
+                      <Text style={styles.primaryBtnText}>{busy ? 'Preparing...' : 'Share PDF'}</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {!canWa && (
+                    <Text style={{ fontSize: 11, color: themeColors.textMuted, textAlign: 'center', marginTop: 10 }}>
+                      {ownerNoWa
+                        ? 'Your account has No WhatsApp — use SMS or Share PDF'
+                        : 'Customer has no WhatsApp — use SMS or Share PDF'}
+                    </Text>
+                  )}
+
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                    {canWa ? (
+                      <TouchableOpacity
+                        style={[styles.primaryBtn, { flex: 1, backgroundColor: '#16A34A', marginBottom: 0 }]}
+                        onPress={() => shareBookingOnWhatsApp(shareBk, business?.name)}
+                      >
+                        <Text style={styles.primaryBtnText}>Send WhatsApp</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity
+                        style={[styles.primaryBtn, { flex: 1, backgroundColor: '#0284C7', marginBottom: 0 }]}
+                        onPress={() => shareBookingBySms(shareBk, business?.name)}
+                      >
+                        <Text style={styles.primaryBtnText}>Send SMS</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </ScrollView>
+              );
+            })()}
           </View>
         </Modal>
 
@@ -3529,12 +4315,38 @@ export function MoreScreen({ route }) {
               <TextInput
                 style={inputStyle}
                 placeholderTextColor={themeColors.textMuted}
-                placeholder="10-digit Mobile Number *"
+                placeholder="10-digit Mobile (optional)"
                 keyboardType="phone-pad"
                 maxLength={10}
                 value={custForm.phone}
                 onChangeText={(v) => setCustForm({ ...custForm, phone: sanitizeIndianPhone(v) })}
               />
+              {custForm.phone.trim().length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setCustForm((p) => ({ ...p, isWhatsappNumber: p.isWhatsappNumber === false }))}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingVertical: 9,
+                    paddingHorizontal: 10,
+                    borderRadius: 10,
+                    backgroundColor: themeColors.card,
+                    borderWidth: 1,
+                    borderColor: custForm.isWhatsappNumber !== false ? '#16A34A' : themeColors.border,
+                    marginBottom: 12,
+                  }}
+                >
+                  <Ionicons
+                    name={custForm.isWhatsappNumber !== false ? 'checkbox' : 'square-outline'}
+                    size={20}
+                    color={custForm.isWhatsappNumber !== false ? '#16A34A' : themeColors.textMuted}
+                  />
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
+                    This is a WhatsApp number
+                  </Text>
+                </TouchableOpacity>
+              )}
               <TextInput
                 style={inputStyle}
                 placeholderTextColor={themeColors.textMuted}
@@ -3794,6 +4606,7 @@ export function MoreScreen({ route }) {
                               _editId: cust._id,
                               name: cust.name || '',
                               phone: cust.phone || '',
+                              isWhatsappNumber: cust.isWhatsappNumber !== false,
                               town: cust.town || '',
                             });
                             setDetailCust(null);
@@ -6407,6 +7220,7 @@ export function MoreScreen({ route }) {
     can('customers.view') && { key: 'customers', title: t.customers, sub: t.customersSub, icon: 'people', color: '#4F46E5' },
     can('bookings.view') && { key: 'calendar', title: t.calendar, sub: t.calendarSub, icon: 'calendar', color: '#0D9488' },
     can('maintenance.view') && { key: 'maintenance', title: t.maintenance, sub: t.maintenanceSub, icon: 'build', color: '#D97706' },
+    can('invoices.view') && { key: 'invoices', title: 'Invoices', sub: 'All bills, PDF, WhatsApp & SMS', icon: 'receipt', color: '#0284C7' },
     can(['expenses.view', 'maintenance.view']) && { key: 'expenses', title: 'Expenses', sub: 'Petrol, spares & shop bills', icon: 'wallet', color: '#EA580C' },
     can(['attendance.view', 'attendance.manage']) && { key: 'attendance', title: 'Attendance', sub: 'Track staff Full / Half / Absent days', icon: 'checkbox', color: '#0F766E' },
     can('reports.view') && { key: 'reports', title: t.reports, sub: t.reportsSub, icon: 'bar-chart', color: '#2563EB' },

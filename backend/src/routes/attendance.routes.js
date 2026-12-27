@@ -31,12 +31,14 @@ export async function attendanceRoutes(app) {
         .lean(),
     ]);
     const staff = members
-      .filter((m) => !m.excludeFromBookingStaff)
+      .filter((m) => !m.isOwner && !m.excludeFromBookingStaff)
       .map((m) => ({
         _id: m._id,
         name: m.userId?.name || 'Staff',
         phone: m.userId?.phone || '',
         status: m.status,
+        isOwner: false,
+        isSelf: String(m._id) === String(req.membership?._id),
         excludeFromBookingStaff: !!m.excludeFromBookingStaff,
         userId: { name: m.userId?.name || 'Staff', phone: m.userId?.phone || '' },
       }));
@@ -45,6 +47,19 @@ export async function attendanceRoutes(app) {
 
   app.post('/attendance', { preHandler: requirePermission('attendance.manage') }, async (req) => {
     const body = markSchema.parse(req.body || {});
+    const targetMember = await BusinessMember.findOne({ _id: body.staffId, businessId: req.businessId })
+      .populate('userId', 'name')
+      .lean();
+    if (!targetMember) {
+      throw new AppError('Staff member not found', 404, 'STAFF_NOT_FOUND');
+    }
+    if (targetMember.isOwner) {
+      throw new AppError('Attendance is tracked for staff only, not the owner', 403, 'OWNER_ATTENDANCE_EXCLUDED');
+    }
+    if (!req.membership?.isOwner && String(targetMember._id) === String(req.membership?._id)) {
+      throw new AppError('You cannot mark your own attendance', 403, 'SELF_ATTENDANCE_FORBIDDEN');
+    }
+
     if (body.status === 'off') {
       await StaffAttendance.deleteOne({
         businessId: req.businessId,
@@ -54,13 +69,7 @@ export async function attendanceRoutes(app) {
       return { cleared: true, staffId: body.staffId, date: body.date };
     }
 
-    let staffName = body.staffName?.trim() || '';
-    if (!staffName) {
-      const m = await BusinessMember.findOne({ _id: body.staffId, businessId: req.businessId })
-        .populate('userId', 'name')
-        .lean();
-      staffName = m?.userId?.name || 'Staff';
-    }
+    const staffName = body.staffName?.trim() || targetMember.userId?.name || 'Staff';
 
     const record = await StaffAttendance.findOneAndUpdate(
       { businessId: req.businessId, staffId: body.staffId, date: body.date },
@@ -98,9 +107,10 @@ export async function attendanceRoutes(app) {
         .lean(),
     ]);
 
+    const ownerIds = new Set(members.filter((m) => m.isOwner).map((m) => String(m._id)));
     const summaryMap = new Map();
     for (const m of members) {
-      if (m.excludeFromBookingStaff) continue;
+      if (m.isOwner || m.excludeFromBookingStaff) continue;
       summaryMap.set(String(m._id), {
         staffId: String(m._id),
         staffName: m.userId?.name || 'Staff',
@@ -115,6 +125,7 @@ export async function attendanceRoutes(app) {
 
     for (const r of records) {
       const k = String(r.staffId);
+      if (ownerIds.has(k)) continue;
       const cur = summaryMap.get(k) || {
         staffId: k,
         staffName: r.staffName || 'Staff',

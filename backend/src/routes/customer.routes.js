@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import { Customer } from '../models/Customer.js';
 import { Booking } from '../models/Booking.js';
+import { Invoice } from '../models/Invoice.js';
 import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
+import { indianPhoneOptional } from '../utils/validators.js';
 
 const customerSchema = z.object({
   name: z.string().min(2),
-  phone: z.string().min(8),
-  alternatePhone: z.string().optional().default(''),
+  phone: indianPhoneOptional,
+  isWhatsappNumber: z.boolean().optional().default(true),
+  alternatePhone: indianPhoneOptional,
   email: z.string().email().optional().or(z.literal('')),
   customerType: z.enum(['individual', 'business', 'contractor', 'institution']).default('individual'),
   companyName: z.string().optional().default(''),
@@ -46,10 +49,12 @@ export async function customerRoutes(app) {
 
   app.post('/customers', { preHandler: requirePermission('customers.create') }, async (req, reply) => {
     const body = customerSchema.parse(req.body);
-    const cleanPhone = body.phone.trim();
-    const dupPhone = await Customer.findOne({ businessId: req.businessId, phone: cleanPhone });
-    if (dupPhone) {
-      throw new AppError('A customer with this phone number already exists', 409, 'CUSTOMER_PHONE_EXISTS');
+    const cleanPhone = String(body.phone || '').trim();
+    if (cleanPhone) {
+      const dupPhone = await Customer.findOne({ businessId: req.businessId, phone: cleanPhone });
+      if (dupPhone) {
+        throw new AppError('A customer with this phone number already exists', 409, 'CUSTOMER_PHONE_EXISTS');
+      }
     }
     const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
     if (cleanEmail) {
@@ -62,6 +67,7 @@ export async function customerRoutes(app) {
     const customer = await Customer.create({
       ...body,
       phone: cleanPhone,
+      isWhatsappNumber: cleanPhone ? body.isWhatsappNumber !== false : false,
       email: cleanEmail,
       businessId: req.businessId,
     });
@@ -116,15 +122,19 @@ export async function customerRoutes(app) {
 
   app.patch('/customers/:id', { preHandler: requirePermission('customers.edit') }, async (req) => {
     const body = customerSchema.partial().parse(req.body);
-    if (body.phone) {
-      const cleanPhone = body.phone.trim();
-      const dupPhone = await Customer.findOne({
-        businessId: req.businessId,
-        phone: cleanPhone,
-        _id: { $ne: req.params.id },
-      });
-      if (dupPhone) {
-        throw new AppError('A customer with this phone number already exists', 409, 'CUSTOMER_PHONE_EXISTS');
+    if (body.phone !== undefined) {
+      const cleanPhone = String(body.phone || '').trim();
+      if (cleanPhone) {
+        const dupPhone = await Customer.findOne({
+          businessId: req.businessId,
+          phone: cleanPhone,
+          _id: { $ne: req.params.id },
+        });
+        if (dupPhone) {
+          throw new AppError('A customer with this phone number already exists', 409, 'CUSTOMER_PHONE_EXISTS');
+        }
+      } else {
+        body.isWhatsappNumber = false;
       }
       body.phone = cleanPhone;
     }
@@ -150,6 +160,22 @@ export async function customerRoutes(app) {
       ),
       'Customer not found'
     );
+    // Sync updated name/phone to existing bookings & invoices for this customer
+    const syncFields = {};
+    if (body.name !== undefined) syncFields.customerName = customer.name;
+    if (body.phone !== undefined) syncFields.customerPhone = customer.phone;
+    if (Object.keys(syncFields).length > 0) {
+      await Promise.all([
+        Booking.updateMany(
+          { businessId: req.businessId, customerId: customer._id },
+          { $set: syncFields }
+        ),
+        Invoice.updateMany(
+          { businessId: req.businessId, customerId: customer._id },
+          { $set: syncFields }
+        ),
+      ]);
+    }
     return { customer };
   });
 

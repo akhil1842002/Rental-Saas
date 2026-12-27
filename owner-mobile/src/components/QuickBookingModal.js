@@ -84,6 +84,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
   const [customerId, setCustomerId] = useState('');
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
+  const [newIsWhatsapp, setNewIsWhatsapp] = useState(true);
   const [newTown, setNewTown] = useState('');
   const [equipmentId, setEquipmentId] = useState('');
   const [assetId, setAssetId] = useState('');
@@ -130,6 +131,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setAvailInfo(null);
     setNewName('');
     setNewPhone('');
+    setNewIsWhatsapp(true);
     setNewTown('');
     setDepositRupees('');
     setAdvanceRupees('');
@@ -473,7 +475,14 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       );
       const res = await api.post('/bookings', {
         ...(useNewCustomer
-          ? { newCustomer: { name: newName.trim(), phone: newPhone.trim(), town: newTown.trim() } }
+          ? {
+            newCustomer: {
+              name: newName.trim(),
+              phone: newPhone.trim(),
+              isWhatsappNumber: newPhone.trim() ? newIsWhatsapp : false,
+              town: newTown.trim(),
+            },
+          }
           : { customerId }),
         items: itemsPayload,
         startDate: start.toISOString(),
@@ -636,6 +645,33 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 }}
               />
               {!!errors.newPhone && <Text style={[styles.errorText, { color: themeColors.danger }]}>{errors.newPhone}</Text>}
+
+              {newPhone.trim().length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setNewIsWhatsapp((v) => !v)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingVertical: 8,
+                    paddingHorizontal: 10,
+                    borderRadius: 10,
+                    backgroundColor: themeColors.card,
+                    borderWidth: 1,
+                    borderColor: newIsWhatsapp ? '#16A34A' : themeColors.border,
+                    marginBottom: 10,
+                  }}
+                >
+                  <Ionicons
+                    name={newIsWhatsapp ? 'checkbox' : 'square-outline'}
+                    size={20}
+                    color={newIsWhatsapp ? '#16A34A' : themeColors.textMuted}
+                  />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.text, flex: 1 }}>
+                    This is a WhatsApp number
+                  </Text>
+                </TouchableOpacity>
+              )}
 
               <Text style={[styles.sectionLabel, { color: themeColors.text }]}>Town / Place (Optional)</Text>
               <TextInput

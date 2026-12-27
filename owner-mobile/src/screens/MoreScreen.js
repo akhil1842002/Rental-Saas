@@ -71,12 +71,41 @@ export function MoreScreen({ route }) {
 
   useEffect(() => {
     const unsub = navigation.addListener('tabPress', () => {
+      if (roleReopenTimerRef.current) {
+        clearTimeout(roleReopenTimerRef.current);
+        roleReopenTimerRef.current = null;
+      }
+      reopenStaffAfterRoleRef.current = false;
       setSection('menu');
+      setOpenAddCust(false);
+      setOpenAddMaint(false);
+      setOpenAddExpense(false);
+      setOpenBizEdit(false);
+      setOpenChangePw(false);
+      setOpenAddStaff(false);
+      setOpenAddRole(false);
+      setOpenAddBranch(false);
+      setOpenTicket(false);
+      setOpenCalAddBooking(false);
+      setMaintReturnTarget(null);
+      setMoveEqTarget(null);
+      setPlanPreview(null);
+      setRzpOrder(null);
       setDetailCust(null);
       setDetailMaint(null);
-      setDetailPay(null);
+      setDetailExpense(null);
+      setDetailInvoice(null);
       setDetailStaff(null);
       setDetailBranch(null);
+      setDetailRole(null);
+      setDetailTicket(null);
+      setDetailPay(null);
+      setDetailCustBooking(null);
+      setStaffRolePickerOpen(false);
+      setShowStaffPw(false);
+      setPhoneOtp('');
+      setPhoneOtpSent(false);
+      setPhoneOtpHint('');
     });
     return unsub;
   }, [navigation]);
@@ -131,6 +160,7 @@ export function MoreScreen({ route }) {
   const [roles, setRoles] = useState([]);
   const [teamTab, setTeamTab] = useState('staff');
   const [openAddRole, setOpenAddRole] = useState(false);
+  const [roleSaving, setRoleSaving] = useState(false);
   const [detailRole, setDetailRole] = useState(null);
   const [roleForm, setRoleForm] = useState({
     name: '',
@@ -141,8 +171,21 @@ export function MoreScreen({ route }) {
   const [staffRolePickerOpen, setStaffRolePickerOpen] = useState(false);
   const [showStaffPw, setShowStaffPw] = useState(false);
   const [branches, setBranches] = useState([]);
+  const [employeesLoadedForBranch, setEmployeesLoadedForBranch] = useState(false);
+  const reopenStaffAfterRoleRef = useRef(false);
+  const roleReopenTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (roleReopenTimerRef.current) {
+        clearTimeout(roleReopenTimerRef.current);
+        roleReopenTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [openAddCust, setOpenAddCust] = useState(false);
+  const [custSaving, setCustSaving] = useState(false);
   const [openCalAddBooking, setOpenCalAddBooking] = useState(false);
   const [openBizEdit, setOpenBizEdit] = useState(false);
   const [bizSaving, setBizSaving] = useState(false);
@@ -200,6 +243,7 @@ export function MoreScreen({ route }) {
   const [staffAttShowDates, setStaffAttShowDates] = useState(false);
   const [staffDetailTab, setStaffDetailTab] = useState('details');
   const [openAddSalary, setOpenAddSalary] = useState(false);
+  const [salarySaving, setSalarySaving] = useState(false);
   const [salaryForm, setSalaryForm] = useState({
     amount: '',
     paidDate: '',
@@ -219,14 +263,44 @@ export function MoreScreen({ route }) {
   const [subBillingCycle, setSubBillingCycle] = useState('monthly');
 
   const [openTicket, setOpenTicket] = useState(false);
+  const [ticketSaving, setTicketSaving] = useState(false);
   const [detailTicket, setDetailTicket] = useState(null);
   const [ticketForm, setTicketForm] = useState({ subject: '', description: '' });
 
   const [openAddStaff, setOpenAddStaff] = useState(false);
+  const [staffSaving, setStaffSaving] = useState(false);
   const [staffForm, setStaffForm] = useState({ name: '', phone: '', email: '', password: '', canLogin: true, excludeFromBookingStaff: false, roleIds: [], branchIds: [] });
 
   const [openAddBranch, setOpenAddBranch] = useState(false);
+  const [branchSaving, setBranchSaving] = useState(false);
   const [branchForm, setBranchForm] = useState({ name: '', town: '', phone: '' });
+
+  const closeBizEdit = () => {
+    setPhoneOtp('');
+    setPhoneOtpSent(false);
+    setPhoneOtpHint('');
+    setOpenBizEdit(false);
+  };
+
+  const closeStaffModal = () => {
+    setShowStaffPw(false);
+    setStaffRolePickerOpen(false);
+    setOpenAddStaff(false);
+  };
+
+  const closeRoleModal = (reopenStaff = true) => {
+    setOpenAddRole(false);
+    if (reopenStaff && reopenStaffAfterRoleRef.current) {
+      reopenStaffAfterRoleRef.current = false;
+      if (roleReopenTimerRef.current) clearTimeout(roleReopenTimerRef.current);
+      roleReopenTimerRef.current = setTimeout(() => {
+        roleReopenTimerRef.current = null;
+        setOpenAddStaff(true);
+      }, 250);
+    } else {
+      reopenStaffAfterRoleRef.current = false;
+    }
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -338,7 +412,10 @@ export function MoreScreen({ route }) {
           setEquipmentList(eqs);
           if (eqs[0]) {
             const firstAvail = (eqs[0].assets || []).find((a) => a.status === 'available');
-            setMaintForm((p) => ({ ...p, equipmentId: eqs[0]._id, assetId: firstAvail?._id || '' }));
+            setMaintForm((p) => {
+              if (silent || p._editId || p.equipmentId) return p;
+              return { ...p, equipmentId: eqs[0]._id, assetId: firstAvail?._id || '' };
+            });
           }
         }
       } else if (sec === 'expenses') {
@@ -394,13 +471,19 @@ export function MoreScreen({ route }) {
         if (rRes) setRoles(rRes.data.roles || []);
         if (bRes) setBranches(bRes.data.branches || []);
       } else if (sec === 'branches') {
+        let canEmployees = true;
         const [bRes, eRes, eqRes] = await Promise.all([
           api.get('/branches'),
-          api.get('/employees').catch(() => ({ data: { employees: [] } })),
+          api.get('/employees').catch(() => {
+            canEmployees = false;
+            return { data: { employees: [] } };
+          }),
           api.get('/equipment').catch(() => ({ data: { equipment: [] } })),
         ]);
         setBranches(bRes.data.branches || []);
-        setEmployees(eRes.data.employees || []);
+        setEmployeesLoadedForBranch(canEmployees);
+        if (canEmployees) setEmployees(eRes.data.employees || []);
+        else setEmployees([]);
         setEquipmentList(eqRes.data.equipment || []);
       }
     } finally {
@@ -540,7 +623,41 @@ export function MoreScreen({ route }) {
   useFocusEffect(
     useCallback(() => {
       return () => {
+        if (roleReopenTimerRef.current) {
+          clearTimeout(roleReopenTimerRef.current);
+          roleReopenTimerRef.current = null;
+        }
+        reopenStaffAfterRoleRef.current = false;
         setSection('menu');
+        setOpenAddCust(false);
+        setOpenAddMaint(false);
+        setOpenAddExpense(false);
+        setOpenBizEdit(false);
+        setOpenChangePw(false);
+        setOpenAddStaff(false);
+        setOpenAddRole(false);
+        setOpenAddBranch(false);
+        setOpenTicket(false);
+        setOpenCalAddBooking(false);
+        setMaintReturnTarget(null);
+        setMoveEqTarget(null);
+        setPlanPreview(null);
+        setRzpOrder(null);
+        setDetailCust(null);
+        setDetailMaint(null);
+        setDetailExpense(null);
+        setDetailInvoice(null);
+        setDetailStaff(null);
+        setDetailBranch(null);
+        setDetailRole(null);
+        setDetailTicket(null);
+        setDetailPay(null);
+        setDetailCustBooking(null);
+        setStaffRolePickerOpen(false);
+        setShowStaffPw(false);
+        setPhoneOtp('');
+        setPhoneOtpSent(false);
+        setPhoneOtpHint('');
       };
     }, [])
   );
@@ -600,6 +717,7 @@ export function MoreScreen({ route }) {
   };
 
   const createCustomer = async () => {
+    if (custSaving) return;
     const cleanPhone = sanitizeIndianPhone(custForm.phone);
     if (!custForm.name.trim() || custForm.name.trim().length < 2) {
       showAlert({ title: 'Name Required', message: 'Enter customer name (at least 2 characters).', type: 'error' });
@@ -609,6 +727,7 @@ export function MoreScreen({ route }) {
       showAlert({ title: 'Invalid Mobile Number', message: 'Enter a valid 10-digit Indian mobile number (starts with 6-9).', type: 'error' });
       return;
     }
+    setCustSaving(true);
     try {
       if (custForm._editId) {
         await api.patch(`/customers/${custForm._editId}`, {
@@ -630,6 +749,8 @@ export function MoreScreen({ route }) {
       loadSection('customers');
     } catch (err) {
       showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not save customer', type: 'error' });
+    } finally {
+      setCustSaving(false);
     }
   };
 
@@ -679,7 +800,7 @@ export function MoreScreen({ route }) {
         showAlert({ title: 'Select Unit', message: 'Please select which unit/asset is going for maintenance.', type: 'warning' });
         return;
       }
-    } else if (!isSerialized && qty > avail) {
+    } else if (!isSerialized && !maintForm._editId && qty > avail) {
       showAlert({ title: 'Invalid Quantity', message: `Only ${avail} available for maintenance.`, type: 'error' });
       return;
     }
@@ -776,15 +897,33 @@ export function MoreScreen({ route }) {
   };
 
   const createTicket = async () => {
-    await api.post('/support', ticketForm);
-    setOpenTicket(false);
-    setTicketForm({ subject: '', description: '' });
-    showAlert({
-      title: 'Ticket Submitted',
-      message: 'Support ticket sent to platform team',
-      type: 'success',
-    });
-    loadSection('support');
+    if (ticketSaving) return;
+    const subject = (ticketForm.subject || '').trim();
+    const description = (ticketForm.description || '').trim();
+    if (subject.length < 3) {
+      showAlert({ title: 'Subject Required', message: 'Enter a support ticket subject (at least 3 characters).', type: 'error' });
+      return;
+    }
+    setTicketSaving(true);
+    try {
+      await api.post('/support', { subject, description });
+      setOpenTicket(false);
+      setTicketForm({ subject: '', description: '' });
+      showAlert({
+        title: 'Ticket Submitted',
+        message: 'Support ticket sent to platform team',
+        type: 'success',
+      });
+      loadSection('support');
+    } catch (err) {
+      showAlert({
+        title: 'Submit Failed',
+        message: err.response?.data?.error || err.response?.data?.message || 'Could not submit support ticket',
+        type: 'error',
+      });
+    } finally {
+      setTicketSaving(false);
+    }
   };
 
   if (section !== 'menu') {
@@ -2559,6 +2698,8 @@ export function MoreScreen({ route }) {
                                   roleIds: (m.roleIds || []).filter(Boolean).map((r) => r?._id || r),
                                   branchIds: (m.branchIds || []).filter(Boolean).map((b) => b?._id || b),
                                 });
+                                setShowStaffPw(false);
+                                setStaffRolePickerOpen(false);
                                 setOpenAddStaff(true);
                               }}
                             >
@@ -2698,9 +2839,11 @@ export function MoreScreen({ route }) {
                             style={[styles.smallBtn, { backgroundColor: themeColors.primary }]}
                             onPress={(e) => {
                               e.stopPropagation?.();
-                              const assignedIds = employees
-                                .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(br?._id)))
-                                .map((m) => m._id);
+                              const assignedIds = employeesLoadedForBranch
+                                ? employees
+                                  .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(br?._id)))
+                                  .map((m) => m._id)
+                                : [];
                               setBranchForm({
                                 _editId: br._id,
                                 name: br.name || '',
@@ -2841,7 +2984,7 @@ export function MoreScreen({ route }) {
                   <>
                     {(() => {
                       const sub = subData.subscription;
-                      const usage = subData.usage || { equipmentCount: 0, branchCount: 0, staffCount: 0 };
+                      const usage = subData.usage || { equipmentCount: 0, assetCount: 0, branchCount: 0, staffCount: 0 };
                       const ent = sub?.entitlements?.maxEquipment !== undefined ? sub.entitlements : sub?.planId?.limits || {};
                       const daysLeft = sub?.renewalDate
                         ? Math.max(0, Math.ceil((new Date(sub.renewalDate).getTime() - Date.now()) / 86400000))
@@ -2881,6 +3024,7 @@ export function MoreScreen({ route }) {
                           <View style={{ marginTop: 12, gap: 6 }}>
                             {[
                               { label: 'Equipment', used: usage.equipmentCount, max: ent.maxEquipment ?? 25 },
+                              { label: 'Serialized Units', used: usage.assetCount ?? 0, max: ent.maxAssets ?? sub?.planId?.limits?.maxAssets ?? 25 },
                               { label: 'Branches', used: usage.branchCount, max: ent.maxBranches ?? 1 },
                               { label: 'Staff', used: usage.staffCount, max: ent.maxStaff ?? 3 },
                             ].map((u) => {
@@ -3047,8 +3191,9 @@ export function MoreScreen({ route }) {
                               {[
                                 ...(p.monthlyPricePaise === 0 ? [`${p.trialDays || 14}d trial`] : []),
                                 `${p.limits?.maxEquipment ?? 25} equip`,
+                                `${p.limits?.maxAssets ?? 25} units`,
                                 `${p.limits?.maxStaff ?? 3} staff`,
-                                `${p.limits?.maxBranches ?? 1} branches`,
+                                `${p.limits?.maxBranches ?? 1} ${Number(p.limits?.maxBranches ?? 1) === 1 ? 'branch' : 'branches'}`,
                               ].map((lbl) => (
                                 <View key={lbl} style={{ backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}>
                                   <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.text }}>{lbl}</Text>
@@ -3209,7 +3354,7 @@ export function MoreScreen({ route }) {
                       setBizForm({
                         name: business?.name || '',
                         phone: business?.phone || '',
-                        email: business?.email || user?.email || '',
+                        email: business?.email || (isOwner ? user?.email || '' : ''),
                         isWhatsappNumber: user?.isWhatsappNumber !== false,
                         address: business?.address || '',
                         town: business?.town || '',
@@ -3500,7 +3645,7 @@ export function MoreScreen({ route }) {
                             _editId: detailExpense._id,
                             category: detailExpense.category || 'fuel',
                             title: detailExpense.title || '',
-                            amountRupees: (detailExpense.amountPaise || 0) > 0 ? String(Math.round(detailExpense.amountPaise / 100)) : '',
+                            amountRupees: (detailExpense.amountPaise || 0) > 0 ? String(Number((detailExpense.amountPaise / 100).toFixed(2))) : '',
                             expenseDate: ymd,
                             notes: detailExpense.notes || '',
                           });
@@ -3654,11 +3799,11 @@ export function MoreScreen({ route }) {
           </View>
         </Modal>
 
-        <Modal visible={openBizEdit} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenBizEdit(false)}>
+        <Modal visible={openBizEdit} animationType="slide" presentationStyle="pageSheet" onRequestClose={closeBizEdit}>
           <View style={[styles.container, { backgroundColor: themeColors.bg }]}>
             <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
               <Text style={[styles.modalTitle, { color: themeColors.text }]}>Company Details</Text>
-              <TouchableOpacity onPress={() => setOpenBizEdit(false)}>
+              <TouchableOpacity onPress={closeBizEdit}>
                 <Ionicons name="close" size={24} color={themeColors.text} />
               </TouchableOpacity>
             </View>
@@ -3802,35 +3947,37 @@ export function MoreScreen({ route }) {
                   )}
                 </View>
               )}
-              <TouchableOpacity
-                onPress={() => setBizForm((p) => ({ ...p, isWhatsappNumber: !p.isWhatsappNumber }))}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 8,
-                  paddingVertical: 9,
-                  paddingHorizontal: 10,
-                  borderRadius: 10,
-                  backgroundColor: themeColors.card,
-                  borderWidth: 1,
-                  borderColor: bizForm.isWhatsappNumber ? '#16A34A' : themeColors.border,
-                  marginBottom: 12,
-                }}
-              >
-                <Ionicons
-                  name={bizForm.isWhatsappNumber ? 'checkbox' : 'square-outline'}
-                  size={20}
-                  color={bizForm.isWhatsappNumber ? '#16A34A' : themeColors.textMuted}
-                />
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.text }}>
-                    This is my WhatsApp number
-                  </Text>
-                  <Text style={{ fontSize: 11, color: themeColors.textMuted }}>
-                    Contact preference only • OTPs are always sent via SMS
-                  </Text>
-                </View>
-              </TouchableOpacity>
+              {isOwner && (
+                <TouchableOpacity
+                  onPress={() => setBizForm((p) => ({ ...p, isWhatsappNumber: !p.isWhatsappNumber }))}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingVertical: 9,
+                    paddingHorizontal: 10,
+                    borderRadius: 10,
+                    backgroundColor: themeColors.card,
+                    borderWidth: 1,
+                    borderColor: bizForm.isWhatsappNumber ? '#16A34A' : themeColors.border,
+                    marginBottom: 12,
+                  }}
+                >
+                  <Ionicons
+                    name={bizForm.isWhatsappNumber ? 'checkbox' : 'square-outline'}
+                    size={20}
+                    color={bizForm.isWhatsappNumber ? '#16A34A' : themeColors.textMuted}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.text }}>
+                      This is my WhatsApp number
+                    </Text>
+                    <Text style={{ fontSize: 11, color: themeColors.textMuted }}>
+                      Contact preference only • OTPs are always sent via SMS
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
               <Text style={[styles.label, { color: themeColors.textMuted }]}>Email (Optional)</Text>
               <TextInput
                 style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
@@ -3923,7 +4070,7 @@ export function MoreScreen({ route }) {
                       name: trimmedName,
                       phone: trimmedPhone,
                       email: trimmedEmail,
-                      isWhatsappNumber: !!bizForm.isWhatsappNumber,
+                      ...(isOwner ? { isWhatsappNumber: !!bizForm.isWhatsappNumber } : {}),
                       address: bizForm.address.trim(),
                       town: bizForm.town.trim(),
                       district: bizForm.district.trim(),
@@ -3933,7 +4080,7 @@ export function MoreScreen({ route }) {
                     const res = await api.patch('/business/settings', payload);
                     if (res.data?.business) setBusiness(res.data.business);
                     if (res.data?.user) setUser(res.data.user);
-                    setOpenBizEdit(false);
+                    closeBizEdit();
                   } catch (err) {
                     showAlert({
                       title: 'Update Failed',
@@ -4355,10 +4502,11 @@ export function MoreScreen({ route }) {
                 onChangeText={(v) => setCustForm({ ...custForm, town: v })}
               />
               <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
+                disabled={custSaving}
+                style={[styles.primaryBtn, { backgroundColor: themeColors.primary, opacity: custSaving ? 0.6 : 1 }]}
                 onPress={createCustomer}
               >
-                <Text style={styles.primaryBtnText}>{custForm._editId ? 'Update Customer' : 'Save Customer'}</Text>
+                <Text style={styles.primaryBtnText}>{custSaving ? 'Saving...' : custForm._editId ? 'Update Customer' : 'Save Customer'}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -4494,7 +4642,7 @@ export function MoreScreen({ route }) {
           >
             {planPreview?.plan && (() => {
               const p = planPreview.plan;
-              const usage = subData?.usage || { equipmentCount: 0, branchCount: 0, staffCount: 0 };
+              const usage = subData?.usage || { equipmentCount: 0, assetCount: 0, branchCount: 0, staffCount: 0 };
               const isTrial = p.monthlyPricePaise === 0;
               const startDt = new Date();
               const endDt = new Date(startDt);
@@ -4502,6 +4650,9 @@ export function MoreScreen({ route }) {
               const blockers = [];
               if (p.limits?.maxEquipment && usage.equipmentCount > p.limits.maxEquipment) {
                 blockers.push(`Delete ${usage.equipmentCount - p.limits.maxEquipment} Equipment (${usage.equipmentCount}/${p.limits.maxEquipment})`);
+              }
+              if (p.limits?.maxAssets && (usage.assetCount ?? 0) > p.limits.maxAssets) {
+                blockers.push(`Delete ${(usage.assetCount ?? 0) - p.limits.maxAssets} Serialized unit(s) (${usage.assetCount ?? 0}/${p.limits.maxAssets})`);
               }
               if (p.limits?.maxBranches && usage.branchCount > p.limits.maxBranches) {
                 blockers.push(`Delete ${usage.branchCount - p.limits.maxBranches} Branch(es) (${usage.branchCount}/${p.limits.maxBranches})`);
@@ -4529,6 +4680,7 @@ export function MoreScreen({ route }) {
                     { label: 'Start Date', value: formatDate(startDt) },
                     { label: 'Expiry Date', value: formatDate(endDt) },
                     { label: 'Equipment Limit', value: `${usage.equipmentCount} used / ${p.limits?.maxEquipment ?? 25} max` },
+                    { label: 'Serialized Units', value: `${usage.assetCount ?? 0} used / ${p.limits?.maxAssets ?? 25} max` },
                     { label: 'Branch Limit', value: `${usage.branchCount} used / ${p.limits?.maxBranches ?? 1} max` },
                     { label: 'Staff Limit', value: `${usage.staffCount} used / ${p.limits?.maxStaff ?? 3} max` },
                   ].map((r, idx, arr) => (
@@ -4966,6 +5118,8 @@ export function MoreScreen({ route }) {
                               roleIds: (target.roleIds || []).filter(Boolean).map((r) => r?._id || r),
                               branchIds: (target.branchIds || []).filter(Boolean).map((b) => b?._id || b),
                             });
+                            setShowStaffPw(false);
+                            setStaffRolePickerOpen(false);
                             setDetailStaff(null);
                             setOpenAddStaff(true);
                           }}
@@ -5338,13 +5492,16 @@ export function MoreScreen({ route }) {
                             onChangeText={(v) => setSalaryForm((p) => ({ ...p, note: v }))}
                           />
                           <TouchableOpacity
-                            style={[styles.primaryBtn, { backgroundColor: themeColors.primary, marginBottom: 0 }]}
+                            disabled={salarySaving}
+                            style={[styles.primaryBtn, { backgroundColor: themeColors.primary, marginBottom: 0, opacity: salarySaving ? 0.6 : 1 }]}
                             onPress={async () => {
+                              if (salarySaving) return;
                               const rupees = Number(salaryForm.amount);
                               if (!rupees || rupees <= 0) {
-                                showAlert('Invalid Amount', 'Please enter a valid salary/payout amount.');
+                                showAlert({ title: 'Invalid Amount', message: 'Please enter a valid salary/payout amount.', type: 'error' });
                                 return;
                               }
+                              setSalarySaving(true);
                               try {
                                 await api.post(`/employees/${detailStaff._id}/salaries`, {
                                   amountPaise: Math.round(rupees * 100),
@@ -5356,11 +5513,17 @@ export function MoreScreen({ route }) {
                                 const res = await api.get(`/employees/${detailStaff._id}/salaries`);
                                 setStaffSalaries(res.data.salaries || []);
                               } catch (err) {
-                                showAlert('Error', err?.response?.data?.message || 'Failed to save salary.');
+                                showAlert({
+                                  title: 'Error',
+                                  message: err?.response?.data?.error || err?.response?.data?.message || 'Failed to save salary.',
+                                  type: 'error',
+                                });
+                              } finally {
+                                setSalarySaving(false);
                               }
                             }}
                           >
-                            <Text style={styles.primaryBtnText}>Save Salary / Payout</Text>
+                            <Text style={styles.primaryBtnText}>{salarySaving ? 'Saving...' : 'Save Salary / Payout'}</Text>
                           </TouchableOpacity>
                         </View>
                       )}
@@ -5569,12 +5732,17 @@ export function MoreScreen({ route }) {
                       setMaintForm({
                         _editId: detailMaint._id,
                         equipmentId: detailMaint.equipmentId?._id || detailMaint.equipmentId || '',
+                        assetId: detailMaint.assetId?._id || detailMaint.assetId || '',
                         title: detailMaint.title || '',
                         costRupees: detailMaint.costPaise ? String(Math.round(detailMaint.costPaise / 100)) : '',
                         quantity: String(detailMaint.quantity || 1),
                         scheduledDate: detailMaint.scheduledDate ? toYMD(new Date(detailMaint.scheduledDate)) : toYMD(new Date()),
                         expectedReturnDate: detailMaint.expectedReturnDate ? toYMD(new Date(detailMaint.expectedReturnDate)) : '',
                         customFields: cfArr,
+                        _cfKey: '',
+                        _cfVal: '',
+                        _pickerOpen: false,
+                        _assetPickerOpen: false,
                       });
                       setDetailMaint(null);
                       setOpenAddMaint(true);
@@ -5649,7 +5817,15 @@ export function MoreScreen({ route }) {
         </Modal>
 
         {/* Add Maintenance Modal */}
-        <Modal visible={openAddMaint} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenAddMaint(false)}>
+        <Modal
+          visible={openAddMaint}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => {
+            setMaintForm((p) => ({ ...p, _pickerOpen: false, _assetPickerOpen: false }));
+            setOpenAddMaint(false);
+          }}
+        >
           <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
             <View
               style={[
@@ -5657,8 +5833,15 @@ export function MoreScreen({ route }) {
                 { backgroundColor: themeColors.card, borderColor: themeColors.border },
               ]}
             >
-              <Text style={[styles.modalTitle, { color: themeColors.text }]}>Log Maintenance</Text>
-              <TouchableOpacity onPress={() => setOpenAddMaint(false)}>
+              <Text style={[styles.modalTitle, { color: themeColors.text }]}>
+                {maintForm._editId ? 'Edit Maintenance' : 'Log Maintenance'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setMaintForm((p) => ({ ...p, _pickerOpen: false, _assetPickerOpen: false }));
+                  setOpenAddMaint(false);
+                }}
+              >
                 <Ionicons name="close" size={26} color={themeColors.text} />
               </TouchableOpacity>
             </View>
@@ -5672,10 +5855,16 @@ export function MoreScreen({ route }) {
                       Select Equipment<ReqStar />
                     </Text>
                     <TouchableOpacity
-                      onPress={() => setMaintForm({ ...maintForm, _pickerOpen: true })}
+                      disabled={!!maintForm._editId}
+                      onPress={() => !maintForm._editId && setMaintForm({ ...maintForm, _pickerOpen: true })}
                       style={[
                         inputStyle,
-                        { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+                        {
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          opacity: maintForm._editId ? 0.65 : 1,
+                        },
                       ]}
                     >
                       <Text style={{ color: selectedEq ? themeColors.text : themeColors.textMuted, fontWeight: '600' }}>
@@ -5688,39 +5877,64 @@ export function MoreScreen({ route }) {
                         Existing Available Count: {availCount}
                       </Text>
                     )}
-                    {selectedEq?.trackingType === 'serialized' && !maintForm._editId ? (
-                      <View style={{ marginBottom: 4 }}>
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, marginBottom: 6 }}>
-                          Select Unit / Asset<ReqStar />
-                        </Text>
-                        {(() => {
-                          const availAssets = (selectedEq.assets || []).filter((a) => a.status === 'available');
-                          const selectedAsset = availAssets.find((a) => a._id === maintForm.assetId);
-                          if (availAssets.length === 0) {
+                    {selectedEq?.trackingType === 'serialized' ? (
+                      maintForm._editId ? (
+                        <View style={{ marginBottom: 4 }}>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, marginBottom: 6 }}>
+                            Unit / Asset
+                          </Text>
+                          {(() => {
+                            const selectedAsset = (selectedEq.assets || []).find((a) => a._id === maintForm.assetId);
                             return (
-                              <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.danger, marginBottom: 10 }}>
-                                No available units for maintenance.
-                              </Text>
+                              <View
+                                style={[
+                                  inputStyle,
+                                  { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', opacity: 0.65 },
+                                ]}
+                              >
+                                <Text style={{ color: themeColors.text, fontWeight: '600' }}>
+                                  {selectedAsset
+                                    ? `${selectedAsset.assetCode}${selectedAsset.serialNumber ? ` (${selectedAsset.serialNumber})` : ''}`
+                                    : 'Serialized Unit (1)'}
+                                </Text>
+                              </View>
                             );
-                          }
-                          return (
-                            <TouchableOpacity
-                              onPress={() => setMaintForm({ ...maintForm, _assetPickerOpen: true })}
-                              style={[
-                                inputStyle,
-                                { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-                              ]}
-                            >
-                              <Text style={{ color: selectedAsset ? themeColors.text : themeColors.textMuted, fontWeight: '600' }}>
-                                {selectedAsset
-                                  ? `${selectedAsset.assetCode}${selectedAsset.serialNumber ? ` (${selectedAsset.serialNumber})` : ''}`
-                                  : 'Choose unit / asset *...'}
-                              </Text>
-                              <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
-                            </TouchableOpacity>
-                          );
-                        })()}
-                      </View>
+                          })()}
+                        </View>
+                      ) : (
+                        <View style={{ marginBottom: 4 }}>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, marginBottom: 6 }}>
+                            Select Unit / Asset<ReqStar />
+                          </Text>
+                          {(() => {
+                            const availAssets = (selectedEq.assets || []).filter((a) => a.status === 'available');
+                            const selectedAsset = availAssets.find((a) => a._id === maintForm.assetId);
+                            if (availAssets.length === 0) {
+                              return (
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.danger, marginBottom: 10 }}>
+                                  No available units for maintenance.
+                                </Text>
+                              );
+                            }
+                            return (
+                              <TouchableOpacity
+                                onPress={() => setMaintForm({ ...maintForm, _assetPickerOpen: true })}
+                                style={[
+                                  inputStyle,
+                                  { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+                                ]}
+                              >
+                                <Text style={{ color: selectedAsset ? themeColors.text : themeColors.textMuted, fontWeight: '600' }}>
+                                  {selectedAsset
+                                    ? `${selectedAsset.assetCode}${selectedAsset.serialNumber ? ` (${selectedAsset.serialNumber})` : ''}`
+                                    : 'Choose unit / asset *...'}
+                                </Text>
+                                <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
+                              </TouchableOpacity>
+                            );
+                          })()}
+                        </View>
+                      )
                     ) : (
                       <TextInput
                         style={inputStyle}
@@ -5754,7 +5968,7 @@ export function MoreScreen({ route }) {
                 <DatePickerField
                   label="Sent / Start Date"
                   value={maintForm.scheduledDate}
-                  minDate={toYMD(new Date())}
+                  minDate={maintForm._editId ? undefined : toYMD(new Date())}
                   onChange={(v) => {
                     const nextExp = maintForm.expectedReturnDate && v > maintForm.expectedReturnDate ? v : maintForm.expectedReturnDate;
                     setMaintForm({ ...maintForm, scheduledDate: v, expectedReturnDate: nextExp });
@@ -5765,7 +5979,7 @@ export function MoreScreen({ route }) {
                 <DatePickerField
                   label="Expected Return Date"
                   value={maintForm.expectedReturnDate}
-                  minDate={maintForm.scheduledDate || toYMD(new Date())}
+                  minDate={maintForm.scheduledDate || (maintForm._editId ? undefined : toYMD(new Date()))}
                   onChange={(v) => setMaintForm({ ...maintForm, expectedReturnDate: v })}
                   themeColors={themeColors}
                   style={{ flex: 1 }}
@@ -6035,22 +6249,23 @@ export function MoreScreen({ route }) {
                 onChangeText={(v) => setTicketForm({ ...ticketForm, description: v })}
               />
               <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
+                disabled={ticketSaving}
+                style={[styles.primaryBtn, { backgroundColor: themeColors.primary, opacity: ticketSaving ? 0.6 : 1 }]}
                 onPress={createTicket}
               >
-                <Text style={styles.primaryBtnText}>Submit Ticket</Text>
+                <Text style={styles.primaryBtnText}>{ticketSaving ? 'Submitting...' : 'Submit Ticket'}</Text>
               </TouchableOpacity>
             </View>
           </View>
         </Modal>
 
-        <Modal visible={openAddStaff} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenAddStaff(false)}>
+        <Modal visible={openAddStaff} animationType="slide" presentationStyle="pageSheet" onRequestClose={closeStaffModal}>
           <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
             <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
               <Text style={[styles.modalTitle, { color: themeColors.text }]}>
                 {staffForm._editId ? 'Edit Staff Member' : 'Add Staff Member'}
               </Text>
-              <TouchableOpacity onPress={() => setOpenAddStaff(false)}>
+              <TouchableOpacity onPress={closeStaffModal}>
                 <Ionicons name="close" size={26} color={themeColors.text} />
               </TouchableOpacity>
             </View>
@@ -6227,7 +6442,13 @@ export function MoreScreen({ route }) {
                             name: '',
                             permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
                           });
-                          setOpenAddRole(true);
+                          reopenStaffAfterRoleRef.current = true;
+                          setOpenAddStaff(false);
+                          if (roleReopenTimerRef.current) clearTimeout(roleReopenTimerRef.current);
+                          roleReopenTimerRef.current = setTimeout(() => {
+                            roleReopenTimerRef.current = null;
+                            setOpenAddRole(true);
+                          }, 250);
                         }}
                       >
                         <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 13 }}>+ New Role</Text>
@@ -6352,18 +6573,21 @@ export function MoreScreen({ route }) {
                 </TouchableOpacity>
               )}
               <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
+                disabled={staffSaving}
+                style={[styles.primaryBtn, { backgroundColor: themeColors.primary, opacity: staffSaving ? 0.6 : 1 }]}
                 onPress={async () => {
+                  if (staffSaving) return;
+                  const cleanStaffPhone = sanitizeIndianPhone(staffForm.phone);
+                  if (!staffForm.name.trim() || staffForm.name.trim().length < 2) {
+                    showAlert({ title: 'Name Required', message: 'Enter staff name (at least 2 characters).', type: 'error' });
+                    return;
+                  }
+                  if (!isValidIndianPhone(cleanStaffPhone)) {
+                    showAlert({ title: 'Invalid Mobile Number', message: 'Enter a valid 10-digit Indian mobile number (starts with 6-9).', type: 'error' });
+                    return;
+                  }
+                  setStaffSaving(true);
                   try {
-                    const cleanStaffPhone = sanitizeIndianPhone(staffForm.phone);
-                    if (!staffForm.name.trim() || staffForm.name.trim().length < 2) {
-                      showAlert({ title: 'Name Required', message: 'Enter staff name (at least 2 characters).', type: 'error' });
-                      return;
-                    }
-                    if (!isValidIndianPhone(cleanStaffPhone)) {
-                      showAlert({ title: 'Invalid Mobile Number', message: 'Enter a valid 10-digit Indian mobile number (starts with 6-9).', type: 'error' });
-                      return;
-                    }
                     const allowLogin = staffForm.canLogin !== false;
                     if (staffForm._editId) {
                       await api.patch(`/employees/${staffForm._editId}`, {
@@ -6385,15 +6609,17 @@ export function MoreScreen({ route }) {
                         ...(allowLogin ? { email: staffForm.email.trim(), password: staffForm.password || 'Staff@123', roleIds: staffForm.roleIds || [] } : {}),
                       });
                     }
-                    setOpenAddStaff(false);
+                    closeStaffModal();
                     setStaffForm({ _editId: null, name: '', phone: '', email: '', password: '', canLogin: true, excludeFromBookingStaff: false, roleIds: [], branchIds: [] });
                     loadSection('team');
                   } catch (err) {
                     showAlert({ title: 'Could Not Save Staff', message: err.response?.data?.error || 'Failed to save staff', type: 'error' });
+                  } finally {
+                    setStaffSaving(false);
                   }
                 }}
               >
-                <Text style={styles.primaryBtnText}>{staffForm._editId ? 'Update Staff' : 'Save Staff'}</Text>
+                <Text style={styles.primaryBtnText}>{staffSaving ? 'Saving...' : staffForm._editId ? 'Update Staff' : 'Save Staff'}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -6568,13 +6794,13 @@ export function MoreScreen({ route }) {
         </Modal>
 
         {/* Create Role Modal */}
-        <Modal visible={openAddRole} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenAddRole(false)}>
+        <Modal visible={openAddRole} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => closeRoleModal(true)}>
           <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
             <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
               <Text style={[styles.modalTitle, { color: themeColors.text }]}>
                 {roleForm._editId ? 'Edit Staff Role' : 'Create Staff Role'}
               </Text>
-              <TouchableOpacity onPress={() => setOpenAddRole(false)}>
+              <TouchableOpacity onPress={() => closeRoleModal(true)}>
                 <Ionicons name="close" size={26} color={themeColors.text} />
               </TouchableOpacity>
             </View>
@@ -6828,30 +7054,54 @@ export function MoreScreen({ route }) {
                 );
               })()}
               <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
+                disabled={roleSaving}
+                style={[styles.primaryBtn, { backgroundColor: themeColors.primary, opacity: roleSaving ? 0.6 : 1 }]}
                 onPress={async () => {
-                  if (!roleForm.name.trim()) return;
+                  if (roleSaving) return;
+                  if (roleForm.name.trim().length < 2) {
+                    showAlert({ title: 'Role Name Required', message: 'Enter a role name (at least 2 characters).', type: 'error' });
+                    return;
+                  }
+                  setRoleSaving(true);
                   try {
+                    const wasFromStaff = reopenStaffAfterRoleRef.current;
+                    let createdRoleId = null;
                     if (roleForm._editId) {
                       await api.patch(`/roles/${roleForm._editId}`, {
                         name: roleForm.name.trim(),
                         permissionKeys: roleForm.permissionKeys,
                       });
                     } else {
-                      await api.post('/roles', {
+                      const res = await api.post('/roles', {
                         name: roleForm.name.trim(),
                         permissionKeys: roleForm.permissionKeys,
                       });
+                      createdRoleId = res?.data?.role?._id || null;
                     }
-                    setOpenAddRole(false);
                     setRoleForm({ ...roleForm, _editId: null, name: '' });
-                    loadSection('team');
+                    if (wasFromStaff) {
+                      if (createdRoleId) {
+                        setStaffForm((prev) => ({
+                          ...prev,
+                          roleIds: (prev.roleIds || []).includes(createdRoleId)
+                            ? prev.roleIds || []
+                            : [...(prev.roleIds || []), createdRoleId],
+                        }));
+                      }
+                      loadSection('team', true);
+                      closeRoleModal(true);
+                    } else {
+                      setOpenAddRole(false);
+                      loadSection('team');
+                    }
                   } catch (err) {
                     showAlert({ title: 'Error', message: err.response?.data?.error || 'Could not save role', type: 'error' });
+                  } finally {
+                    setRoleSaving(false);
                   }
                 }}
               >
-                <Text style={styles.primaryBtnText}>{roleForm._editId ? 'Update Role' : 'Save Role'}</Text>
+                <Text style={styles.primaryBtnText}>{roleSaving ? 'Saving...' : roleForm._editId ? 'Update Role' : 'Save Role'}</Text>
               </TouchableOpacity>
             </ScrollView>
           </View>
@@ -6939,9 +7189,11 @@ export function MoreScreen({ route }) {
                     <TouchableOpacity
                       style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
                       onPress={() => {
-                        const assignedIds = employees
-                          .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(detailBranch?._id)))
-                          .map((m) => m._id);
+                        const assignedIds = employeesLoadedForBranch
+                          ? employees
+                            .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(detailBranch?._id)))
+                            .map((m) => m._id)
+                          : [];
                         setBranchForm({
                           _editId: detailBranch._id,
                           name: detailBranch.name || '',
@@ -7139,7 +7391,7 @@ export function MoreScreen({ route }) {
                 value={branchForm.phone}
                 onChangeText={(v) => setBranchForm({ ...branchForm, phone: sanitizeIndianPhone(v) })}
               />
-              {employees.some((m) => !m.isOwner) && (
+              {employeesLoadedForBranch && employees.some((m) => !m.isOwner) && (
                 <View style={{ marginBottom: 14 }}>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, marginBottom: 6 }}>
                     Assign Staff (Optional)
@@ -7176,38 +7428,43 @@ export function MoreScreen({ route }) {
                 </View>
               )}
               <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: themeColors.primary }]}
+                disabled={branchSaving}
+                style={[styles.primaryBtn, { backgroundColor: themeColors.primary, opacity: branchSaving ? 0.6 : 1 }]}
                 onPress={async () => {
+                  if (branchSaving) return;
+                  if (!branchForm.name.trim()) {
+                    showAlert({ title: 'Name Required', message: 'Enter branch name.', type: 'error' });
+                    return;
+                  }
                   const cleanBranchPhone = branchForm.phone.trim() ? sanitizeIndianPhone(branchForm.phone) : '';
                   if (cleanBranchPhone && !isValidIndianPhone(cleanBranchPhone)) {
                     showAlert({ title: 'Invalid Phone', message: 'Branch phone must be a valid 10-digit Indian mobile number (starts with 6-9).', type: 'error' });
                     return;
                   }
+                  setBranchSaving(true);
                   try {
+                    const payload = {
+                      name: branchForm.name.trim(),
+                      town: branchForm.town.trim(),
+                      phone: cleanBranchPhone,
+                      ...(employeesLoadedForBranch ? { staffIds: branchForm.staffIds || [] } : {}),
+                    };
                     if (branchForm._editId) {
-                      await api.patch(`/branches/${branchForm._editId}`, {
-                        name: branchForm.name.trim(),
-                        town: branchForm.town.trim(),
-                        phone: cleanBranchPhone,
-                        staffIds: branchForm.staffIds || [],
-                      });
+                      await api.patch(`/branches/${branchForm._editId}`, payload);
                     } else {
-                      await api.post('/branches', {
-                        name: branchForm.name.trim(),
-                        town: branchForm.town.trim(),
-                        phone: cleanBranchPhone,
-                        staffIds: branchForm.staffIds || [],
-                      });
+                      await api.post('/branches', payload);
                     }
                     setOpenAddBranch(false);
                     setBranchForm({ _editId: null, name: '', town: '', phone: '', staffIds: [] });
                     loadSection('branches');
                   } catch (err) {
                     showAlert({ title: 'Could Not Save Branch', message: err.response?.data?.error || 'Failed to save branch', type: 'error' });
+                  } finally {
+                    setBranchSaving(false);
                   }
                 }}
               >
-                <Text style={styles.primaryBtnText}>{branchForm._editId ? 'Update Branch' : 'Save Branch'}</Text>
+                <Text style={styles.primaryBtnText}>{branchSaving ? 'Saving...' : branchForm._editId ? 'Update Branch' : 'Save Branch'}</Text>
               </TouchableOpacity>
             </View>
           </View>

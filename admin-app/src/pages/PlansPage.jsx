@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -28,6 +29,11 @@ const formatINR = (paise = 0) =>
     (Number(paise) || 0) / 100
   );
 
+const formatPaiseInput = (paise) => {
+  const n = Number(paise || 0);
+  return Number.isFinite(n) ? (n / 100).toFixed(2).replace(/\.00$/, '') : '0';
+};
+
 export function PlansPage() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
@@ -37,21 +43,29 @@ export function PlansPage() {
   const [editingId, setEditingId] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [errors, setErrors] = useState({});
+  const [slugTouched, setSlugTouched] = useState(false);
+  const savedPaidPricesRef = useRef({ monthlyRupees: '199', annualRupees: '1999' });
   const [form, setForm] = useState({
     name: '',
     slug: '',
-    monthlyRupees: 499,
-    annualRupees: 4990,
-    trialDays: 14,
-    maxEquipment: 25,
-    maxAssets: 100,
-    maxStaff: 3,
-    maxBranches: 1,
+    isFreeTrial: false,
+    monthlyRupees: '199',
+    annualRupees: '1999',
+    trialDays: '0',
+    maxEquipment: '10',
+    maxAssets: '25',
+    maxStaff: '1',
+    maxBranches: '1',
     featuresText: '',
   });
 
   const load = () => {
-    adminApi.get('/admin/plans').then((res) => setPlans(res.data.plans || []));
+    adminApi.get('/admin/plans').then((res) => {
+      const list = [...(res.data.plans || [])].sort(
+        (a, b) => (a.monthlyPricePaise || 0) - (b.monthlyPricePaise || 0)
+      );
+      setPlans(list);
+    });
   };
 
   useEffect(() => {
@@ -60,20 +74,31 @@ export function PlansPage() {
 
   const [saving, setSaving] = useState(false);
 
+  const closeModal = () => {
+    if (saving) return;
+    setOpenModal(false);
+    setEditingId(null);
+    setErrors({});
+    setSlugTouched(false);
+  };
+
   const openCreate = () => {
     setEditingId(null);
     setErrors({});
+    setSlugTouched(false);
+    savedPaidPricesRef.current = { monthlyRupees: '199', annualRupees: '1999' };
     setForm({
       name: '',
       slug: '',
-      monthlyRupees: 499,
-      annualRupees: 4990,
-      trialDays: 0,
-      maxEquipment: 25,
-      maxAssets: 100,
-      maxStaff: 3,
-      maxBranches: 1,
-      featuresText: 'Fast Phone Bookings\nWhatsApp Bills\nTamil & English UI',
+      isFreeTrial: false,
+      monthlyRupees: '199',
+      annualRupees: '1999',
+      trialDays: '0',
+      maxEquipment: '10',
+      maxAssets: '25',
+      maxStaff: '1',
+      maxBranches: '1',
+      featuresText: 'Fast Bookings (Walk-in & Load/Fixed)\nConflict-free Calendar\nPDF Bills (WhatsApp & SMS)\nTamil, English & Malayalam',
     });
     setOpenModal(true);
   };
@@ -81,16 +106,19 @@ export function PlansPage() {
   const openCreateFreeTrial = () => {
     setEditingId(null);
     setErrors({});
+    setSlugTouched(true);
+    savedPaidPricesRef.current = { monthlyRupees: '199', annualRupees: '1999' };
     setForm({
       name: 'Free Trial',
       slug: 'free-trial',
-      monthlyRupees: 0,
-      annualRupees: 0,
-      trialDays: 14,
-      maxEquipment: 10,
-      maxAssets: 50,
-      maxStaff: 2,
-      maxBranches: 1,
+      isFreeTrial: true,
+      monthlyRupees: '0',
+      annualRupees: '0',
+      trialDays: '14',
+      maxEquipment: '10',
+      maxAssets: '30',
+      maxStaff: '2',
+      maxBranches: '1',
       featuresText: '14 Days Free Trial\nFast Phone Bookings\nWhatsApp Bills\nTamil & English',
     });
     setOpenModal(true);
@@ -99,16 +127,24 @@ export function PlansPage() {
   const openEdit = (p) => {
     setEditingId(p._id);
     setErrors({});
+    setSlugTouched(true);
+    const isFree = (p.monthlyPricePaise || 0) === 0 && (p.annualPricePaise || 0) === 0;
+    const monthlyVal = isFree ? '0' : formatPaiseInput(p.monthlyPricePaise || 0);
+    const annualVal = isFree ? '0' : formatPaiseInput(p.annualPricePaise || 0);
+    savedPaidPricesRef.current = isFree
+      ? { monthlyRupees: '199', annualRupees: '1999' }
+      : { monthlyRupees: monthlyVal, annualRupees: annualVal };
     setForm({
       name: p.name,
       slug: p.slug,
-      monthlyRupees: Math.round((p.monthlyPricePaise || 0) / 100),
-      annualRupees: Math.round((p.annualPricePaise || 0) / 100),
-      trialDays: p.trialDays ?? 14,
-      maxEquipment: p.limits?.maxEquipment ?? 25,
-      maxAssets: p.limits?.maxAssets ?? 100,
-      maxStaff: p.limits?.maxStaff ?? 3,
-      maxBranches: p.limits?.maxBranches ?? 1,
+      isFreeTrial: isFree,
+      monthlyRupees: monthlyVal,
+      annualRupees: annualVal,
+      trialDays: String(p.trialDays ?? 14),
+      maxEquipment: String(p.limits?.maxEquipment ?? 25),
+      maxAssets: String(p.limits?.maxAssets ?? 25),
+      maxStaff: String(p.limits?.maxStaff ?? 3),
+      maxBranches: String(p.limits?.maxBranches ?? 1),
       featuresText: (p.features || []).join('\n'),
     });
     setOpenModal(true);
@@ -118,21 +154,50 @@ export function PlansPage() {
     e.preventDefault();
     const errs = {};
     if (!form.name.trim()) errs.name = 'Plan name is compulsory';
-    if (!form.slug.trim()) errs.slug = 'Plan slug is compulsory';
+    if (!form.slug.trim() || form.slug.trim().length < 2) errs.slug = 'Plan slug is compulsory (min 2 chars)';
+    if (!form.isFreeTrial) {
+      const mVal = String(form.monthlyRupees ?? '').trim();
+      const mNum = mVal === '' ? NaN : Number(mVal);
+      if (!Number.isFinite(mNum) || mNum <= 0) {
+        errs.monthlyRupees = 'Enter monthly price greater than 0';
+      }
+      const aVal = String(form.annualRupees ?? '').trim();
+      const aNum = aVal === '' ? NaN : Number(aVal);
+      if (!Number.isFinite(aNum) || aNum < 0) {
+        errs.annualRupees = 'Enter a valid annual price (0 or more)';
+      }
+    } else {
+      const tVal = String(form.trialDays ?? '').trim();
+      const tNum = tVal === '' ? NaN : Number(tVal);
+      if (!Number.isFinite(tNum) || !Number.isInteger(tNum) || tNum < 1) {
+        errs.trialDays = 'Trial days must be a whole number of at least 1';
+      }
+    }
+    const validateLimit = (key, label) => {
+      const raw = String(form[key] ?? '').trim();
+      const num = raw === '' ? NaN : Number(raw);
+      if (!Number.isFinite(num) || !Number.isInteger(num) || num < 1) {
+        errs[key] = `${label} must be at least 1`;
+      }
+    };
+    validateLimit('maxEquipment', 'Max equipment');
+    validateLimit('maxAssets', 'Max units');
+    validateLimit('maxStaff', 'Max staff');
+    validateLimit('maxBranches', 'Max branches');
     setErrors(errs);
     if (Object.keys(errs).length || saving) return;
 
     const payload = {
       name: form.name.trim(),
       slug: form.slug.trim(),
-      monthlyPricePaise: Math.round(Number(form.monthlyRupees || 0) * 100),
-      annualPricePaise: Math.round(Number(form.annualRupees || 0) * 100),
-      trialDays: Number(form.monthlyRupees || 0) === 0 ? Number(form.trialDays || 14) : 0,
+      monthlyPricePaise: form.isFreeTrial ? 0 : Math.round(Number(form.monthlyRupees) * 100),
+      annualPricePaise: form.isFreeTrial ? 0 : Math.round(Number(form.annualRupees) * 100),
+      trialDays: form.isFreeTrial ? Number(form.trialDays) : 0,
       limits: {
-        maxEquipment: Number(form.maxEquipment || 1),
-        maxAssets: Number(form.maxAssets || 1),
-        maxStaff: Number(form.maxStaff || 1),
-        maxBranches: Number(form.maxBranches || 1),
+        maxEquipment: Number(form.maxEquipment),
+        maxAssets: Number(form.maxAssets),
+        maxStaff: Number(form.maxStaff),
+        maxBranches: Number(form.maxBranches),
       },
       features: form.featuresText
         .split('\n')
@@ -147,7 +212,15 @@ export function PlansPage() {
         await adminApi.post('/admin/plans', payload);
       }
       setOpenModal(false);
+      setEditingId(null);
+      setErrors({});
+      setSlugTouched(false);
       load();
+    } catch (err) {
+      setErrors((prev) => ({
+        ...prev,
+        submit: err.response?.data?.error || 'Could not save plan',
+      }));
     } finally {
       setSaving(false);
     }
@@ -176,7 +249,7 @@ export function PlansPage() {
           </Typography>
         </div>
         <Stack direction="row" spacing={1}>
-          {!plans.some((p) => p.monthlyPricePaise === 0) && (
+          {!plans.some((p) => (p.monthlyPricePaise || 0) === 0 && (p.annualPricePaise || 0) === 0) && (
             <Button variant="outlined" color="success" startIcon={<AddIcon />} onClick={openCreateFreeTrial}>
               Add Free Trial Plan
             </Button>
@@ -216,16 +289,18 @@ export function PlansPage() {
                   </Stack>
 
                   <Typography variant="h3" fontWeight={800} mb={0.5} color="primary.main">
-                    {p.monthlyPricePaise === 0 ? 'Free' : formatINR(p.monthlyPricePaise)}
+                    {(p.monthlyPricePaise || 0) === 0 && (p.annualPricePaise || 0) === 0 ? 'Free' : formatINR(p.monthlyPricePaise)}
                     <Typography component="span" variant="body2" color="text.secondary">
-                      {p.monthlyPricePaise === 0 ? ` / ${p.trialDays || 14} days` : ' / month'}
+                      {(p.monthlyPricePaise || 0) === 0 && (p.annualPricePaise || 0) === 0
+                        ? ` / ${p.trialDays ?? 14} days`
+                        : ' / month'}
                     </Typography>
                   </Typography>
                   <Typography variant="caption" color="text.secondary" display="block" mb={2}>
-                    {p.monthlyPricePaise > 0
+                    {(p.monthlyPricePaise || 0) > 0 || (p.annualPricePaise || 0) > 0
                       ? `Annual: ${formatINR(p.annualPricePaise)} • `
-                      : `${p.trialDays || 14}d trial • `}
-                    {p.limits?.maxEquipment} equip • {p.limits?.maxStaff} staff • {p.limits?.maxBranches} branches
+                      : `${p.trialDays ?? 14}d trial • `}
+                    {p.limits?.maxEquipment} equip • {p.limits?.maxAssets ?? '-'} units • {p.limits?.maxStaff} staff • {p.limits?.maxBranches} {Number(p.limits?.maxBranches) === 1 ? 'branch' : 'branches'}
                   </Typography>
 
                   <Stack spacing={0.6} mb={2.5}>
@@ -248,7 +323,7 @@ export function PlansPage() {
 
       <Dialog
         open={openModal}
-        onClose={() => setOpenModal(false)}
+        onClose={closeModal}
         fullWidth
         maxWidth="md"
         fullScreen={isMobile}
@@ -259,6 +334,11 @@ export function PlansPage() {
           </DialogTitle>
           <DialogContent dividers sx={{ p: { xs: 2, sm: 3 } }}>
             <Grid container spacing={2}>
+              {errors.submit && (
+                <Grid size={{ xs: 12 }}>
+                  <Alert severity="error">{errors.submit}</Alert>
+                </Grid>
+              )}
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   fullWidth
@@ -267,11 +347,14 @@ export function PlansPage() {
                   helperText={errors.name}
                   value={form.name}
                   onChange={(e) => {
-                    setErrors({ ...errors, name: '' });
+                    const nextName = e.target.value;
+                    setErrors({ ...errors, name: '', submit: '' });
                     setForm({
                       ...form,
-                      name: e.target.value,
-                      slug: editingId ? form.slug : e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+                      name: nextName,
+                      slug: editingId || slugTouched
+                        ? form.slug
+                        : nextName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
                     });
                   }}
                 />
@@ -284,7 +367,8 @@ export function PlansPage() {
                   helperText={errors.slug}
                   value={form.slug}
                   onChange={(e) => {
-                    setErrors({ ...errors, slug: '' });
+                    setSlugTouched(true);
+                    setErrors({ ...errors, slug: '', submit: '' });
                     setForm({ ...form, slug: e.target.value });
                   }}
                 />
@@ -293,77 +377,137 @@ export function PlansPage() {
                 <FormControlLabel
                   control={
                     <Switch
-                      checked={Number(form.monthlyRupees) === 0}
+                      checked={!!form.isFreeTrial}
                       onChange={(e) => {
                         const isFree = e.target.checked;
-                        setForm({
-                          ...form,
-                          monthlyRupees: isFree ? 0 : 499,
-                          annualRupees: isFree ? 0 : 4990,
-                          trialDays: isFree ? (Number(form.trialDays) || 14) : 0,
-                        });
+                        setErrors({ ...errors, monthlyRupees: '', annualRupees: '', trialDays: '' });
+                        if (isFree) {
+                          savedPaidPricesRef.current = {
+                            monthlyRupees: form.monthlyRupees,
+                            annualRupees: form.annualRupees,
+                          };
+                          setForm({
+                            ...form,
+                            isFreeTrial: true,
+                            monthlyRupees: '0',
+                            annualRupees: '0',
+                            trialDays: form.trialDays && Number(form.trialDays) >= 1 ? form.trialDays : '14',
+                          });
+                        } else {
+                          setForm({
+                            ...form,
+                            isFreeTrial: false,
+                            monthlyRupees: savedPaidPricesRef.current.monthlyRupees || '199',
+                            annualRupees: savedPaidPricesRef.current.annualRupees || '1999',
+                            trialDays: '0',
+                          });
+                        }
                       }}
                     />
                   }
                   label="Free Trial Plan (₹0 — shows as Free / Trial Days in mobile app)"
                 />
               </Grid>
-              <Grid size={{ xs: 12, sm: Number(form.monthlyRupees) === 0 ? 4 : 6 }}>
+              <Grid size={{ xs: 12, sm: form.isFreeTrial ? 4 : 6 }}>
                 <TextField
                   fullWidth
                   type="number"
                   label="Monthly Price (₹)"
-                  disabled={Number(form.monthlyRupees) === 0}
+                  disabled={!!form.isFreeTrial}
+                  error={!!errors.monthlyRupees}
+                  helperText={errors.monthlyRupees}
                   value={form.monthlyRupees}
-                  onChange={(e) => setForm({ ...form, monthlyRupees: e.target.value })}
+                  onChange={(e) => {
+                    setErrors({ ...errors, monthlyRupees: '' });
+                    setForm({ ...form, monthlyRupees: e.target.value });
+                  }}
                 />
               </Grid>
-              <Grid size={{ xs: 12, sm: Number(form.monthlyRupees) === 0 ? 4 : 6 }}>
+              <Grid size={{ xs: 12, sm: form.isFreeTrial ? 4 : 6 }}>
                 <TextField
                   fullWidth
                   type="number"
                   label="Annual Price (₹)"
-                  disabled={Number(form.monthlyRupees) === 0}
+                  disabled={!!form.isFreeTrial}
+                  error={!!errors.annualRupees}
+                  helperText={errors.annualRupees}
                   value={form.annualRupees}
-                  onChange={(e) => setForm({ ...form, annualRupees: e.target.value })}
+                  onChange={(e) => {
+                    setErrors({ ...errors, annualRupees: '' });
+                    setForm({ ...form, annualRupees: e.target.value });
+                  }}
                 />
               </Grid>
-              {Number(form.monthlyRupees) === 0 && (
+              {!!form.isFreeTrial && (
                 <Grid size={{ xs: 12, sm: 4 }}>
                   <TextField
                     fullWidth
                     type="number"
                     label="Trial Days"
+                    error={!!errors.trialDays}
+                    helperText={errors.trialDays}
                     value={form.trialDays}
-                    onChange={(e) => setForm({ ...form, trialDays: e.target.value })}
+                    onChange={(e) => {
+                      setErrors({ ...errors, trialDays: '' });
+                      setForm({ ...form, trialDays: e.target.value });
+                    }}
                   />
                 </Grid>
               )}
-              <Grid size={{ xs: 6, sm: 4 }}>
+              <Grid size={{ xs: 6, sm: 3 }}>
                 <TextField
                   fullWidth
                   type="number"
                   label="Max Equipment"
+                  error={!!errors.maxEquipment}
+                  helperText={errors.maxEquipment}
                   value={form.maxEquipment}
-                  onChange={(e) => setForm({ ...form, maxEquipment: e.target.value })}
+                  onChange={(e) => {
+                    setErrors({ ...errors, maxEquipment: '' });
+                    setForm({ ...form, maxEquipment: e.target.value });
+                  }}
                 />
               </Grid>
-              <Grid size={{ xs: 6, sm: 4 }}>
+              <Grid size={{ xs: 6, sm: 3 }}>
+                <TextField
+                  fullWidth
+                  type="number"
+                  label="Max Units (Serialized)"
+                  error={!!errors.maxAssets}
+                  helperText={errors.maxAssets}
+                  value={form.maxAssets}
+                  onChange={(e) => {
+                    setErrors({ ...errors, maxAssets: '' });
+                    setForm({ ...form, maxAssets: e.target.value });
+                  }}
+                />
+              </Grid>
+              <Grid size={{ xs: 6, sm: 3 }}>
                 <TextField
                   fullWidth
                   type="number"
                   label="Max Staff"
+                  error={!!errors.maxStaff}
+                  helperText={errors.maxStaff}
                   value={form.maxStaff}
-                  onChange={(e) => setForm({ ...form, maxStaff: e.target.value })}
+                  onChange={(e) => {
+                    setErrors({ ...errors, maxStaff: '' });
+                    setForm({ ...form, maxStaff: e.target.value });
+                  }}
                 />
               </Grid>
-              <Grid size={{ xs: 6, sm: 4 }}>
+              <Grid size={{ xs: 6, sm: 3 }}>
                 <TextField
                   fullWidth
                   type="number"
                   label="Max Branches"
+                  error={!!errors.maxBranches}
+                  helperText={errors.maxBranches}
                   value={form.maxBranches}
-                  onChange={(e) => setForm({ ...form, maxBranches: e.target.value })}
+                  onChange={(e) => {
+                    setErrors({ ...errors, maxBranches: '' });
+                    setForm({ ...form, maxBranches: e.target.value });
+                  }}
                 />
               </Grid>
               <Grid size={{ xs: 12 }}>
@@ -379,7 +523,7 @@ export function PlansPage() {
             </Grid>
           </DialogContent>
           <DialogActions sx={{ p: 2.5 }}>
-            <Button onClick={() => setOpenModal(false)} variant="outlined" size="large">Cancel</Button>
+            <Button onClick={closeModal} variant="outlined" size="large" disabled={saving}>Cancel</Button>
             <Button
               type="submit"
               variant="contained"

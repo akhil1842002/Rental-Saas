@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
+  Autocomplete,
   Box,
   Button,
   Card,
@@ -42,6 +44,21 @@ import { ConfirmDeleteDialog } from '../components/ConfirmDeleteDialog.jsx';
 import { AdminPagination } from '../components/AdminPagination.jsx';
 import { SoftIconActions, StatusActionButtons, StatusPill } from '../components/StatusControls.jsx';
 
+const formatPaiseInput = (paise) => {
+  const n = Number(paise || 0);
+  return n > 0 ? (n / 100).toFixed(2).replace(/\.00$/, '') : '';
+};
+
+const EMPTY_BRANCH_FORM = {
+  _editId: null,
+  name: '',
+  phone: '',
+  town: '',
+  district: '',
+  address: '',
+  isMain: false,
+};
+
 export function BusinessesPage() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
@@ -57,6 +74,7 @@ export function BusinessesPage() {
 
   const [editTarget, setEditTarget] = useState(null);
   const [editErrors, setEditErrors] = useState({});
+  const [editSaving, setEditSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [statusConfirm, setStatusConfirm] = useState(null);
@@ -78,10 +96,12 @@ export function BusinessesPage() {
   const [plans, setPlans] = useState([]);
   const [openCreate, setOpenCreate] = useState(false);
   const [createErrors, setCreateErrors] = useState({});
+  const [createSaving, setCreateSaving] = useState(false);
   const [createForm, setCreateForm] = useState({
     businessName: '',
     ownerName: '',
     phone: '',
+    email: '',
     password: '',
     primaryCategorySlug: 'construction-equipment',
     planId: '',
@@ -89,6 +109,8 @@ export function BusinessesPage() {
     district: 'Kanyakumari',
   });
   const [openAddEquip, setOpenAddEquip] = useState(false);
+  const [equipSaving, setEquipSaving] = useState(false);
+  const equipFormRef = useRef(null);
   const [equipForm, setEquipForm] = useState({
     categorySlug: '',
     subcategorySlug: '',
@@ -103,20 +125,14 @@ export function BusinessesPage() {
   const [equipDeleteError, setEquipDeleteError] = useState('');
   const [openAddStaff, setOpenAddStaff] = useState(false);
   const [editingStaffId, setEditingStaffId] = useState(null);
+  const [bizStaffSaving, setBizStaffSaving] = useState(false);
   const [staffDeleteTarget, setStaffDeleteTarget] = useState(null);
   const [editingEquipId, setEditingEquipId] = useState(null);
   const [branchModalOpen, setBranchModalOpen] = useState(false);
   const [branchErr, setBranchErr] = useState('');
+  const [branchSaving, setBranchSaving] = useState(false);
   const [branchDeleteTarget, setBranchDeleteTarget] = useState(null);
-  const [branchForm, setBranchForm] = useState({
-    _editId: null,
-    name: '',
-    phone: '',
-    town: '',
-    district: '',
-    address: '',
-    isMain: false,
-  });
+  const [branchForm, setBranchForm] = useState({ ...EMPTY_BRANCH_FORM });
   const [bizStaffForm, setBizStaffForm] = useState({
     name: '',
     phone: '',
@@ -144,25 +160,87 @@ export function BusinessesPage() {
     });
   }, []);
 
+  const resetCreateForm = () => {
+    setCreateErrors({});
+    setCreateForm({
+      businessName: '',
+      ownerName: '',
+      phone: '',
+      email: '',
+      password: '',
+      primaryCategorySlug:
+        categories.find((c) => c.isActive !== false)?.slug ||
+        categories[0]?.slug ||
+        'construction-equipment',
+      planId: plans[0]?._id || '',
+      town: '',
+      district: 'Kanyakumari',
+    });
+  };
+
+  const closeCreateModal = () => {
+    if (createSaving) return;
+    setOpenCreate(false);
+    resetCreateForm();
+  };
+
+  const closeEditModal = () => {
+    if (editSaving) return;
+    setEditTarget(null);
+    setEditErrors({});
+  };
+
+  const closeEquipModal = () => {
+    if (equipSaving) return;
+    setOpenAddEquip(false);
+    setEditingEquipId(null);
+    setEquipError('');
+    setEquipSuccess('');
+    setNewCustomField({ label: '', value: '' });
+  };
+
+  const closeStaffModal = () => {
+    if (bizStaffSaving) return;
+    setOpenAddStaff(false);
+    setEditingStaffId(null);
+    setBizStaffError('');
+  };
+
+  const closeBranchModal = () => {
+    if (branchSaving) return;
+    setBranchModalOpen(false);
+    setBranchErr('');
+    setBranchForm({ ...EMPTY_BRANCH_FORM });
+  };
+
+  const resetDetailsFilters = () => {
+    setDetailTab(0);
+    setOrderSearch('');
+    setOrderDateFilter('all');
+    setOrderStatusFilter('all');
+    setOrderPage(0);
+    setEquipSearch('');
+    setEquipCatFilter('all');
+    setEquipPage(0);
+    setStaffSearch('');
+    setStaffPage(0);
+    setEquipDeleteError('');
+  };
+
   const refreshDetails = async (bizId, resetTab = false) => {
     if (resetTab) {
-      setDetailTab(0);
-      setOrderSearch('');
-      setOrderDateFilter('all');
-      setOrderStatusFilter('all');
-      setOrderPage(0);
-      setEquipSearch('');
-      setEquipCatFilter('all');
-      setEquipPage(0);
-      setStaffSearch('');
-      setStaffPage(0);
+      resetDetailsFilters();
     }
     const res = await adminApi.get(`/admin/businesses/${bizId}/details`);
     setDetailsData(res.data);
   };
 
   const handleOpenAddEquip = () => {
-    const defaultCat = detailsData?.business?.primaryCategorySlug || categories[0]?.slug || '';
+    const defaultCat =
+      detailsData?.business?.primaryCategorySlug ||
+      categories.find((c) => c.isActive !== false)?.slug ||
+      categories[0]?.slug ||
+      '';
     setEditingEquipId(null);
     setEquipForm({
       categorySlug: defaultCat,
@@ -181,11 +259,30 @@ export function BusinessesPage() {
     setEditingEquipId(eq._id);
     const attrs = { ...(eq.attributes || {}) };
     if (!attrs.equipmentName && eq.name) attrs.equipmentName = eq.name;
-    if (!attrs.dailyRate && eq.rates?.dailyPaise > 0) attrs.dailyRate = String(Math.round(eq.rates.dailyPaise / 100));
-    if (!attrs.hourlyRate && eq.rates?.hourlyPaise > 0) attrs.hourlyRate = String(Math.round(eq.rates.hourlyPaise / 100));
-    if (!attrs.weeklyRate && eq.rates?.weeklyPaise > 0) attrs.weeklyRate = String(Math.round(eq.rates.weeklyPaise / 100));
-    if (!attrs.monthlyRate && eq.rates?.monthlyPaise > 0) attrs.monthlyRate = String(Math.round(eq.rates.monthlyPaise / 100));
-    if (!attrs.customRate && eq.rates?.customPaise > 0) attrs.customRate = String(Math.round(eq.rates.customPaise / 100));
+    if (eq.rates?.dailyPaise > 0) attrs.dailyRate = formatPaiseInput(eq.rates.dailyPaise);
+    if (eq.rates?.hourlyPaise > 0) attrs.hourlyRate = formatPaiseInput(eq.rates.hourlyPaise);
+    if (eq.rates?.weeklyPaise > 0) attrs.weeklyRate = formatPaiseInput(eq.rates.weeklyPaise);
+    if (eq.rates?.monthlyPaise > 0) attrs.monthlyRate = formatPaiseInput(eq.rates.monthlyPaise);
+    if (eq.rates?.acrePaise > 0) attrs.perAcreRate = formatPaiseInput(eq.rates.acrePaise);
+    if (eq.rates?.customPaise > 0) {
+      attrs.customRate = formatPaiseInput(eq.rates.customPaise);
+    } else if (attrs.customRate === undefined || attrs.customRate === null || attrs.customRate === '') {
+      const customFallback = attrs.custom_rate ?? attrs.custom_rental_rate;
+      if (customFallback !== undefined && customFallback !== null && customFallback !== '') {
+        attrs.customRate = String(customFallback);
+      }
+    }
+    const catObj = categories.find((c) => c.slug === eq.categorySlug);
+    const subObj = (catObj?.subcategories || []).find((s) => s.slug === eq.subcategorySlug);
+    const attrDefs = [...(catObj?.attributes || []), ...(subObj?.attributes || [])];
+    attrDefs.forEach((def) => {
+      if (def.type === 'multi_select' && typeof attrs[def.key] === 'string') {
+        attrs[def.key] = attrs[def.key]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+    });
     setEquipForm({
       categorySlug: eq.categorySlug,
       subcategorySlug: eq.subcategorySlug || '',
@@ -202,8 +299,14 @@ export function BusinessesPage() {
 
   const handleAddBusinessEquipment = async (e, keepOpen = false) => {
     e?.preventDefault?.();
+    if (equipSaving) return;
     setEquipError('');
     setEquipSuccess('');
+    if (!equipForm.categorySlug) {
+      setEquipError('Please select a category.');
+      return;
+    }
+    setEquipSaving(true);
     try {
       if (editingEquipId) {
         await adminApi.patch(
@@ -213,6 +316,9 @@ export function BusinessesPage() {
         await refreshDetails(detailsData.business._id);
         load();
         setEditingEquipId(null);
+        setEquipError('');
+        setEquipSuccess('');
+        setNewCustomField({ label: '', value: '' });
         setOpenAddEquip(false);
         return;
       }
@@ -229,10 +335,15 @@ export function BusinessesPage() {
         setNewCustomField({ label: '', value: '' });
         setEquipSuccess('Equipment saved! Ready to add another in this category.');
       } else {
+        setEquipError('');
+        setEquipSuccess('');
+        setNewCustomField({ label: '', value: '' });
         setOpenAddEquip(false);
       }
     } catch (err) {
-      setEquipError(err.response?.data?.error || 'Failed to add equipment');
+      setEquipError(err.response?.data?.error || 'Failed to save equipment');
+    } finally {
+      setEquipSaving(false);
     }
   };
 
@@ -302,6 +413,7 @@ export function BusinessesPage() {
 
   const handleSaveBranch = async (e) => {
     e.preventDefault();
+    if (branchSaving) return;
     setBranchErr('');
     if (!branchForm.name.trim() || branchForm.name.trim().length < 2) {
       setBranchErr('Branch name is required (min 2 chars)');
@@ -311,6 +423,7 @@ export function BusinessesPage() {
       setBranchErr('Enter a valid 10-digit Indian mobile number (starts with 6-9)');
       return;
     }
+    setBranchSaving(true);
     try {
       const payload = {
         name: branchForm.name.trim(),
@@ -326,44 +439,65 @@ export function BusinessesPage() {
         await adminApi.post(`/admin/businesses/${detailsData.business._id}/branches`, payload);
       }
       setBranchModalOpen(false);
+      setBranchErr('');
+      setBranchForm({ ...EMPTY_BRANCH_FORM });
       await refreshDetails(detailsData.business._id);
     } catch (err) {
       setBranchErr(err.response?.data?.error || 'Could not save branch');
+    } finally {
+      setBranchSaving(false);
     }
   };
 
   const handleAddBusinessStaff = async (e) => {
     e.preventDefault();
+    if (bizStaffSaving) return;
     setBizStaffError('');
-    if (!bizStaffForm.name.trim() || !isValidIndianPhone(bizStaffForm.phone)) {
-      setBizStaffError('Name and valid 10-digit Indian phone (starts with 6-9) are required');
+    const trimmedName = bizStaffForm.name.trim();
+    const trimmedPhone = bizStaffForm.phone.trim();
+    const trimmedEmail = bizStaffForm.email.trim();
+    const trimmedPassword = bizStaffForm.password.trim();
+    if (trimmedName.length < 2) {
+      setBizStaffError('Staff name must be at least 2 characters');
       return;
     }
-    if (!editingStaffId && bizStaffForm.password.length < 6) {
+    if (!isValidIndianPhone(trimmedPhone)) {
+      setBizStaffError('Enter a valid 10-digit Indian phone (starts with 6-9)');
+      return;
+    }
+    if (!editingStaffId && trimmedPassword.length < 6) {
       setBizStaffError('Password (min 6 chars) is required for new staff');
       return;
     }
-    if (editingStaffId && bizStaffForm.password && bizStaffForm.password.length < 6) {
+    if (editingStaffId && bizStaffForm.password.length > 0 && trimmedPassword.length < 6) {
       setBizStaffError('New password must be at least 6 characters');
       return;
     }
+    setBizStaffSaving(true);
     try {
       if (editingStaffId) {
         await adminApi.patch(`/admin/businesses/${detailsData.business._id}/staff/${editingStaffId}`, {
-          name: bizStaffForm.name.trim(),
-          phone: bizStaffForm.phone.trim(),
-          email: bizStaffForm.email.trim(),
-          ...(bizStaffForm.password ? { password: bizStaffForm.password } : {}),
+          name: trimmedName,
+          phone: trimmedPhone,
+          email: trimmedEmail,
+          ...(trimmedPassword ? { password: trimmedPassword } : {}),
           canLogin: bizStaffForm.canLogin !== false,
           excludeFromBookingStaff: !!bizStaffForm.excludeFromBookingStaff,
           status: bizStaffForm.status || 'active',
           roleIds: bizStaffForm.roleIds || [],
         });
       } else {
-        await adminApi.post(`/admin/businesses/${detailsData.business._id}/staff`, bizStaffForm);
+        await adminApi.post(`/admin/businesses/${detailsData.business._id}/staff`, {
+          ...bizStaffForm,
+          name: trimmedName,
+          phone: trimmedPhone,
+          email: trimmedEmail,
+          password: trimmedPassword,
+        });
       }
       setOpenAddStaff(false);
       setEditingStaffId(null);
+      setBizStaffError('');
       setBizStaffForm({
         name: '',
         phone: '',
@@ -378,35 +512,56 @@ export function BusinessesPage() {
       await refreshDetails(detailsData.business._id);
     } catch (err) {
       setBizStaffError(err.response?.data?.error || 'Failed to save staff');
+    } finally {
+      setBizStaffSaving(false);
     }
   };
 
   const handleCreateBusiness = async (e) => {
     e.preventDefault();
+    if (createSaving) return;
+    const businessName = createForm.businessName.trim();
+    const ownerName = createForm.ownerName.trim();
+    const phone = createForm.phone.trim();
+    const email = createForm.email.trim();
+    const password = createForm.password.trim();
+    const town = createForm.town.trim();
+    const district = createForm.district.trim();
     const errs = {};
-    if (!createForm.businessName.trim()) errs.businessName = 'Business name is compulsory';
-    if (!createForm.ownerName.trim()) errs.ownerName = 'Owner name is compulsory';
-    if (!isValidIndianPhone(createForm.phone)) errs.phone = 'Enter valid 10-digit Indian mobile (starts with 6-9)';
-    if (!createForm.password.trim() || createForm.password.trim().length < 6) errs.password = 'App password (min 6 chars) is compulsory';
+    if (!businessName) errs.businessName = 'Business name is compulsory';
+    if (!ownerName) errs.ownerName = 'Owner name is compulsory';
+    if (!isValidIndianPhone(phone)) errs.phone = 'Enter valid 10-digit Indian mobile (starts with 6-9)';
+    if (password.length < 6) errs.password = 'App password (min 6 chars) is compulsory';
     setCreateErrors(errs);
     if (Object.keys(errs).length) return;
 
-    await adminApi.post('/admin/businesses', createForm);
-    setOpenCreate(false);
-    setCreateForm({
-      businessName: '',
-      ownerName: '',
-      phone: '',
-      password: '',
-      primaryCategorySlug: categories[0]?.slug || 'construction-equipment',
-      planId: plans[0]?._id || '',
-      town: '',
-      district: 'Kanyakumari',
-    });
-    load();
+    setCreateSaving(true);
+    try {
+      await adminApi.post('/admin/businesses', {
+        ...createForm,
+        businessName,
+        ownerName,
+        phone,
+        email,
+        password,
+        town,
+        district,
+      });
+      setOpenCreate(false);
+      resetCreateForm();
+      load();
+    } catch (err) {
+      setCreateErrors((prev) => ({
+        ...prev,
+        submit: err.response?.data?.error || 'Could not create business',
+      }));
+    } finally {
+      setCreateSaving(false);
+    }
   };
 
   const openDetails = async (id) => {
+    resetDetailsFilters();
     const res = await adminApi.get(`/admin/businesses/${id}/details`);
     setDetailsData(res.data);
   };
@@ -455,27 +610,52 @@ export function BusinessesPage() {
 
   const handleEditSave = async (e) => {
     e.preventDefault();
+    if (editSaving || !editTarget) return;
+    const name = (editTarget.name || '').trim();
+    const phone = (editTarget.phone || '').trim();
+    const email = (editTarget.email || '').trim();
+    const gstin = (editTarget.gstin || '').trim().toUpperCase();
+    const address = (editTarget.address || '').trim();
+    const town = (editTarget.town || '').trim();
+    const district = (editTarget.district || '').trim();
+    const rawNewPwd = editTarget.newPassword || '';
+    const trimmedNewPwd = rawNewPwd.trim();
     const errs = {};
-    if (!editTarget?.name?.trim()) errs.name = 'Business name is compulsory';
-    if (!isValidIndianPhone(editTarget?.phone)) errs.phone = 'Enter valid 10-digit Indian mobile (starts with 6-9)';
+    if (!name) errs.name = 'Business name is compulsory';
+    if (!isValidIndianPhone(phone)) errs.phone = 'Enter valid 10-digit Indian mobile (starts with 6-9)';
+    if (rawNewPwd.length > 0 && trimmedNewPwd.length < 6) {
+      errs.newPassword = 'New password must be at least 6 characters';
+    }
     setEditErrors(errs);
     if (Object.keys(errs).length) return;
-    await adminApi.patch(`/admin/businesses/${editTarget._id}`, {
-      name: editTarget.name,
-      phone: editTarget.phone,
-      email: editTarget.email || '',
-      gstin: (editTarget.gstin || '').toUpperCase(),
-      town: editTarget.town,
-      district: editTarget.district,
-      primaryCategorySlug: editTarget.primaryCategorySlug,
-    });
-    if (editTarget.newPassword && editTarget.newPassword.length >= 6) {
-      await adminApi.post(`/admin/businesses/${editTarget._id}/reset-password`, {
-        password: editTarget.newPassword,
+    setEditSaving(true);
+    try {
+      await adminApi.patch(`/admin/businesses/${editTarget._id}`, {
+        name,
+        phone,
+        email,
+        gstin,
+        address,
+        town,
+        district,
+        primaryCategorySlug: editTarget.primaryCategorySlug || '',
       });
+      if (trimmedNewPwd.length >= 6) {
+        await adminApi.post(`/admin/businesses/${editTarget._id}/reset-password`, {
+          password: trimmedNewPwd,
+        });
+      }
+      setEditTarget(null);
+      setEditErrors({});
+      load();
+    } catch (err) {
+      setEditErrors((prev) => ({
+        ...prev,
+        submit: err.response?.data?.error || 'Could not update business',
+      }));
+    } finally {
+      setEditSaving(false);
     }
-    setEditTarget(null);
-    load();
   };
 
   const handleDelete = async () => {
@@ -587,7 +767,14 @@ export function BusinessesPage() {
               >
                 Export CSV
               </Button>
-              <Button variant="contained" startIcon={<AddIcon />} onClick={() => setOpenCreate(true)}>
+              <Button
+                variant="contained"
+                startIcon={<AddIcon />}
+                onClick={() => {
+                  resetCreateForm();
+                  setOpenCreate(true);
+                }}
+              >
                 Add Business
               </Button>
             </Stack>
@@ -687,7 +874,10 @@ export function BusinessesPage() {
                       />
                       <SoftIconActions
                         onView={() => openDetails(b._id)}
-                        onEdit={() => setEditTarget({ ...b })}
+                        onEdit={() => {
+                          setEditErrors({});
+                          setEditTarget({ ...b, newPassword: '' });
+                        }}
                         onDelete={() => setDeleteTarget(b)}
                       />
                     </Box>
@@ -718,7 +908,7 @@ export function BusinessesPage() {
 
       <Dialog
         open={!!editTarget}
-        onClose={() => setEditTarget(null)}
+        onClose={closeEditModal}
         fullWidth
         maxWidth="md"
         fullScreen={isMobile}
@@ -727,6 +917,11 @@ export function BusinessesPage() {
           <DialogTitle sx={{ fontWeight: 800, fontSize: '1.2rem' }}>Edit Business Details</DialogTitle>
           <DialogContent dividers sx={{ p: { xs: 2, sm: 3 } }}>
             <Grid container spacing={2}>
+              {editErrors.submit && (
+                <Grid size={{ xs: 12 }}>
+                  <Alert severity="error">{editErrors.submit}</Alert>
+                </Grid>
+              )}
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   fullWidth
@@ -753,6 +948,14 @@ export function BusinessesPage() {
                     setEditErrors({ ...editErrors, phone: '' });
                     setEditTarget({ ...editTarget, phone: e.target.value });
                   }}
+                />
+              </Grid>
+              <Grid size={{ xs: 12 }}>
+                <TextField
+                  fullWidth
+                  label="Address (Optional)"
+                  value={editTarget?.address || ''}
+                  onChange={(e) => setEditTarget({ ...editTarget, address: e.target.value })}
                 />
               </Grid>
               <Grid size={{ xs: 12, sm: 6 }}>
@@ -792,12 +995,17 @@ export function BusinessesPage() {
                   select
                   fullWidth
                   label="Assigned Category"
-                  value={editTarget?.primaryCategorySlug || 'construction-equipment'}
+                  value={editTarget?.primaryCategorySlug || ''}
                   onChange={(e) => setEditTarget({ ...editTarget, primaryCategorySlug: e.target.value })}
                 >
-                  {categories.map((c) => (
-                    <MenuItem key={c.slug} value={c.slug}>{c.name}</MenuItem>
-                  ))}
+                  <MenuItem value="">Not assigned</MenuItem>
+                  {categories
+                    .filter((c) => c.isActive !== false || c.slug === editTarget?.primaryCategorySlug)
+                    .map((c) => (
+                      <MenuItem key={c.slug} value={c.slug}>
+                        {c.name}{c.isActive === false ? ' (Disabled)' : ''}
+                      </MenuItem>
+                    ))}
                 </TextField>
               </Grid>
               <Grid size={{ xs: 12, sm: 6 }}>
@@ -806,15 +1014,22 @@ export function BusinessesPage() {
                   type="password"
                   label="Reset Owner App Password (optional)"
                   placeholder="Min 6 chars to reset"
+                  error={!!editErrors.newPassword}
+                  helperText={editErrors.newPassword || 'Leave blank to keep current password (min 6 chars to reset)'}
                   value={editTarget?.newPassword || ''}
-                  onChange={(e) => setEditTarget({ ...editTarget, newPassword: e.target.value })}
+                  onChange={(e) => {
+                    setEditErrors({ ...editErrors, newPassword: '' });
+                    setEditTarget({ ...editTarget, newPassword: e.target.value });
+                  }}
                 />
               </Grid>
             </Grid>
           </DialogContent>
           <DialogActions sx={{ p: 2.5 }}>
-            <Button onClick={() => setEditTarget(null)} variant="outlined" size="large">Cancel</Button>
-            <Button type="submit" variant="contained" size="large">Save Changes</Button>
+            <Button onClick={closeEditModal} variant="outlined" size="large" disabled={editSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" size="large" disabled={editSaving}>
+              {editSaving ? 'Saving...' : 'Save Changes'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>
@@ -851,7 +1066,7 @@ export function BusinessesPage() {
       {/* Add Business Modal (with Category, Phone & App Password) */}
       <Dialog
         open={openCreate}
-        onClose={() => setOpenCreate(false)}
+        onClose={closeCreateModal}
         fullWidth
         maxWidth="md"
         fullScreen={isMobile}
@@ -862,6 +1077,11 @@ export function BusinessesPage() {
           </DialogTitle>
           <DialogContent dividers sx={{ p: { xs: 2, sm: 3 } }}>
             <Grid container spacing={2}>
+              {createErrors.submit && (
+                <Grid size={{ xs: 12 }}>
+                  <Alert severity="error">{createErrors.submit}</Alert>
+                </Grid>
+              )}
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   fullWidth
@@ -906,6 +1126,15 @@ export function BusinessesPage() {
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   fullWidth
+                  type="email"
+                  label="Email (Optional)"
+                  value={createForm.email}
+                  onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })}
+                />
+              </Grid>
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <TextField
+                  fullWidth
                   type="password"
                   label="Owner App Password *"
                   autoComplete="new-password"
@@ -927,9 +1156,11 @@ export function BusinessesPage() {
                   value={createForm.primaryCategorySlug}
                   onChange={(e) => setCreateForm({ ...createForm, primaryCategorySlug: e.target.value })}
                 >
-                  {categories.map((c) => (
-                    <MenuItem key={c.slug} value={c.slug}>{c.name}</MenuItem>
-                  ))}
+                  {categories
+                    .filter((c) => c.isActive !== false)
+                    .map((c) => (
+                      <MenuItem key={c.slug} value={c.slug}>{c.name}</MenuItem>
+                    ))}
                 </TextField>
               </Grid>
               <Grid size={{ xs: 12, sm: 6 }}>
@@ -964,8 +1195,10 @@ export function BusinessesPage() {
             </Grid>
           </DialogContent>
           <DialogActions sx={{ p: 2.5 }}>
-            <Button onClick={() => setOpenCreate(false)} variant="outlined" size="large">Cancel</Button>
-            <Button type="submit" variant="contained" size="large">Create Business</Button>
+            <Button onClick={closeCreateModal} variant="outlined" size="large" disabled={createSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" size="large" disabled={createSaving}>
+              {createSaving ? 'Creating...' : 'Create Business'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>
@@ -1504,23 +1737,15 @@ export function BusinessesPage() {
         )}
       </Dialog>
 
-      <Dialog open={openAddEquip} onClose={() => { setEditingEquipId(null); setOpenAddEquip(false); }} fullWidth maxWidth="md">
-        <form onSubmit={(e) => handleAddBusinessEquipment(e, false)}>
+      <Dialog open={openAddEquip} onClose={closeEquipModal} fullWidth maxWidth="md">
+        <form ref={equipFormRef} onSubmit={(e) => handleAddBusinessEquipment(e, false)}>
           <DialogTitle fontWeight={800}>
             {editingEquipId ? `Edit Equipment — ${detailsData?.business?.name}` : `Add Equipment to ${detailsData?.business?.name}`}
           </DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
-              {equipError && (
-                <Typography variant="caption" color="error" fontWeight={700}>
-                  {equipError}
-                </Typography>
-              )}
-              {equipSuccess && (
-                <Typography variant="caption" color="success.main" fontWeight={700}>
-                  {equipSuccess}
-                </Typography>
-              )}
+              {equipError && <Alert severity="error">{equipError}</Alert>}
+              {equipSuccess && <Alert severity="success">{equipSuccess}</Alert>}
 
               <Grid container spacing={2}>
                 <Grid size={{ xs: 12, sm: 6 }}>
@@ -1529,14 +1754,20 @@ export function BusinessesPage() {
                     required
                     fullWidth
                     label="Category"
+                    disabled={!!editingEquipId}
+                    helperText={editingEquipId ? 'Category cannot be changed after creation' : undefined}
                     value={equipForm.categorySlug}
                     onChange={(e) =>
                       setEquipForm({ ...equipForm, categorySlug: e.target.value, subcategorySlug: '', attributes: {} })
                     }
                   >
-                    {categories.filter((c) => c.isActive !== false).map((c) => (
-                      <MenuItem key={c.slug} value={c.slug}>{c.name}</MenuItem>
-                    ))}
+                    {categories
+                      .filter((c) => c.isActive !== false || c.slug === equipForm.categorySlug)
+                      .map((c) => (
+                        <MenuItem key={c.slug} value={c.slug}>
+                          {c.name}{c.isActive === false ? ' (Disabled)' : ''}
+                        </MenuItem>
+                      ))}
                   </TextField>
                 </Grid>
 
@@ -1602,16 +1833,60 @@ export function BusinessesPage() {
                                 required={!!attr.required}
                                 label={attr.label}
                                 value={val === true ? 'true' : val === false ? 'false' : ''}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const nextAttrs = { ...equipForm.attributes };
+                                  if (e.target.value === '') {
+                                    delete nextAttrs[attr.key];
+                                  } else {
+                                    nextAttrs[attr.key] = e.target.value === 'true';
+                                  }
                                   setEquipForm({
                                     ...equipForm,
-                                    attributes: { ...equipForm.attributes, [attr.key]: e.target.value === 'true' },
-                                  })
-                                }
+                                    attributes: nextAttrs,
+                                  });
+                                }}
                               >
+                                <MenuItem value="">Not set</MenuItem>
                                 <MenuItem value="true">Yes</MenuItem>
                                 <MenuItem value="false">No</MenuItem>
                               </TextField>
+                            </Grid>
+                          );
+                        }
+                        if (attr.type === 'multi_select') {
+                          const selectedArr = Array.isArray(val)
+                            ? val
+                            : typeof val === 'string' && val.trim()
+                              ? val.split(',').map((s) => s.trim()).filter(Boolean)
+                              : [];
+                          const hasPresetOptions = Array.isArray(attr.options) && attr.options.length > 0;
+                          return (
+                            <Grid key={attr.key} size={{ xs: 12, sm: 6 }}>
+                              <Autocomplete
+                                multiple
+                                freeSolo={!hasPresetOptions}
+                                options={attr.options || []}
+                                value={selectedArr}
+                                onChange={(_, newValue) =>
+                                  setEquipForm({
+                                    ...equipForm,
+                                    attributes: {
+                                      ...equipForm.attributes,
+                                      [attr.key]: newValue
+                                        .map((item) => String(item).trim())
+                                        .filter(Boolean),
+                                    },
+                                  })
+                                }
+                                renderInput={(params) => (
+                                  <TextField
+                                    {...params}
+                                    required={!!attr.required && selectedArr.length === 0}
+                                    label={`${attr.label}${attr.unit ? ` (${attr.unit})` : ''}`}
+                                    placeholder={hasPresetOptions ? 'Select options' : 'Type and press Enter'}
+                                  />
+                                )}
+                              />
                             </Grid>
                           );
                         }
@@ -1714,11 +1989,23 @@ export function BusinessesPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setOpenAddEquip(false)} variant="outlined">Cancel</Button>
-            <Button type="button" variant="outlined" onClick={() => handleAddBusinessEquipment(null, true)}>
-              Save & Add Another
+            <Button onClick={closeEquipModal} variant="outlined" disabled={equipSaving}>Cancel</Button>
+            {!editingEquipId && (
+              <Button
+                type="button"
+                variant="outlined"
+                disabled={equipSaving}
+                onClick={() => {
+                  if (equipFormRef.current && !equipFormRef.current.reportValidity()) return;
+                  handleAddBusinessEquipment(null, true);
+                }}
+              >
+                {equipSaving ? 'Saving...' : 'Save & Add Another'}
+              </Button>
+            )}
+            <Button type="submit" variant="contained" disabled={equipSaving}>
+              {equipSaving ? 'Saving...' : 'Save Equipment'}
             </Button>
-            <Button type="submit" variant="contained">Save Equipment</Button>
           </DialogActions>
         </form>
       </Dialog>
@@ -1731,27 +2018,31 @@ export function BusinessesPage() {
         onConfirm={handleDeleteBusinessEquipment}
       />
 
-      <Dialog open={openAddStaff} onClose={() => setOpenAddStaff(false)} fullWidth maxWidth="xs">
+      <Dialog open={openAddStaff} onClose={closeStaffModal} fullWidth maxWidth="xs">
         <form onSubmit={handleAddBusinessStaff}>
-          <DialogTitle fontWeight={800}>Add Staff to {detailsData?.business?.name}</DialogTitle>
+          <DialogTitle fontWeight={800}>
+            {editingStaffId ? 'Edit Staff' : 'Add Staff'} — {detailsData?.business?.name}
+          </DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
-              {bizStaffError && (
-                <Typography variant="caption" color="error" fontWeight={700}>
-                  {bizStaffError}
-                </Typography>
-              )}
+              {bizStaffError && <Alert severity="error">{bizStaffError}</Alert>}
               <TextField
                 required
                 label="Staff Name *"
                 value={bizStaffForm.name}
-                onChange={(e) => setBizStaffForm({ ...bizStaffForm, name: e.target.value })}
+                onChange={(e) => {
+                  setBizStaffError('');
+                  setBizStaffForm({ ...bizStaffForm, name: e.target.value });
+                }}
               />
               <TextField
                 required
                 label="Phone Number *"
                 value={bizStaffForm.phone}
-                onChange={(e) => setBizStaffForm({ ...bizStaffForm, phone: e.target.value })}
+                onChange={(e) => {
+                  setBizStaffError('');
+                  setBizStaffForm({ ...bizStaffForm, phone: e.target.value });
+                }}
               />
               <TextField
                 label="Email (optional)"
@@ -1763,7 +2054,10 @@ export function BusinessesPage() {
                 type="password"
                 label={editingStaffId ? 'New Password (leave blank to keep)' : 'Login Password (min 6 chars) *'}
                 value={bizStaffForm.password}
-                onChange={(e) => setBizStaffForm({ ...bizStaffForm, password: e.target.value })}
+                onChange={(e) => {
+                  setBizStaffError('');
+                  setBizStaffForm({ ...bizStaffForm, password: e.target.value });
+                }}
               />
               {editingStaffId ? (
                 <>
@@ -1839,32 +2133,36 @@ export function BusinessesPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => { setEditingStaffId(null); setOpenAddStaff(false); }} variant="outlined">Cancel</Button>
-            <Button type="submit" variant="contained">{editingStaffId ? 'Update Staff' : 'Add Staff'}</Button>
+            <Button onClick={closeStaffModal} variant="outlined" disabled={bizStaffSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={bizStaffSaving}>
+              {bizStaffSaving ? 'Saving...' : editingStaffId ? 'Update Staff' : 'Add Staff'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>
 
-      <Dialog open={branchModalOpen} onClose={() => setBranchModalOpen(false)} fullWidth maxWidth="xs">
+      <Dialog open={branchModalOpen} onClose={closeBranchModal} fullWidth maxWidth="xs">
         <form onSubmit={handleSaveBranch}>
           <DialogTitle fontWeight={800}>{branchForm._editId ? 'Edit Branch' : 'Add Branch / Yard'}</DialogTitle>
           <DialogContent dividers>
             <Stack spacing={1.5}>
-              {branchErr && (
-                <Typography variant="caption" color="error" fontWeight={700}>
-                  {branchErr}
-                </Typography>
-              )}
+              {branchErr && <Alert severity="error">{branchErr}</Alert>}
               <TextField
                 required
                 label="Branch Name *"
                 value={branchForm.name}
-                onChange={(e) => setBranchForm((p) => ({ ...p, name: e.target.value }))}
+                onChange={(e) => {
+                  setBranchErr('');
+                  setBranchForm((p) => ({ ...p, name: e.target.value }));
+                }}
               />
               <TextField
                 label="Phone (Optional)"
                 value={branchForm.phone}
-                onChange={(e) => setBranchForm((p) => ({ ...p, phone: e.target.value }))}
+                onChange={(e) => {
+                  setBranchErr('');
+                  setBranchForm((p) => ({ ...p, phone: e.target.value }));
+                }}
               />
               <TextField
                 label="Town"
@@ -1893,8 +2191,10 @@ export function BusinessesPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setBranchModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="contained">{branchForm._editId ? 'Update Branch' : 'Save Branch'}</Button>
+            <Button onClick={closeBranchModal} disabled={branchSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={branchSaving}>
+              {branchSaving ? 'Saving...' : branchForm._editId ? 'Update Branch' : 'Save Branch'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>

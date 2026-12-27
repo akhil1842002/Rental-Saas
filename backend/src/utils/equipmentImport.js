@@ -257,6 +257,10 @@ export async function bulkImportEquipment({
           ? await resolveUniqueAssetCode({ businessId, explicitCode, baseName: resolvedName })
           : '';
 
+      if (enforcePlanLimit && trackingType === 'serialized' && resolvedAssetCode) {
+        await assertPlanLimit({ businessId, resource: 'assets' });
+      }
+
       const equipment = await Equipment.create({
         businessId,
         branchId,

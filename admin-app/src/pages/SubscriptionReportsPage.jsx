@@ -35,6 +35,18 @@ const formatINR = (paise = 0) =>
     (Number(paise) || 0) / 100
   );
 
+const toLocalYmd = (value = new Date()) => {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const formatPaiseInput = (paise) => {
+  const n = Number(paise || 0);
+  if (!Number.isFinite(n)) return '';
+  return (n / 100).toFixed(2).replace(/\.00$/, '');
+};
+
 const formatDate = (value) => {
   if (!value) return '-';
   return new Date(value).toLocaleDateString('en-IN', {
@@ -65,17 +77,24 @@ export function SubscriptionReportsPage() {
   const [loading, setLoading] = useState(true);
   const [expOpen, setExpOpen] = useState(false);
   const [expSaving, setExpSaving] = useState(false);
+  const [expError, setExpError] = useState('');
   const [expForm, setExpForm] = useState({
     _id: null,
     category: 'server_hosting',
     title: '',
     amountRupees: '',
-    expenseDate: new Date().toISOString().slice(0, 10),
-    dueDate: new Date().toISOString().slice(0, 10),
+    expenseDate: toLocalYmd(),
+    dueDate: toLocalYmd(),
     status: 'paid',
     recurringCycle: 'one_time',
     notes: '',
   });
+
+  const closeExpModal = () => {
+    if (expSaving) return;
+    setExpOpen(false);
+    setExpError('');
+  };
 
   const loadReport = useCallback(async () => {
     setLoading(true);
@@ -112,13 +131,32 @@ export function SubscriptionReportsPage() {
   };
 
   const handleSaveExpense = async () => {
-    const amt = Number(expForm.amountRupees || 0);
-    if (!expForm.title.trim() || amt <= 0) return;
+    if (expSaving) return;
+    setExpError('');
+    const title = expForm.title.trim();
+    const rawAmt = String(expForm.amountRupees ?? '').trim();
+    const amt = rawAmt === '' ? NaN : Number(rawAmt);
+    if (title.length < 2) {
+      setExpError('Enter a valid title (at least 2 characters).');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setExpError('Enter an amount greater than ₹0.');
+      return;
+    }
+    if (expForm.status === 'pending' && !expForm.dueDate) {
+      setExpError('Please select a due date for pending bills.');
+      return;
+    }
+    if (expForm.status !== 'pending' && !expForm.expenseDate) {
+      setExpError('Please select a paid date.');
+      return;
+    }
     setExpSaving(true);
     try {
       const payload = {
         category: expForm.category,
-        title: expForm.title.trim(),
+        title,
         amountPaise: Math.round(amt * 100),
         expenseDate: expForm.expenseDate ? new Date(`${expForm.expenseDate}T12:00:00`).toISOString() : new Date().toISOString(),
         dueDate: expForm.dueDate ? new Date(`${expForm.dueDate}T12:00:00`).toISOString() : null,
@@ -132,7 +170,10 @@ export function SubscriptionReportsPage() {
         await adminApi.post('/admin/platform-expenses', payload);
       }
       setExpOpen(false);
+      setExpError('');
       await loadReport();
+    } catch (err) {
+      setExpError(err.response?.data?.error || 'Could not save platform cost.');
     } finally {
       setExpSaving(false);
     }
@@ -512,13 +553,15 @@ export function SubscriptionReportsPage() {
                   variant="contained"
                   startIcon={<AddIcon />}
                   onClick={() => {
+                    const today = toLocalYmd();
+                    setExpError('');
                     setExpForm({
                       _id: null,
                       category: 'server_hosting',
                       title: '',
                       amountRupees: '',
-                      expenseDate: new Date().toISOString().slice(0, 10),
-                      dueDate: new Date().toISOString().slice(0, 10),
+                      expenseDate: today,
+                      dueDate: today,
                       status: 'pending',
                       recurringCycle: 'monthly',
                       notes: '',
@@ -600,13 +643,14 @@ export function SubscriptionReportsPage() {
                             <IconButton
                               size="small"
                               onClick={() => {
+                                setExpError('');
                                 setExpForm({
                                   _id: ex._id,
                                   category: ex.category || 'server_hosting',
                                   title: ex.title || '',
-                                  amountRupees: String(Math.round((ex.amountPaise || 0) / 100)),
-                                  expenseDate: ex.expenseDate ? new Date(ex.expenseDate).toISOString().slice(0, 10) : '',
-                                  dueDate: ex.dueDate ? new Date(ex.dueDate).toISOString().slice(0, 10) : '',
+                                  amountRupees: formatPaiseInput(ex.amountPaise),
+                                  expenseDate: ex.expenseDate ? toLocalYmd(ex.expenseDate) : '',
+                                  dueDate: ex.dueDate ? toLocalYmd(ex.dueDate) : '',
                                   status: ex.status || 'paid',
                                   recurringCycle: ex.recurringCycle || 'one_time',
                                   notes: ex.notes || '',
@@ -632,10 +676,11 @@ export function SubscriptionReportsPage() {
         </CardContent>
       </Card>
 
-      <Dialog open={expOpen} onClose={() => setExpOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={expOpen} onClose={closeExpModal} maxWidth="xs" fullWidth>
         <DialogTitle>{expForm._id ? 'Edit Platform Cost' : 'Add Server / Platform Cost'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} mt={1}>
+            {expError && <Alert severity="error">{expError}</Alert>}
             <TextField
               select
               label="Category"
@@ -652,21 +697,37 @@ export function SubscriptionReportsPage() {
               size="small"
               placeholder="e.g. Render Starter Plan / MongoDB Atlas"
               value={expForm.title}
-              onChange={(e) => setExpForm((p) => ({ ...p, title: e.target.value }))}
+              onChange={(e) => {
+                setExpError('');
+                setExpForm((p) => ({ ...p, title: e.target.value }));
+              }}
             />
             <TextField
               label="Amount (₹) *"
               size="small"
               type="number"
+              inputProps={{ min: '0.01', step: '0.01' }}
               value={expForm.amountRupees}
-              onChange={(e) => setExpForm((p) => ({ ...p, amountRupees: e.target.value }))}
+              onChange={(e) => {
+                setExpError('');
+                setExpForm((p) => ({ ...p, amountRupees: e.target.value }));
+              }}
             />
             <TextField
               select
               label="Status"
               size="small"
               value={expForm.status}
-              onChange={(e) => setExpForm((p) => ({ ...p, status: e.target.value }))}
+              onChange={(e) => {
+                const nextStatus = e.target.value;
+                setExpError('');
+                setExpForm((p) => ({
+                  ...p,
+                  status: nextStatus,
+                  dueDate: nextStatus === 'pending' && !p.dueDate ? p.expenseDate || toLocalYmd() : p.dueDate,
+                  expenseDate: nextStatus === 'paid' && !p.expenseDate ? p.dueDate || toLocalYmd() : p.expenseDate,
+                }));
+              }}
             >
               <MenuItem value="pending">Pending Bill (Set Reminder)</MenuItem>
               <MenuItem value="paid">Already Paid</MenuItem>
@@ -683,18 +744,19 @@ export function SubscriptionReportsPage() {
               <MenuItem value="yearly">Yearly (Auto-renews reminder)</MenuItem>
             </TextField>
             <TextField
-              label={expForm.status === 'pending' ? 'Due Date *' : 'Paid Date'}
+              label={expForm.status === 'pending' ? 'Due Date *' : 'Paid Date *'}
               size="small"
               type="date"
               InputLabelProps={{ shrink: true }}
               value={expForm.status === 'pending' ? expForm.dueDate : expForm.expenseDate}
-              onChange={(e) =>
+              onChange={(e) => {
+                setExpError('');
                 setExpForm((p) =>
                   p.status === 'pending'
                     ? { ...p, dueDate: e.target.value, expenseDate: e.target.value }
                     : { ...p, expenseDate: e.target.value }
-                )
-              }
+                );
+              }}
             />
             <TextField
               label="Notes (optional)"
@@ -705,7 +767,7 @@ export function SubscriptionReportsPage() {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setExpOpen(false)}>Cancel</Button>
+          <Button onClick={closeExpModal} disabled={expSaving}>Cancel</Button>
           <Button variant="contained" disabled={expSaving} onClick={handleSaveExpense}>
             {expSaving ? 'Saving...' : 'Save'}
           </Button>

@@ -281,11 +281,34 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     setDispatchTarget(b);
   };
 
+  const formatPaiseForInput = (paise) => (paise > 0 ? String(Number((paise / 100).toFixed(2))) : '');
+
+  const getReturnItemKey = (it, idx) =>
+    String(it._id || it.assetId?._id || it.assetId || `${it.equipmentId?._id || it.equipmentId}-${idx}`);
+
+  const parseOptionalNonNegRupees = (str) => {
+    const trimmed = String(str ?? '').trim();
+    if (trimmed === '') return { ok: true, value: 0 };
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) return { ok: false, value: 0 };
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n < 0) return { ok: false, value: 0 };
+    return { ok: true, value: n };
+  };
+
+  const parseOptionalMeter = (str) => {
+    const trimmed = String(str ?? '').trim();
+    if (trimmed === '') return { ok: true, value: undefined };
+    if (!/^\d+(\.\d+)?$/.test(trimmed)) return { ok: false, value: undefined };
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n < 0) return { ok: false, value: undefined };
+    return { ok: true, value: n };
+  };
+
   const openReturnModal = (b) => {
     const initQty = {};
-    (b.items || []).forEach((it) => {
+    (b.items || []).forEach((it, idx) => {
       const rem = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
-      initQty[String(it.equipmentId?._id || it.equipmentId)] = String(rem);
+      initQty[getReturnItemKey(it, idx)] = String(rem);
     });
     const nowDate = toYMD(new Date());
     const nowTime = formatTime12(new Date());
@@ -384,7 +407,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     });
     const nextDay = new Date(new Date(b.endDate).getTime() + 86400000);
     setExtendForm({
-      newEndDateStr: nextDay.toISOString().slice(0, 10),
+      newEndDateStr: toYMD(nextDay),
       extraRupees: '',
     });
     try {
@@ -409,20 +432,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const openEditBooking = (bk) => {
     setEditBookingForm({
       siteLocation: bk.siteLocation || '',
-      startDateStr: bk.startDate ? new Date(bk.startDate).toISOString().slice(0, 10) : '',
-      endDateStr: bk.endDate ? new Date(bk.endDate).toISOString().slice(0, 10) : '',
-      depositRupees: bk.pricing?.securityDepositPaise > 0
-        ? String(Math.round(bk.pricing.securityDepositPaise / 100))
-        : '',
-      deliveryRupees: bk.pricing?.deliveryChargePaise > 0
-        ? String(Math.round(bk.pricing.deliveryChargePaise / 100))
-        : '',
-      discountRupees: bk.pricing?.discountPaise > 0
-        ? String(Math.round(bk.pricing.discountPaise / 100))
-        : '',
-      taxRupees: bk.pricing?.taxPaise > 0
-        ? String(Math.round(bk.pricing.taxPaise / 100))
-        : '',
+      startDateStr: bk.startDate ? toYMD(new Date(bk.startDate)) : '',
+      endDateStr: bk.endDate ? toYMD(new Date(bk.endDate)) : '',
+      depositRupees: formatPaiseForInput(bk.pricing?.securityDepositPaise),
+      deliveryRupees: formatPaiseForInput(bk.pricing?.deliveryChargePaise),
+      discountRupees: formatPaiseForInput(bk.pricing?.discountPaise),
+      taxRupees: formatPaiseForInput(bk.pricing?.taxPaise),
       items: (bk.items || []).map((it) => ({
         equipmentId: String(it.equipmentId?._id || it.equipmentId),
         equipmentName: it.equipmentName || 'Equipment',
@@ -432,7 +447,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         quantity: String(it.quantity || 1),
         rentalUnit: it.rentalUnit || 'day',
         duration: String(it.duration || 1),
-        rateRupees: (it.unitRatePaise || 0) > 0 ? String(Math.round(it.unitRatePaise / 100)) : '',
+        rateRupees: it.unitRatePaise != null ? String(Number(((it.unitRatePaise || 0) / 100).toFixed(2))) : '0',
       })),
       customAttributes: { ...(bk.customAttributes || {}) },
     });
@@ -440,7 +455,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   };
 
   const submitEditBooking = async () => {
-    if (!editBookingTarget) return;
+    if (!editBookingTarget || submitting) return;
     if (
       editBookingForm.startDateStr &&
       editBookingForm.endDateStr &&
@@ -449,31 +464,70 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       showAlert({ title: 'Invalid Dates', message: 'End date cannot be before start date', type: 'error' });
       return;
     }
-    const itemsPayload = (editBookingForm.items || []).map((it) => ({
-      equipmentId: it.equipmentId,
-      assetId: it.assetId || null,
-      quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
-      rentalUnit: it.rentalUnit || 'day',
-      duration: it.rentalUnit === 'fixed' ? 1 : Math.max(0.25, Number(it.duration) || 1),
-      unitRatePaise: Math.max(0, Math.round((Number(it.rateRupees) || 0) * 100)),
-    }));
+    const depositRes = parseOptionalNonNegRupees(editBookingForm.depositRupees);
+    const deliveryRes = parseOptionalNonNegRupees(editBookingForm.deliveryRupees);
+    const discountRes = parseOptionalNonNegRupees(editBookingForm.discountRupees);
+    const taxRes = parseOptionalNonNegRupees(editBookingForm.taxRupees);
+    if (!depositRes.ok || !deliveryRes.ok || !discountRes.ok || !taxRes.ok) {
+      showAlert({ title: 'Invalid Amount', message: 'Enter valid non-negative numbers for Delivery, Discount, Tax, and Deposit.', type: 'error' });
+      return;
+    }
+    const itemsPayload = [];
+    for (const it of editBookingForm.items || []) {
+      const qtyStr = String(it.quantity ?? '').trim();
+      const qtyVal = Number(qtyStr);
+      if (!qtyStr || !/^\d+$/.test(qtyStr) || !Number.isFinite(qtyVal) || qtyVal < 1) {
+        showAlert({ title: 'Invalid Quantity', message: `Quantity for ${it.equipmentName} must be a whole number of at least 1.`, type: 'error' });
+        return;
+      }
+      let durVal = 1;
+      if (it.rentalUnit !== 'fixed') {
+        const durStr = String(it.duration ?? '').trim();
+        durVal = Number(durStr);
+        if (!durStr || !/^\d+(\.\d+)?$/.test(durStr) || !Number.isFinite(durVal) || durVal <= 0) {
+          showAlert({ title: 'Invalid Duration', message: `Duration for ${it.equipmentName} must be greater than 0.`, type: 'error' });
+          return;
+        }
+      }
+      const rateStr = String(it.rateRupees ?? '').trim();
+      const rateVal = Number(rateStr);
+      if (!rateStr || !/^\d+(\.\d{1,2})?$/.test(rateStr) || !Number.isFinite(rateVal) || rateVal < 0) {
+        showAlert({ title: 'Invalid Rate', message: `Rate for ${it.equipmentName} must be a valid non-negative amount.`, type: 'error' });
+        return;
+      }
+      itemsPayload.push({
+        equipmentId: it.equipmentId,
+        assetId: it.assetId || null,
+        quantity: Math.floor(qtyVal),
+        rentalUnit: it.rentalUnit || 'day',
+        duration: it.rentalUnit === 'fixed' ? 1 : durVal,
+        unitRatePaise: Math.round(rateVal * 100),
+      });
+    }
+    setSubmitting(true);
     try {
       const payload = {
         siteLocation: editBookingForm.siteLocation,
-        securityDepositPaise: Math.max(0, Math.round((Number(editBookingForm.depositRupees) || 0) * 100)),
-        deliveryChargePaise: Math.max(0, Math.round((Number(editBookingForm.deliveryRupees) || 0) * 100)),
-        discountPaise: Math.max(0, Math.round((Number(editBookingForm.discountRupees) || 0) * 100)),
-        taxPaise: Math.max(0, Math.round((Number(editBookingForm.taxRupees) || 0) * 100)),
+        securityDepositPaise: Math.round(depositRes.value * 100),
+        deliveryChargePaise: Math.round(deliveryRes.value * 100),
+        discountPaise: Math.round(discountRes.value * 100),
+        taxPaise: Math.round(taxRes.value * 100),
         ...(itemsPayload.length > 0 ? { items: itemsPayload } : {}),
         customAttributes: editBookingForm.customAttributes || {},
       };
       if (/^\d{4}-\d{2}-\d{2}$/.test(editBookingForm.startDateStr)) {
         const [y, m, d] = editBookingForm.startDateStr.split('-').map(Number);
-        payload.startDate = new Date(y, m - 1, d, 9, 0, 0, 0).toISOString();
+        const origStart = editBookingTarget.startDate ? new Date(editBookingTarget.startDate) : null;
+        const sh = origStart && !Number.isNaN(origStart.getTime()) ? origStart.getHours() : 9;
+        const sm = origStart && !Number.isNaN(origStart.getTime()) ? origStart.getMinutes() : 0;
+        payload.startDate = new Date(y, m - 1, d, sh, sm, 0, 0).toISOString();
       }
       if (/^\d{4}-\d{2}-\d{2}$/.test(editBookingForm.endDateStr)) {
         const [y, m, d] = editBookingForm.endDateStr.split('-').map(Number);
-        payload.endDate = new Date(y, m - 1, d, 18, 0, 0, 0).toISOString();
+        const origEnd = editBookingTarget.endDate ? new Date(editBookingTarget.endDate) : null;
+        const eh = origEnd && !Number.isNaN(origEnd.getTime()) ? origEnd.getHours() : 18;
+        const em = origEnd && !Number.isNaN(origEnd.getTime()) ? origEnd.getMinutes() : 0;
+        payload.endDate = new Date(y, m - 1, d, eh, em, 0, 0).toISOString();
       }
       await api.patch(`/bookings/${editBookingTarget._id}`, payload);
       const editedId = editBookingTarget._id;
@@ -483,17 +537,19 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       load(true);
     } catch (err) {
       showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not update booking', type: 'error' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const submitExtend = async () => {
     const bk = detailData?.booking;
-    if (!bk) return;
+    if (!bk || submitting) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(extendForm.newEndDateStr.trim())) {
       showAlert({ title: 'Invalid Date', message: 'Use YYYY-MM-DD format', type: 'error' });
       return;
     }
-    const currentEndYmd = bk.endDate ? new Date(bk.endDate).toISOString().slice(0, 10) : '';
+    const currentEndYmd = bk.endDate ? toYMD(new Date(bk.endDate)) : '';
     if (currentEndYmd && extendForm.newEndDateStr.trim() < currentEndYmd) {
       showAlert({
         title: 'Invalid Date',
@@ -502,14 +558,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       });
       return;
     }
+    const extraRes = parseOptionalNonNegRupees(extendForm.extraRupees);
+    if (!extraRes.ok) {
+      showAlert({ title: 'Invalid Amount', message: 'Enter a valid non-negative extension charge.', type: 'error' });
+      return;
+    }
     const [y, m, d] = extendForm.newEndDateStr.trim().split('-').map(Number);
     const nextEnd = new Date(y, m - 1, d, 18, 0, 0, 0);
-    if (submitting) return;
     setSubmitting(true);
     try {
       await api.post(`/bookings/${bk._id}/extend`, {
         newEndDate: nextEnd.toISOString(),
-        extraChargePaise: Math.round(Number(extendForm.extraRupees || 0) * 100),
+        extraChargePaise: Math.round(extraRes.value * 100),
       });
       setShowExtend(false);
       await openBookingDetail(bk);
@@ -524,24 +584,33 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   const submitExtraCharge = async () => {
     const bk = detailData?.booking;
-    if (!bk) return;
+    if (!bk || submitting) return;
     if (!chargeForm.label.trim() || chargeForm.label.trim().length < 2) {
       showAlert({ title: 'Charge Name Required', message: 'Enter a charge name (e.g. Manpower, Transport)', type: 'error' });
       return;
     }
-    const amountPaise = Math.round(Number(chargeForm.amountRupees || 0) * 100);
+    const amtStr = String(chargeForm.amountRupees ?? '').trim();
+    const amtNum = Number(amtStr);
+    const amountPaise = amtStr && /^\d+(\.\d{1,2})?$/.test(amtStr) && Number.isFinite(amtNum)
+      ? Math.round(amtNum * 100)
+      : 0;
     if (!amountPaise || amountPaise < 100) {
       showAlert({ title: 'Invalid Amount', message: 'Enter an amount of at least ₹1', type: 'error' });
       return;
     }
-    if (submitting) return;
+    const payoutRes = parseOptionalNonNegRupees(chargeForm.staffPayoutRupees);
+    if (!payoutRes.ok) {
+      showAlert({ title: 'Invalid Payout', message: 'Enter a valid non-negative staff payout amount.', type: 'error' });
+      return;
+    }
+    const staffPayoutPaise = Math.round(payoutRes.value * 100);
     setSubmitting(true);
     try {
       if (editingChargeId) {
         await api.patch(`/bookings/${bk._id}/charges/${editingChargeId}`, {
           label: chargeForm.label.trim(),
           amountPaise,
-          staffPayoutPaise: 0,
+          staffPayoutPaise,
           staffId: chargeForm.staffId || null,
           staffName: chargeForm.staffName || '',
         });
@@ -549,7 +618,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         await api.post(`/bookings/${bk._id}/charges`, {
           label: chargeForm.label.trim(),
           amountPaise,
-          staffPayoutPaise: 0,
+          staffPayoutPaise,
           staffId: chargeForm.staffId || null,
           staffName: chargeForm.staffName || '',
         });
@@ -683,6 +752,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         setReturnTarget(null);
         setPayTarget(null);
         setEditBookingTarget(null);
+        setInvoicePreviewBk(null);
+        setChargeStaffPickerOpen(false);
+        setExpStaffPickerOpen(false);
+        setFilterModalOpen(false);
       };
     }, [load])
   );
@@ -714,15 +787,19 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   const submitDispatch = async () => {
     if (submitting) return;
+    const startMeterRes = dispatchForm.showMeterFuel
+      ? parseOptionalMeter(dispatchForm.startMeter)
+      : { ok: true, value: undefined };
+    if (!startMeterRes.ok) {
+      showAlert({ title: 'Invalid Reading', message: 'Enter a valid non-negative starting meter reading.', type: 'error' });
+      return;
+    }
     setSubmitting(true);
     try {
       const dispatchDt = buildDateWithTime(new Date(), dispatchForm.startTimeStr);
       await api.post(`/bookings/${dispatchTarget._id}/dispatch`, {
         dispatchedAt: dispatchDt.toISOString(),
-        startMeterReading:
-          dispatchForm.showMeterFuel && dispatchForm.startMeter
-            ? Number(dispatchForm.startMeter)
-            : undefined,
+        startMeterReading: startMeterRes.value,
         fuelLevel: dispatchForm.showMeterFuel ? dispatchForm.fuelLevel : undefined,
         checklistPassed: true,
         notes: dispatchForm.notes,
@@ -740,34 +817,52 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   const submitReturn = async () => {
     if (submitting) return;
+    const damageRes = parseOptionalNonNegRupees(returnForm.damageRupees);
+    const lateRes = parseOptionalNonNegRupees(returnForm.lateRupees);
+    const depositDeductRes = parseOptionalNonNegRupees(returnForm.depositDeductRupees);
+    if (!damageRes.ok || !lateRes.ok || !depositDeductRes.ok) {
+      showAlert({ title: 'Invalid Amount', message: 'Enter valid non-negative amounts for Damage, Late Fee, and Deposit Deduction.', type: 'error' });
+      return;
+    }
+    const endMeterRes = returnForm.showMeterFuel
+      ? parseOptionalMeter(returnForm.endMeter)
+      : { ok: true, value: undefined };
+    if (!endMeterRes.ok) {
+      showAlert({ title: 'Invalid Reading', message: 'Enter a valid non-negative ending meter reading.', type: 'error' });
+      return;
+    }
+    const hasHourly = (returnTarget?.items || []).some((it) => it.rentalUnit === 'hour');
+    const rawFinalHrs = String(returnForm.finalHours ?? '').trim();
+    const parsedFinalHrs = Number(rawFinalHrs);
+    if (hasHourly && rawFinalHrs !== '' && (!/^\d+(\.\d+)?$/.test(rawFinalHrs) || !Number.isFinite(parsedFinalHrs) || parsedFinalHrs <= 0)) {
+      showAlert({ title: 'Invalid Hours', message: 'Enter a valid positive number of billable hours.', type: 'error' });
+      return;
+    }
     setSubmitting(true);
     try {
       const itemReturns = (returnTarget?.items || [])
-        .map((it) => {
+        .map((it, idx) => {
+          const itemKey = getReturnItemKey(it, idx);
           const eqKey = String(it.equipmentId?._id || it.equipmentId);
           const remaining = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
-          const val = returnQtyMap[eqKey];
-          const qty = val !== undefined ? Number(val) : remaining;
-          return { equipmentId: eqKey, quantityReturned: Math.max(0, Math.floor(qty || 0)) };
+          const val = returnQtyMap[itemKey];
+          const raw = val !== undefined ? String(val).trim() : String(remaining);
+          const qty = raw === '' ? 0 : Number(raw);
+          return { equipmentId: eqKey, quantityReturned: Number.isFinite(qty) ? Math.max(0, Math.floor(qty)) : 0 };
         })
         .filter((r) => r.quantityReturned > 0);
 
       const returnDt = buildDateWithTime(parseYMD(returnForm.endDateStr), returnForm.endTimeStr);
-      const parsedFinalHrs = Number(returnForm.finalHours);
-      const hasHourly = (returnTarget?.items || []).some((it) => it.rentalUnit === 'hour');
       const res = await api.post(`/bookings/${returnTarget._id}/return`, {
         returnedAt: returnDt.toISOString(),
-        ...(hasHourly && Number.isFinite(parsedFinalHrs) && parsedFinalHrs > 0
+        ...(hasHourly && rawFinalHrs !== '' && Number.isFinite(parsedFinalHrs) && parsedFinalHrs > 0
           ? { finalHours: parsedFinalHrs }
           : {}),
-        endMeterReading:
-          returnForm.showMeterFuel && returnForm.endMeter
-            ? Number(returnForm.endMeter)
-            : undefined,
+        endMeterReading: endMeterRes.value,
         condition: returnForm.condition,
-        damageChargePaise: Math.round(Number(returnForm.damageRupees || 0) * 100),
-        lateFeePaise: Math.round(Number(returnForm.lateRupees || 0) * 100),
-        depositDeductedPaise: Math.round(Number(returnForm.depositDeductRupees || 0) * 100),
+        damageChargePaise: Math.round(damageRes.value * 100),
+        lateFeePaise: Math.round(lateRes.value * 100),
+        depositDeductedPaise: Math.round(depositDeductRes.value * 100),
         checklistPassed: true,
         ...(itemReturns.length > 0 ? { itemReturns } : {}),
       });
@@ -1241,7 +1336,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     style={[styles.actBtn, { backgroundColor: colors.primary }]}
                     onPress={() => {
                       setPayForm({
-                        amountRupees: (b.pricing?.balancePaise || 0) > 0 ? String(Math.round(b.pricing.balancePaise / 100)) : '',
+                        amountRupees: formatPaiseForInput(b.pricing?.balancePaise),
                         method: 'upi',
                         ref: '',
                       });
@@ -1639,17 +1734,17 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   const returned = it.returnedQuantity || 0;
                   const remaining = Math.max(0, total - returned);
                   if (remaining === 0) return null;
-                  const eqKey = String(it.equipmentId?._id || it.equipmentId);
+                  const itemKey = getReturnItemKey(it, idx);
                   return (
-                    <View key={`${eqKey}-${idx}`} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                    <View key={itemKey} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                       <Text style={{ flex: 1, color: themeColors.text, fontSize: 13, fontWeight: '600' }}>
-                        {it.equipmentName} (Remaining: {remaining}/{total})
+                        {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''} (Remaining: {remaining}/{total})
                       </Text>
                       <TextInput
                         style={[styles.input, { width: 84, marginBottom: 0, textAlign: 'center', backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
                         keyboardType="number-pad"
-                        value={returnQtyMap[eqKey] ?? String(remaining)}
-                        onChangeText={(v) => setReturnQtyMap((prev) => ({ ...prev, [eqKey]: v }))}
+                        value={returnQtyMap[itemKey] ?? String(remaining)}
+                        onChangeText={(v) => setReturnQtyMap((prev) => ({ ...prev, [itemKey]: v }))}
                       />
                     </View>
                   );
@@ -2059,7 +2154,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                             <ScrollView>
                               <TouchableOpacity
                                 onPress={() => {
-                                  setChargeForm((p) => ({ ...p, staffId: '', staffName: '' }));
+                                  setChargeForm((p) => ({
+                                    ...p,
+                                    staffId: '',
+                                    staffName: '',
+                                    label: /^Staff (Charge|Payout) \(.+\)$/.test(p.label.trim()) ? '' : p.label,
+                                  }));
                                   setChargeStaffPickerOpen(false);
                                 }}
                                 style={{ paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: themeColors.border }}
@@ -2080,7 +2180,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                         ...p,
                                         staffId: m._id,
                                         staffName: sName,
-                                        label: p.label || `Staff Charge (${sName})`,
+                                        label: !p.label.trim() || /^Staff (Charge|Payout) \(.+\)$/.test(p.label.trim())
+                                          ? `Staff Charge (${sName})`
+                                          : p.label,
                                       }));
                                       setChargeStaffPickerOpen(false);
                                     }}
@@ -2210,7 +2312,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         {row.isTotalRow && bk.status !== 'cancelled' && can('bookings.edit') && (
                           <TouchableOpacity
                             onPress={() => {
-                              setEditTotalRupees(String(Math.round((p.totalAmountPaise || 0) / 100)));
+                              setEditTotalRupees(
+                                p.totalAmountPaise != null
+                                  ? String(Number(((p.totalAmountPaise || 0) / 100).toFixed(2)))
+                                  : ''
+                              );
                               setShowEditTotal((v) => !v);
                             }}
                           >
@@ -2224,8 +2330,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                 setEditingChargeId(row.charge._id);
                                 setChargeForm({
                                   label: row.charge.label,
-                                  amountRupees: (row.charge.amountPaise || 0) > 0 ? String(Math.round(row.charge.amountPaise / 100)) : '',
-                                  staffPayoutRupees: row.charge.staffPayoutPaise != null ? String(Math.round(row.charge.staffPayoutPaise / 100)) : '',
+                                  amountRupees: formatPaiseForInput(row.charge.amountPaise),
+                                  staffPayoutRupees: row.charge.staffPayoutPaise != null
+                                    ? String(Number((row.charge.staffPayoutPaise / 100).toFixed(2)))
+                                    : '',
                                   staffId: row.charge.staffId || '',
                                   staffName: row.charge.staffName || '',
                                 });
@@ -2261,7 +2369,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           disabled={totalSaving}
                           style={[styles.submitBtn, { backgroundColor: themeColors.primary, marginTop: 0, paddingHorizontal: 16, paddingVertical: 11, opacity: totalSaving ? 0.6 : 1 }]}
                           onPress={async () => {
-                            const amt = Number(editTotalRupees);
+                            const rawTotal = String(editTotalRupees ?? '').trim();
+                            if (!rawTotal || !/^\d+(\.\d{1,2})?$/.test(rawTotal)) {
+                              showAlert({ title: 'Invalid Amount', message: 'Enter a valid total amount (0 or more, up to 2 decimal places).', type: 'error' });
+                              return;
+                            }
+                            const amt = Number(rawTotal);
                             if (!Number.isFinite(amt) || amt < 0) {
                               showAlert({ title: 'Invalid Amount', message: 'Enter a valid total amount (0 or more).', type: 'error' });
                               return;
@@ -2303,7 +2416,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         onPress={() => {
                           setDetailData(null);
                           setPayForm({
-                            amountRupees: (p.balancePaise || 0) > 0 ? String(Math.round(p.balancePaise / 100)) : '',
+                            amountRupees: formatPaiseForInput(p.balancePaise),
                             method: 'upi',
                             ref: '',
                           });
@@ -2519,7 +2632,19 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           return (
                             <TouchableOpacity
                               key={c.key}
-                              onPress={() => setBkExpForm((p) => ({ ...p, category: c.key }))}
+                              onPress={() =>
+                                setBkExpForm((p) => ({
+                                  ...p,
+                                  category: c.key,
+                                  ...(c.key !== 'staff'
+                                    ? {
+                                        staffId: '',
+                                        staffName: '',
+                                        title: /^Staff (Charge|Payout) \(.+\)$/.test(p.title.trim()) ? '' : p.title,
+                                      }
+                                    : {}),
+                                }))
+                              }
                               style={{
                                 paddingHorizontal: 10,
                                 paddingVertical: 5,
@@ -2585,7 +2710,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                             ...p,
                                             staffId: m._id,
                                             staffName: sName,
-                                            title: p.title || `Staff Payout (${sName})`,
+                                            title: !p.title.trim() || /^Staff (Charge|Payout) \(.+\)$/.test(p.title.trim())
+                                              ? `Staff Payout (${sName})`
+                                              : p.title,
                                           }));
                                           setExpStaffPickerOpen(false);
                                         }}
@@ -2726,7 +2853,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                       staffId: ex.staffId || '',
                                       staffName: ex.staffName || '',
                                       title: ex.title || '',
-                                      amountRupees: String(Math.round((ex.amountPaise || 0) / 100)),
+                                      amountRupees: formatPaiseForInput(ex.amountPaise),
                                       expenseDate: ymd,
                                       notes: ex.notes || '',
                                     });
@@ -3407,8 +3534,16 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 ))}
               </View>
             )}
-            <TouchableOpacity style={[styles.submitBtn, { backgroundColor: themeColors.primary }]} onPress={submitEditBooking}>
-              <Text style={styles.submitText}>Save Booking Changes</Text>
+            <TouchableOpacity
+              disabled={submitting}
+              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
+              onPress={submitEditBooking}
+            >
+              {submitting ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Text style={styles.submitText}>Save Booking Changes</Text>
+              )}
             </TouchableOpacity>
           </ScrollView>
         </View>

@@ -40,6 +40,28 @@ import { ConfirmDeleteDialog } from '../components/ConfirmDeleteDialog.jsx';
 import { AdminPagination } from '../components/AdminPagination.jsx';
 import { SoftIconActions, StatusActionButtons, StatusPill } from '../components/StatusControls.jsx';
 
+const RATE_ATTR_KEYS = new Set([
+  'dailyRate',
+  'hourlyRate',
+  'weeklyRate',
+  'monthlyRate',
+  'perAcreRate',
+  'quantityRate',
+  'customRate',
+  'custom_rate',
+  'custom_rental_rate',
+]);
+
+const EMPTY_ATTR = {
+  label: '',
+  type: 'text',
+  unit: '',
+  optionsText: '',
+  required: false,
+  errorMessage: '',
+  isActive: true,
+};
+
 export function CategoriesPage() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
@@ -104,7 +126,7 @@ export function CategoriesPage() {
     setEditingId(null);
     setErrors({});
     setEditingAttrIdx(null);
-    setNewAttr({ label: '', type: 'text', unit: '', optionsText: '', required: false, errorMessage: '', isActive: true });
+    setNewAttr({ ...EMPTY_ATTR });
     setForm({
       name: '',
       nameTa: '',
@@ -114,7 +136,9 @@ export function CategoriesPage() {
       isActive: true,
       requiresMeterFuel: false,
       enabledRentalUnits: ['hour', 'day', 'week', 'month', 'fixed'],
+      subcategories: [],
       attributes: [],
+      bookingAttributes: [],
     });
     setOpenModal(true);
   };
@@ -123,7 +147,7 @@ export function CategoriesPage() {
     setEditingId(cat._id);
     setErrors({});
     setEditingAttrIdx(null);
-    setNewAttr({ label: '', type: 'text', unit: '', optionsText: '', required: false, errorMessage: '', isActive: true });
+    setNewAttr({ ...EMPTY_ATTR });
     setForm({
       name: cat.name,
       nameTa: cat.nameTa || '',
@@ -133,10 +157,19 @@ export function CategoriesPage() {
       isActive: cat.isActive !== false,
       requiresMeterFuel: !!cat.requiresMeterFuel,
       enabledRentalUnits: cat.enabledRentalUnits || ['hour', 'day', 'week', 'month', 'fixed'],
+      subcategories: cat.subcategories || [],
       attributes: cat.attributes || [],
       bookingAttributes: cat.bookingAttributes || [],
     });
     setOpenModal(true);
+  };
+
+  const closeModal = () => {
+    if (saving) return;
+    setOpenModal(false);
+    setEditingAttrIdx(null);
+    setNewAttr({ ...EMPTY_ATTR });
+    setErrors({});
   };
 
   const toggleUnit = (unit) => {
@@ -150,17 +183,31 @@ export function CategoriesPage() {
   const getScopedAttributes = () => form.attributes || [];
 
   const setScopedAttributes = (nextAttrs) => {
-    setForm({ ...form, attributes: nextAttrs });
+    setForm((prev) => ({ ...prev, attributes: nextAttrs }));
   };
 
   const addAttribute = () => {
-    if (!newAttr.label.trim()) {
+    const trimmedLabel = newAttr.label.trim();
+    if (!trimmedLabel) {
       setErrors((prev) => ({ ...prev, attrLabel: 'Please enter a field label before adding' }));
       return;
     }
     const curAttrs = getScopedAttributes();
     const existing = editingAttrIdx !== null ? curAttrs[editingAttrIdx] : null;
-    const key = existing?.key || newAttr.label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const generatedKey = trimmedLabel
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (!existing && !generatedKey) {
+      setErrors((prev) => ({ ...prev, attrLabel: 'Field label must contain at least one letter or number' }));
+      return;
+    }
+    const key = existing?.key || generatedKey;
+    const isDuplicate = curAttrs.some((a, i) => i !== editingAttrIdx && a.key === key);
+    if (isDuplicate) {
+      setErrors((prev) => ({ ...prev, attrLabel: `A field with key "${key}" already exists` }));
+      return;
+    }
     const options =
       newAttr.type === 'dropdown' || newAttr.type === 'multi_select'
         ? newAttr.optionsText
@@ -170,12 +217,12 @@ export function CategoriesPage() {
         : [];
     const builtAttr = {
       key,
-      label: newAttr.label.trim(),
+      label: trimmedLabel,
       type: newAttr.type,
       unit: newAttr.unit.trim(),
       options,
-      required: newAttr.required,
-      errorMessage: newAttr.errorMessage.trim(),
+      required: !!newAttr.required,
+      errorMessage: newAttr.required ? newAttr.errorMessage.trim() : '',
       isActive: newAttr.isActive !== false,
       displayOrder: editingAttrIdx !== null ? editingAttrIdx : curAttrs.length,
     };
@@ -188,11 +235,12 @@ export function CategoriesPage() {
       setScopedAttributes([...curAttrs, builtAttr]);
     }
     setErrors((prev) => ({ ...prev, attrLabel: '' }));
-    setNewAttr({ label: '', type: 'text', unit: '', optionsText: '', required: false, errorMessage: '', isActive: true });
+    setNewAttr({ ...EMPTY_ATTR });
   };
 
   const editAttribute = (attr, idx) => {
     setEditingAttrIdx(idx);
+    setErrors((prev) => ({ ...prev, attrLabel: '' }));
     setNewAttr({
       label: attr.label || '',
       type: attr.type || 'text',
@@ -204,12 +252,38 @@ export function CategoriesPage() {
     });
   };
 
+  const findAdjacentVisibleIdx = (list, idx, dir) => {
+    let cur = idx + dir;
+    while (cur >= 0 && cur < list.length) {
+      if (!RATE_ATTR_KEYS.has(list[cur].key)) return cur;
+      cur += dir;
+    }
+    return -1;
+  };
+
   const moveAttribute = (idx, dir) => {
     const list = [...getScopedAttributes()];
-    const target = idx + dir;
-    if (target < 0 || target >= list.length) return;
+    const target = findAdjacentVisibleIdx(list, idx, dir);
+    if (target < 0) return;
     [list[idx], list[target]] = [list[target], list[idx]];
     setScopedAttributes(list.map((a, i) => ({ ...a, displayOrder: i })));
+    if (editingAttrIdx === idx) setEditingAttrIdx(target);
+    else if (editingAttrIdx === target) setEditingAttrIdx(idx);
+  };
+
+  const deleteAttribute = (idx) => {
+    setScopedAttributes(
+      getScopedAttributes()
+        .filter((_, i) => i !== idx)
+        .map((a, i) => ({ ...a, displayOrder: i }))
+    );
+    if (editingAttrIdx === idx) {
+      setEditingAttrIdx(null);
+      setNewAttr({ ...EMPTY_ATTR });
+      setErrors((prev) => ({ ...prev, attrLabel: '' }));
+    } else if (editingAttrIdx !== null && idx < editingAttrIdx) {
+      setEditingAttrIdx(editingAttrIdx - 1);
+    }
   };
 
   const validate = () => {
@@ -217,8 +291,8 @@ export function CategoriesPage() {
     if (!form.name.trim() || form.name.trim().length < 2) {
       nextErrors.name = 'Category name is compulsory (minimum 2 characters)';
     }
-    if (!form.slug.trim()) {
-      nextErrors.slug = 'URL slug is compulsory (e.g. vehicles-car-rental)';
+    if (!form.slug.trim() || form.slug.trim().length < 2) {
+      nextErrors.slug = 'URL slug is compulsory (minimum 2 characters, e.g. vehicles-car-rental)';
     }
     if (!(form.enabledRentalUnits || []).length) {
       nextErrors.units = 'Please select at least one rental unit';
@@ -230,14 +304,23 @@ export function CategoriesPage() {
   const handleSave = async (e) => {
     e.preventDefault();
     if (!validate() || saving) return;
+    const payload = {
+      ...form,
+      name: form.name.trim(),
+      nameTa: form.nameTa.trim(),
+      slug: form.slug.trim(),
+      description: form.description.trim(),
+    };
     setSaving(true);
     try {
       if (editingId) {
-        await adminApi.patch(`/admin/categories/${editingId}`, form);
+        await adminApi.patch(`/admin/categories/${editingId}`, payload);
       } else {
-        await adminApi.post('/admin/categories', form);
+        await adminApi.post('/admin/categories', payload);
       }
       setOpenModal(false);
+      setEditingAttrIdx(null);
+      setNewAttr({ ...EMPTY_ATTR });
       load();
     } catch (err) {
       setErrors((prev) => ({
@@ -383,11 +466,16 @@ export function CategoriesPage() {
                       </Stack>
                     </TableCell>
                     <TableCell>
-                      <Chip
-                        size="small"
-                        label={`${(cat.attributes || []).filter((a) => a.isActive !== false).length}/${cat.attributes?.length || 0} active`}
-                        variant="outlined"
-                      />
+                      {(() => {
+                        const visible = (cat.attributes || []).filter((a) => !RATE_ATTR_KEYS.has(a.key));
+                        return (
+                          <Chip
+                            size="small"
+                            label={`${visible.filter((a) => a.isActive !== false).length}/${visible.length} active`}
+                            variant="outlined"
+                          />
+                        );
+                      })()}
                     </TableCell>
                     <TableCell>
                       <StatusPill status={enabled ? 'enabled' : 'disabled'} />
@@ -448,7 +536,7 @@ export function CategoriesPage() {
       {/* Large Responsive Category Form */}
       <Dialog
         open={openModal}
-        onClose={() => setOpenModal(false)}
+        onClose={closeModal}
         fullWidth
         maxWidth="md"
         fullScreen={isMobile}
@@ -566,13 +654,21 @@ export function CategoriesPage() {
               <Divider />
 
               <Box>
-                <Typography variant="subtitle1" fontWeight={700} mb={1.5}>
-                  Dynamic Fields ({getScopedAttributes().filter((a) => a.isActive !== false).length} active / {getScopedAttributes().length} total)
-                </Typography>
+                {(() => {
+                  const allAttrs = getScopedAttributes();
+                  const visibleAttrs = allAttrs.filter((a) => !RATE_ATTR_KEYS.has(a.key));
+                  return (
+                    <Typography variant="subtitle1" fontWeight={700} mb={1.5}>
+                      Dynamic Fields ({visibleAttrs.filter((a) => a.isActive !== false).length} active / {visibleAttrs.length} total)
+                    </Typography>
+                  );
+                })()}
                 <Stack spacing={1} mb={2}>
-                  {getScopedAttributes().map((a, idx) => {
-                    if (['dailyRate', 'hourlyRate', 'weeklyRate', 'monthlyRate', 'perAcreRate', 'quantityRate', 'customRate', 'custom_rate', 'custom_rental_rate'].includes(a.key)) return null;
+                  {getScopedAttributes().map((a, idx, list) => {
+                    if (RATE_ATTR_KEYS.has(a.key)) return null;
                     const attrEnabled = a.isActive !== false;
+                    const prevVisibleIdx = findAdjacentVisibleIdx(list, idx, -1);
+                    const nextVisibleIdx = findAdjacentVisibleIdx(list, idx, 1);
                     return (
                     <Stack
                       key={a.key + idx}
@@ -613,7 +709,7 @@ export function CategoriesPage() {
                         <Button
                           size="small"
                           sx={{ minWidth: 28, p: 0.5 }}
-                          disabled={idx === 0}
+                          disabled={prevVisibleIdx < 0}
                           onClick={() => moveAttribute(idx, -1)}
                         >
                           <ArrowUpIcon fontSize="small" />
@@ -621,7 +717,7 @@ export function CategoriesPage() {
                         <Button
                           size="small"
                           sx={{ minWidth: 28, p: 0.5 }}
-                          disabled={idx === getScopedAttributes().length - 1}
+                          disabled={nextVisibleIdx < 0}
                           onClick={() => moveAttribute(idx, 1)}
                         >
                           <ArrowDownIcon fontSize="small" />
@@ -638,9 +734,7 @@ export function CategoriesPage() {
                         />
                         <SoftIconActions
                           onEdit={() => editAttribute(a, idx)}
-                          onDelete={() =>
-                            setScopedAttributes(getScopedAttributes().filter((_, i) => i !== idx))
-                          }
+                          onDelete={() => deleteAttribute(idx)}
                         />
                       </Stack>
                     </Stack>
@@ -715,7 +809,13 @@ export function CategoriesPage() {
                         control={
                           <Switch
                             checked={newAttr.required}
-                            onChange={(e) => setNewAttr({ ...newAttr, required: e.target.checked })}
+                            onChange={(e) =>
+                              setNewAttr({
+                                ...newAttr,
+                                required: e.target.checked,
+                                ...(e.target.checked ? {} : { errorMessage: '' }),
+                              })
+                            }
                           />
                         }
                         label="Compulsory Field"
@@ -743,7 +843,8 @@ export function CategoriesPage() {
                             size="small"
                             onClick={() => {
                               setEditingAttrIdx(null);
-                              setNewAttr({ label: '', type: 'text', unit: '', optionsText: '', required: false, errorMessage: '', isActive: true });
+                              setErrors((prev) => ({ ...prev, attrLabel: '' }));
+                              setNewAttr({ ...EMPTY_ATTR });
                             }}
                           >
                             Cancel Edit
@@ -757,7 +858,7 @@ export function CategoriesPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2.5 }}>
-            <Button onClick={() => setOpenModal(false)} variant="outlined" size="large" disabled={saving}>
+            <Button onClick={closeModal} variant="outlined" size="large" disabled={saving}>
               Cancel
             </Button>
             <Button

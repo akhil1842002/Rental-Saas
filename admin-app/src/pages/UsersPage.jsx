@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -45,11 +46,15 @@ export function UsersPage() {
   const [selected, setSelected] = useState([]);
 
   const [editTarget, setEditTarget] = useState(null);
+  const [editError, setEditError] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [statusConfirm, setStatusConfirm] = useState(null);
   const [openStaff, setOpenStaff] = useState(false);
   const [staffForm, setStaffForm] = useState({ name: '', phone: '', password: '' });
+  const [staffError, setStaffError] = useState('');
+  const [staffSaving, setStaffSaving] = useState(false);
   const [userDetails, setUserDetails] = useState(null);
   const [detailTab, setDetailTab] = useState(0);
   const [orderSearch, setOrderSearch] = useState('');
@@ -67,7 +72,45 @@ export function UsersPage() {
   const [resetTarget, setResetTarget] = useState(null);
   const [resetForm, setResetForm] = useState({ password: '', reason: '' });
   const [resetError, setResetError] = useState('');
+  const [resetSaving, setResetSaving] = useState(false);
   const [resetSuccess, setResetSuccess] = useState('');
+  const resetTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
+
+  const isValidIndianPhone = (val) => {
+    let digits = String(val || '').replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+    return /^[6-9]\d{9}$/.test(digits);
+  };
+
+  const resetStaffForm = () => {
+    setStaffForm({ name: '', phone: '', password: '' });
+    setStaffError('');
+  };
+
+  const closeStaffModal = () => {
+    if (staffSaving) return;
+    setOpenStaff(false);
+    resetStaffForm();
+  };
+
+  const closeEditModal = () => {
+    if (editSaving) return;
+    setEditTarget(null);
+    setEditError('');
+  };
+
+  const closeResetModal = () => {
+    if (resetSaving) return;
+    setResetTarget(null);
+    setResetForm({ password: '', reason: '' });
+    setResetError('');
+  };
 
   const formatDaysLeft = (daysLeft) => {
     if (daysLeft === null || daysLeft === undefined) return { label: '-', color: 'default' };
@@ -100,32 +143,71 @@ export function UsersPage() {
 
   const handleResetPassword = async (e) => {
     e.preventDefault();
-    if (!resetForm.password || resetForm.password.length < 6) {
+    if (resetSaving || !resetTarget) return;
+    const trimmedPassword = resetForm.password.trim();
+    const trimmedReason = resetForm.reason.trim();
+    if (trimmedPassword.length < 6) {
       setResetError('Password must be at least 6 characters');
       return;
     }
-    if (!resetForm.reason.trim() || resetForm.reason.trim().length < 3) {
+    if (trimmedReason.length < 3) {
       setResetError('Please enter a reason (logged in Audit Logs)');
       return;
     }
-    await adminApi.post(`/admin/users/${resetTarget._id}/reset-password`, {
-      password: resetForm.password,
-      reason: resetForm.reason.trim(),
-    });
-    setResetSuccess(`Password updated for ${resetTarget.name}`);
-    setResetTarget(null);
-    setTimeout(() => setResetSuccess(''), 4000);
+    setResetError('');
+    setResetSaving(true);
+    try {
+      await adminApi.post(`/admin/users/${resetTarget._id}/reset-password`, {
+        password: trimmedPassword,
+        reason: trimmedReason,
+      });
+      setResetSuccess(`Password updated for ${resetTarget.name}`);
+      setResetTarget(null);
+      setResetForm({ password: '', reason: '' });
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = setTimeout(() => setResetSuccess(''), 4000);
+    } catch (err) {
+      setResetError(err.response?.data?.error || 'Could not reset password');
+    } finally {
+      setResetSaving(false);
+    }
   };
 
   const createStaff = async (e) => {
     e.preventDefault();
-    await adminApi.post('/admin/staff', {
-      ...staffForm,
-      platformPermissions: ['platform.dashboard.view', 'business.view', 'business.verify', 'users.view'],
-    });
-    setOpenStaff(false);
-    setStaffForm({ name: '', phone: '', password: '' });
-    load();
+    if (staffSaving) return;
+    const name = staffForm.name.trim();
+    const phone = staffForm.phone.trim();
+    const password = staffForm.password.trim();
+    if (name.length < 2) {
+      setStaffError('Staff name must be at least 2 characters');
+      return;
+    }
+    if (!isValidIndianPhone(phone)) {
+      setStaffError('Enter a valid 10-digit Indian mobile number (starts with 6-9)');
+      return;
+    }
+    if (password.length < 6) {
+      setStaffError('Password must be at least 6 characters');
+      return;
+    }
+    setStaffError('');
+    setStaffSaving(true);
+    try {
+      await adminApi.post('/admin/staff', {
+        name,
+        phone,
+        password,
+        platformPermissions: ['platform.dashboard.view', 'business.view', 'business.verify', 'users.view'],
+      });
+      setOpenStaff(false);
+      resetStaffForm();
+      load();
+    } catch (err) {
+      setStaffError(err.response?.data?.error || 'Could not create platform staff');
+    } finally {
+      setStaffSaving(false);
+    }
   };
 
   const load = () => {
@@ -166,12 +248,28 @@ export function UsersPage() {
 
   const handleEditSave = async (e) => {
     e.preventDefault();
-    await adminApi.patch(`/admin/users/${editTarget._id}`, {
-      name: editTarget.name,
-      email: editTarget.email || '',
-    });
-    setEditTarget(null);
-    load();
+    if (editSaving || !editTarget) return;
+    const name = (editTarget.name || '').trim();
+    const email = (editTarget.email || '').trim();
+    if (name.length < 2) {
+      setEditError('Name must be at least 2 characters');
+      return;
+    }
+    setEditError('');
+    setEditSaving(true);
+    try {
+      await adminApi.patch(`/admin/users/${editTarget._id}`, {
+        name,
+        email,
+      });
+      setEditTarget(null);
+      setEditError('');
+      load();
+    } catch (err) {
+      setEditError(err.response?.data?.error || 'Could not update user');
+    } finally {
+      setEditSaving(false);
+    }
   };
 
   const handleDelete = async () => {
@@ -234,7 +332,14 @@ export function UsersPage() {
                   }}
                 />
               ))}
-              <Button variant="contained" size="small" onClick={() => setOpenStaff(true)}>
+              <Button
+                variant="contained"
+                size="small"
+                onClick={() => {
+                  resetStaffForm();
+                  setOpenStaff(true);
+                }}
+              >
                 + Platform Staff
               </Button>
             </Stack>
@@ -362,7 +467,10 @@ export function UsersPage() {
                         )}
                         <SoftIconActions
                           onView={() => openDetails(u._id)}
-                          onEdit={() => setEditTarget({ ...u })}
+                          onEdit={() => {
+                            setEditError('');
+                            setEditTarget({ ...u });
+                          }}
                           onDelete={!isRoot ? () => setDeleteTarget(u) : undefined}
                         />
                       </Box>
@@ -386,27 +494,36 @@ export function UsersPage() {
         />
       </Card>
 
-      <Dialog open={!!editTarget} onClose={() => setEditTarget(null)} fullWidth maxWidth="xs">
+      <Dialog open={!!editTarget} onClose={closeEditModal} fullWidth maxWidth="xs">
         <form onSubmit={handleEditSave}>
           <DialogTitle fontWeight={800}>Edit User</DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
+              {editError && <Alert severity="error">{editError}</Alert>}
               <TextField
                 required
                 label="Name"
                 value={editTarget?.name || ''}
-                onChange={(e) => setEditTarget({ ...editTarget, name: e.target.value })}
+                onChange={(e) => {
+                  setEditError('');
+                  setEditTarget({ ...editTarget, name: e.target.value });
+                }}
               />
               <TextField
                 label="Email"
                 value={editTarget?.email || ''}
-                onChange={(e) => setEditTarget({ ...editTarget, email: e.target.value })}
+                onChange={(e) => {
+                  setEditError('');
+                  setEditTarget({ ...editTarget, email: e.target.value });
+                }}
               />
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setEditTarget(null)} variant="outlined">Cancel</Button>
-            <Button type="submit" variant="contained">Save Changes</Button>
+            <Button onClick={closeEditModal} variant="outlined" disabled={editSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={editSaving}>
+              {editSaving ? 'Saving...' : 'Save Changes'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>
@@ -440,52 +557,60 @@ export function UsersPage() {
         }}
       />
 
-      <Dialog open={openStaff} onClose={() => setOpenStaff(false)} fullWidth maxWidth="xs">
-        <form onSubmit={createStaff}>
+      <Dialog open={openStaff} onClose={closeStaffModal} fullWidth maxWidth="xs">
+        <form noValidate onSubmit={createStaff}>
           <DialogTitle fontWeight={800}>Add Platform Staff</DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
+              {staffError && <Alert severity="error">{staffError}</Alert>}
               <TextField
                 required
                 label="Staff Name"
                 value={staffForm.name}
-                onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })}
+                onChange={(e) => {
+                  setStaffError('');
+                  setStaffForm({ ...staffForm, name: e.target.value });
+                }}
               />
               <TextField
                 required
                 label="Phone"
                 value={staffForm.phone}
-                onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })}
+                onChange={(e) => {
+                  setStaffError('');
+                  setStaffForm({ ...staffForm, phone: e.target.value });
+                }}
               />
               <TextField
                 required
                 type="password"
-                label="Password"
+                label="Password (min 6 chars)"
                 value={staffForm.password}
-                onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
+                onChange={(e) => {
+                  setStaffError('');
+                  setStaffForm({ ...staffForm, password: e.target.value });
+                }}
               />
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setOpenStaff(false)} variant="outlined">Cancel</Button>
-            <Button type="submit" variant="contained">Create Staff</Button>
+            <Button onClick={closeStaffModal} variant="outlined" disabled={staffSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={staffSaving}>
+              {staffSaving ? 'Creating...' : 'Create Staff'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>
 
-      <Dialog open={!!resetTarget} onClose={() => setResetTarget(null)} fullWidth maxWidth="xs">
-        <form onSubmit={handleResetPassword}>
+      <Dialog open={!!resetTarget} onClose={closeResetModal} fullWidth maxWidth="xs">
+        <form noValidate onSubmit={handleResetPassword}>
           <DialogTitle fontWeight={800}>Reset Password — {resetTarget?.name}</DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
               <Typography variant="caption" color="text.secondary">
                 Phone: {resetTarget?.phone} • Every password reset is recorded in Audit Logs and notifies the user.
               </Typography>
-              {resetError && (
-                <Typography variant="caption" color="error" fontWeight={700}>
-                  {resetError}
-                </Typography>
-              )}
+              {resetError && <Alert severity="error">{resetError}</Alert>}
               <TextField
                 required
                 type="password"
@@ -509,8 +634,10 @@ export function UsersPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setResetTarget(null)} variant="outlined">Cancel</Button>
-            <Button type="submit" variant="contained" color="warning">Update Password</Button>
+            <Button onClick={closeResetModal} variant="outlined" disabled={resetSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" color="warning" disabled={resetSaving}>
+              {resetSaving ? 'Updating...' : 'Update Password'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>

@@ -49,6 +49,9 @@ export function LoginScreen() {
   const [regBillingCycle, setRegBillingCycle] = useState('monthly'); // 'monthly' | 'annual'
   const [regRzpOrder, setRegRzpOrder] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [forgotSending, setForgotSending] = useState(false);
+  const [forgotResetting, setForgotResetting] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotStep, setForgotStep] = useState(1);
   const [forgotPhone, setForgotPhone] = useState('');
@@ -73,12 +76,22 @@ export function LoginScreen() {
     return m ? Number(m[1]) : 0;
   };
 
+  const closeForgotModal = () => {
+    setForgotOpen(false);
+    setForgotStep(1);
+    setForgotOtp('');
+    setForgotNewPass('');
+    setShowForgotPw(false);
+    setForgotHint('');
+  };
+
   const handleSendOtp = async () => {
-    if (forgotOtpCooldown > 0) return;
+    if (forgotSending || forgotOtpCooldown > 0) return;
     if (!forgotPhone.trim()) {
       showAlert({ title: 'Required', message: 'Enter your registered mobile number or email', type: 'error' });
       return;
     }
+    setForgotSending(true);
     try {
       const res = await api.post('/auth/forgot-password', { phoneOrEmail: forgotPhone.trim() });
       setForgotStep(2);
@@ -92,29 +105,33 @@ export function LoginScreen() {
       const wait = parseCooldownFromErr(err);
       if (wait > 0) setForgotOtpCooldown(wait);
       showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not send OTP', type: 'error' });
+    } finally {
+      setForgotSending(false);
     }
   };
 
   const handleResetPassword = async () => {
+    if (forgotResetting) return;
     if (!forgotOtp.trim() || forgotNewPass.length < 6) {
       showAlert({ title: 'Invalid Input', message: 'Enter the 6-digit OTP and a password (min 6 chars)', type: 'error' });
       return;
     }
+    setForgotResetting(true);
     try {
       await api.post('/auth/reset-password', {
         phoneOrEmail: forgotPhone.trim(),
         otp: forgotOtp.trim(),
         newPassword: forgotNewPass,
       });
-      setForgotOpen(false);
-      setForgotStep(1);
-      setForgotOtp('');
-      setForgotNewPass('');
+      closeForgotModal();
       setPhone(forgotPhone.trim());
       setPassword('');
+      setErrors((prev) => ({ ...prev, loginPhone: '', loginPassword: '' }));
       showAlert({ title: 'Password Reset', message: 'Your password has been updated. Please sign in.', type: 'success' });
     } catch (err) {
       showAlert({ title: 'Reset Failed', message: err.response?.data?.error || 'Could not reset password', type: 'error' });
+    } finally {
+      setForgotResetting(false);
     }
   };
 
@@ -189,11 +206,12 @@ export function LoginScreen() {
   };
 
   const handleSendRegOtp = async () => {
-    if (regOtpCooldown > 0) return;
+    if (otpSending || regOtpCooldown > 0) return;
     if (!isValidIndianPhone(reg.phone)) {
-      setErrors({ ...errors, phone: 'Enter a valid 10-digit Indian mobile number (starts with 6-9)' });
+      setErrors((prev) => ({ ...prev, phone: 'Enter a valid 10-digit Indian mobile number (starts with 6-9)' }));
       return;
     }
+    setOtpSending(true);
     try {
       const res = await api.post('/auth/otp/send', {
         phone: reg.phone.trim(),
@@ -210,6 +228,8 @@ export function LoginScreen() {
       const wait = parseCooldownFromErr(err);
       if (wait > 0) setRegOtpCooldown(wait);
       showAlert({ title: 'OTP Failed', message: err.response?.data?.error || 'Could not send OTP', type: 'error' });
+    } finally {
+      setOtpSending(false);
     }
   };
 
@@ -234,7 +254,7 @@ export function LoginScreen() {
         return;
       }
       const { confirmPassword, ...payload } = reg;
-      await register({ ...payload, billingCycle: 'trial' });
+      await register({ ...payload, email: reg.email.trim(), billingCycle: 'trial' });
     } catch (err) {
       showAlert({
         title: 'Registration Failed',
@@ -247,13 +267,22 @@ export function LoginScreen() {
   };
 
   const completeRegRazorpay = async () => {
-    if (!regRzpOrder) return;
+    if (!regRzpOrder || loading) return;
+    if (regRzpOrder.mode === 'live') {
+      showAlert({
+        title: 'Live Payment Not Available Here',
+        message: 'Live Razorpay checkout during mobile registration requires the native Razorpay SDK. Please start with the Free Trial and upgrade from More → Subscription.',
+        type: 'error',
+      });
+      return;
+    }
     const paymentId = `pay_demo_${Date.now()}`;
     setLoading(true);
     try {
       const { confirmPassword, ...payload } = reg;
       await register({
         ...payload,
+        email: reg.email.trim(),
         useFreeTrial: false,
         billingCycle: regBillingCycle,
         razorpayOrderId: regRzpOrder.orderId,
@@ -292,6 +321,9 @@ export function LoginScreen() {
               style={[styles.tabBtn, mode === 'login' && styles.tabBtnActive]}
               onPress={() => {
                 setErrors({});
+                setShowLoginPw(false);
+                setShowRegPw(false);
+                setShowRegConfirmPw(false);
                 setMode('login');
               }}
             >
@@ -301,6 +333,9 @@ export function LoginScreen() {
               style={[styles.tabBtn, mode === 'register' && styles.tabBtnActive]}
               onPress={() => {
                 setErrors({});
+                setShowLoginPw(false);
+                setShowRegPw(false);
+                setShowRegConfirmPw(false);
                 setMode('register');
               }}
             >
@@ -354,6 +389,9 @@ export function LoginScreen() {
                 onPress={() => {
                   setForgotPhone(phone);
                   setForgotStep(1);
+                  setForgotOtp('');
+                  setForgotNewPass('');
+                  setShowForgotPw(false);
                   setForgotHint('');
                   setForgotOpen(true);
                 }}
@@ -409,8 +447,11 @@ export function LoginScreen() {
                 maxLength={10}
                 value={reg.phone}
                 onChangeText={(v) => {
-                  setErrors({ ...errors, phone: '' });
-                  setReg({ ...reg, phone: sanitizeIndianPhone(v) });
+                  const nextPhone = sanitizeIndianPhone(v);
+                  const changed = nextPhone !== reg.phone;
+                  setErrors((prev) => ({ ...prev, phone: '', ...(changed ? { regOtp: '' } : {}) }));
+                  setReg((prev) => ({ ...prev, phone: nextPhone, ...(changed ? { otp: '' } : {}) }));
+                  if (changed) setRegOtpHint('');
                 }}
               />
               {errors.phone && <Text style={styles.errorText}>{errors.phone}</Text>}
@@ -460,17 +501,17 @@ export function LoginScreen() {
                 />
                 <TouchableOpacity
                   onPress={handleSendRegOtp}
-                  disabled={regOtpCooldown > 0}
+                  disabled={regOtpCooldown > 0 || otpSending}
                   style={{
                     backgroundColor: colors.primary,
                     paddingHorizontal: 14,
                     paddingVertical: 12,
                     borderRadius: 10,
-                    opacity: regOtpCooldown > 0 ? 0.6 : 1,
+                    opacity: regOtpCooldown > 0 || otpSending ? 0.6 : 1,
                   }}
                 >
                   <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>
-                    {regOtpCooldown > 0 ? `${regOtpCooldown}s` : regOtpHint ? 'Resend OTP' : 'Send OTP'}
+                    {otpSending ? 'Sending...' : regOtpCooldown > 0 ? `${regOtpCooldown}s` : regOtpHint ? 'Resend OTP' : 'Send OTP'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -489,8 +530,8 @@ export function LoginScreen() {
                 autoCapitalize="none"
                 value={reg.email}
                 onChangeText={(v) => {
-                  setErrors({ ...errors, email: '' });
-                  setReg({ ...reg, email: v.trim() });
+                  setErrors((prev) => ({ ...prev, email: '' }));
+                  setReg((prev) => ({ ...prev, email: v }));
                 }}
               />
               {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
@@ -579,7 +620,9 @@ export function LoginScreen() {
                 <Text style={styles.featuresLimits}>
                   {selectedPlan?.monthlyPricePaise === 0 ? `${selectedPlan?.trialDays || 14}d trial • ` : ''}
                   {(selectedPlan?.limits?.maxEquipment ?? 25)} equip •{' '}
-                  {(selectedPlan?.limits?.maxStaff ?? 3)} staff • {(selectedPlan?.limits?.maxBranches ?? 1)} branches
+                  {(selectedPlan?.limits?.maxAssets ?? 25)} units •{' '}
+                  {(selectedPlan?.limits?.maxStaff ?? 3)} staff • {(selectedPlan?.limits?.maxBranches ?? 1)}{' '}
+                  {Number(selectedPlan?.limits?.maxBranches ?? 1) === 1 ? 'branch' : 'branches'}
                 </Text>
                 {(selectedPlan?.features?.length
                   ? selectedPlan.features
@@ -719,31 +762,53 @@ export function LoginScreen() {
                 })}
               </View>
 
-              <TouchableOpacity
-                style={[styles.btn, { backgroundColor: '#16A34A', marginTop: 0, marginBottom: 8 }]}
-                onPress={completeRegRazorpay}
-                disabled={loading}
-              >
-                <Text style={styles.btnText}>
-                  {loading ? 'Registering...' : `Pay ${formatINR(regRzpOrder.amountPaise)} (Simulate Success)`}
-                </Text>
-              </TouchableOpacity>
+              {regRzpOrder.mode === 'live' ? (
+                <>
+                  <Text style={{ fontSize: 13, color: '#475569', marginBottom: 14, lineHeight: 19 }}>
+                    Live Razorpay checkout during mobile registration requires the native Razorpay SDK. Start with the Free Trial and upgrade anytime from More → Subscription.
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.btn, { marginTop: 0, marginBottom: 8 }]}
+                    onPress={completeRegRazorpay}
+                  >
+                    <Text style={styles.btnText}>Pay {formatINR(regRzpOrder.amountPaise)}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.demoBtn, { marginTop: 0 }]}
+                    onPress={() => setRegRzpOrder(null)}
+                  >
+                    <Text style={styles.demoText}>Close</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={[styles.btn, { backgroundColor: '#16A34A', marginTop: 0, marginBottom: 8 }]}
+                    onPress={completeRegRazorpay}
+                    disabled={loading}
+                  >
+                    <Text style={styles.btnText}>
+                      {loading ? 'Registering...' : `Pay ${formatINR(regRzpOrder.amountPaise)} (Simulate Success)`}
+                    </Text>
+                  </TouchableOpacity>
 
-              <TouchableOpacity
-                style={[styles.demoBtn, { marginTop: 0, backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}
-                onPress={() => {
-                  setRegRzpOrder(null);
-                  showAlert({ title: 'Payment Failed', message: 'Demo payment was declined. Account was not created.', type: 'error' });
-                }}
-              >
-                <Text style={[styles.demoText, { color: '#DC2626' }]}>Simulate Payment Failed</Text>
-              </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.demoBtn, { marginTop: 0, backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}
+                    onPress={() => {
+                      setRegRzpOrder(null);
+                      showAlert({ title: 'Payment Failed', message: 'Demo payment was declined. Account was not created.', type: 'error' });
+                    }}
+                  >
+                    <Text style={[styles.demoText, { color: '#DC2626' }]}>Simulate Payment Failed</Text>
+                  </TouchableOpacity>
+                </>
+              )}
             </View>
           )}
         </View>
       </Modal>
 
-      <Modal visible={forgotOpen} transparent animationType="fade" onRequestClose={() => setForgotOpen(false)}>
+      <Modal visible={forgotOpen} transparent animationType="fade" onRequestClose={closeForgotModal}>
         <View style={styles.dropdownOverlay}>
           <View style={styles.dropdownModal}>
             <Text style={styles.dropdownModalTitle}>Reset Password</Text>
@@ -766,11 +831,11 @@ export function LoginScreen() {
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                   <Text style={[styles.label, { marginBottom: 0 }]}>6-Digit OTP<ReqStar /></Text>
                   <TouchableOpacity
-                    disabled={forgotOtpCooldown > 0}
+                    disabled={forgotOtpCooldown > 0 || forgotSending}
                     onPress={handleSendOtp}
                   >
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: forgotOtpCooldown > 0 ? '#94A3B8' : colors.primary }}>
-                      {forgotOtpCooldown > 0 ? `Resend in ${forgotOtpCooldown}s` : 'Resend OTP'}
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: forgotOtpCooldown > 0 || forgotSending ? '#94A3B8' : colors.primary }}>
+                      {forgotSending ? 'Sending...' : forgotOtpCooldown > 0 ? `Resend in ${forgotOtpCooldown}s` : 'Resend OTP'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -800,15 +865,28 @@ export function LoginScreen() {
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
               <TouchableOpacity
                 style={[styles.demoBtn, { flex: 1, marginTop: 0 }]}
-                onPress={() => setForgotOpen(false)}
+                onPress={closeForgotModal}
               >
                 <Text style={styles.demoText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.btn, { flex: 1, marginTop: 0, paddingVertical: 12 }]}
+                disabled={forgotStep === 1 ? (forgotSending || forgotOtpCooldown > 0) : forgotResetting}
+                style={[
+                  styles.btn,
+                  {
+                    flex: 1,
+                    marginTop: 0,
+                    paddingVertical: 12,
+                    opacity: (forgotStep === 1 ? (forgotSending || forgotOtpCooldown > 0) : forgotResetting) ? 0.6 : 1,
+                  },
+                ]}
                 onPress={forgotStep === 1 ? handleSendOtp : handleResetPassword}
               >
-                <Text style={styles.btnText}>{forgotStep === 1 ? 'Send OTP' : 'Reset'}</Text>
+                <Text style={styles.btnText}>
+                  {forgotStep === 1
+                    ? (forgotSending ? 'Sending...' : forgotOtpCooldown > 0 ? `${forgotOtpCooldown}s` : 'Send OTP')
+                    : (forgotResetting ? 'Resetting...' : 'Reset')}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

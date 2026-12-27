@@ -17,7 +17,7 @@ async function ensureFreeTrialPlanOnce() {
       monthlyPricePaise: 0,
       annualPricePaise: 0,
       trialDays: 14,
-      limits: { maxEquipment: 10, maxAssets: 50, maxStaff: 2, maxBranches: 1 },
+      limits: { maxEquipment: 10, maxAssets: 30, maxStaff: 2, maxBranches: 1 },
       features: ['14 Days Free Trial', 'Fast Phone Bookings', 'WhatsApp Bills', 'Tamil & English'],
       displayOrder: 0,
       isActive: true,

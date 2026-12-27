@@ -27,6 +27,18 @@ import { colors, shadow } from '../theme';
 import { formatINR } from '../utils/format';
 import { DatePickerField } from '../components/DatePickerField';
 
+const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'fixed'];
+
+const getAllowedUnits = (category) => {
+  const raw = (category?.enabledRentalUnits || [])
+    .map((u) => (u === 'quantity' ? 'day' : u === 'custom' ? 'fixed' : u))
+    .filter((u) => UNIT_ORDER.includes(u));
+  const unique = Array.from(new Set(raw.length ? raw : ['day']));
+  return unique.sort((a, b) => UNIT_ORDER.indexOf(a) - UNIT_ORDER.indexOf(b));
+};
+
+const formatPaiseForInput = (paise) => (paise > 0 ? String(Number((paise / 100).toFixed(2))) : '');
+
 const UNIT_RATE_META = {
   hour: { attrKey: 'hourlyRate', rateKey: 'hourlyPaise', label: 'Hourly Rental Rate (₹)', placeholder: 'e.g. 250' },
   day: { attrKey: 'dailyRate', rateKey: 'dailyPaise', label: 'Daily Rental Rate (₹)', placeholder: 'e.g. 1200' },
@@ -167,6 +179,13 @@ export function EquipmentScreen({ refreshKey }) {
         setOpenAdd(false);
         setEditTarget(null);
         setDetailTarget(null);
+        setReturnToAddAfterEdit(false);
+        setCatPickerOpen(false);
+        setBranchPickerTarget(null);
+        setEditingAssetId(null);
+        setNewAssetCode('');
+        setEditErrors({});
+        setErrors({});
       };
     }, [])
   );
@@ -174,9 +193,18 @@ export function EquipmentScreen({ refreshKey }) {
   const selectedCategory = categories.find((c) => c.slug === categorySlug);
   const editCategory = editTarget ? categories.find((c) => c.slug === editTarget.categorySlug) : null;
 
+  const getInitialCategoryUnit = (category) => {
+    const allowed = getAllowedUnits(category);
+    const rawFirst = category?.enabledRentalUnits?.[0];
+    const normFirst = rawFirst === 'quantity' ? 'day' : rawFirst === 'custom' ? 'fixed' : rawFirst;
+    return allowed.includes(normFirst) ? normFirst : (allowed[0] || 'day');
+  };
+
   const handleSelectCategory = (slug) => {
+    const nextCat = categories.find((c) => c.slug === slug);
     setCategorySlug(slug);
     setSubcategorySlug('');
+    setDefaultUnit(getInitialCategoryUnit(nextCat));
     setAttrValues({});
     setErrors({});
   };
@@ -222,8 +250,9 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const getEffectiveUnit = (category, selectedUnit) => {
-    const units = category?.enabledRentalUnits?.length ? category.enabledRentalUnits : ['day'];
-    return units.includes(selectedUnit) ? selectedUnit : units[0];
+    const units = getAllowedUnits(category);
+    const normalized = selectedUnit === 'quantity' ? 'day' : selectedUnit === 'custom' ? 'fixed' : selectedUnit;
+    return units.includes(normalized) ? normalized : units[0];
   };
 
   const buildRatesPayload = (values) => {
@@ -248,9 +277,10 @@ export function EquipmentScreen({ refreshKey }) {
 
     const effUnit = getEffectiveUnit(selectedCategory, defaultUnit);
     const rateMeta = UNIT_RATE_META[effUnit] || UNIT_RATE_META.day;
-    const rateVal = Number(attrValues[rateMeta.attrKey]);
-    if (!Number.isFinite(rateVal) || rateVal <= 0) {
-      nextErrors.unitRate = `Please enter ${rateMeta.label}`;
+    const rawRate = String(attrValues[rateMeta.attrKey] ?? '').trim();
+    const rateVal = Number(rawRate);
+    if (!rawRate || !/^\d+(\.\d{1,2})?$/.test(rawRate) || !Number.isFinite(rateVal) || rateVal <= 0) {
+      nextErrors.unitRate = `Please enter a valid ${rateMeta.label} greater than 0`;
     }
 
     validateDynamicAttrs(selectedCategory, subcategorySlug, attrValues, nextErrors);
@@ -272,8 +302,7 @@ export function EquipmentScreen({ refreshKey }) {
     if (!keepCategory) {
       const defCat = categories[0];
       setCategorySlug(defCat?.slug || '');
-      const defUnits = (defCat?.enabledRentalUnits || []).filter((u) => u !== 'quantity' && u !== 'custom');
-      setDefaultUnit(defUnits[0] || 'day');
+      setDefaultUnit(getInitialCategoryUnit(defCat));
       setBranchId(branches[0]?._id || '');
       setSessionAdded([]);
     }
@@ -287,6 +316,7 @@ export function EquipmentScreen({ refreshKey }) {
     setBranchSearch('');
     setCatPickerOpen(false);
     setBranchPickerTarget(null);
+    setReturnToAddAfterEdit(false);
   };
 
   const handleAdd = async (keepOpen = false) => {
@@ -327,13 +357,15 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const openEditModal = (eq, focusAsset = null) => {
+    const eqCat = categories.find((c) => c.slug === eq.categorySlug);
+    const normalizedEqUnit = eq.defaultUnit === 'quantity' ? 'day' : eq.defaultUnit === 'custom' ? 'fixed' : (eq.defaultUnit || 'day');
     setEditTarget(eq);
     setEditingAssetId(focusAsset?._id || null);
     setNewAssetCode(focusAsset?.assetCode || '');
     setEditForm({
       branchId: eq.branchId?._id || eq.branchId || '',
       subcategorySlug: eq.subcategorySlug || '',
-      defaultUnit: eq.defaultUnit || 'day',
+      defaultUnit: eqCat ? getEffectiveUnit(eqCat, normalizedEqUnit) : normalizedEqUnit,
     });
     const prefilled = eq.attributes ? { ...eq.attributes } : {};
     if (!prefilled.equipmentName && eq.name) prefilled.equipmentName = eq.name;
@@ -343,29 +375,29 @@ export function EquipmentScreen({ refreshKey }) {
     if (!prefilled.totalQuantity && eq.totalQuantity !== undefined) {
       prefilled.totalQuantity = String(eq.totalQuantity);
     }
-    if (!prefilled.dailyRate && (eq.rates?.dailyPaise > 0 || eq.rates?.quantityPaise > 0)) {
-      prefilled.dailyRate = String(Math.round((eq.rates.dailyPaise || eq.rates.quantityPaise) / 100));
+    if (!prefilled.dailyRate && eq.rates?.dailyPaise > 0) {
+      prefilled.dailyRate = formatPaiseForInput(eq.rates.dailyPaise);
     }
     if (!prefilled.hourlyRate && eq.rates?.hourlyPaise > 0) {
-      prefilled.hourlyRate = String(Math.round(eq.rates.hourlyPaise / 100));
+      prefilled.hourlyRate = formatPaiseForInput(eq.rates.hourlyPaise);
     }
     if (!prefilled.customRate && eq.rates?.customPaise > 0) {
-      prefilled.customRate = String(Math.round(eq.rates.customPaise / 100));
+      prefilled.customRate = formatPaiseForInput(eq.rates.customPaise);
     }
     if (!prefilled.custom_rate && eq.rates?.customPaise > 0) {
-      prefilled.custom_rate = String(Math.round(eq.rates.customPaise / 100));
+      prefilled.custom_rate = formatPaiseForInput(eq.rates.customPaise);
     }
     if (!prefilled.quantityRate && eq.rates?.quantityPaise > 0) {
-      prefilled.quantityRate = String(Math.round(eq.rates.quantityPaise / 100));
+      prefilled.quantityRate = formatPaiseForInput(eq.rates.quantityPaise);
     }
     if (!prefilled.weeklyRate && eq.rates?.weeklyPaise > 0) {
-      prefilled.weeklyRate = String(Math.round(eq.rates.weeklyPaise / 100));
+      prefilled.weeklyRate = formatPaiseForInput(eq.rates.weeklyPaise);
     }
     if (!prefilled.monthlyRate && eq.rates?.monthlyPaise > 0) {
-      prefilled.monthlyRate = String(Math.round(eq.rates.monthlyPaise / 100));
+      prefilled.monthlyRate = formatPaiseForInput(eq.rates.monthlyPaise);
     }
     if (!prefilled.perAcreRate && eq.rates?.acrePaise > 0) {
-      prefilled.perAcreRate = String(Math.round(eq.rates.acrePaise / 100));
+      prefilled.perAcreRate = formatPaiseForInput(eq.rates.acrePaise);
     }
     if (!prefilled.brand && eq.brand) prefilled.brand = eq.brand;
     if (!prefilled.model && eq.model) prefilled.model = eq.model;
@@ -397,6 +429,10 @@ export function EquipmentScreen({ refreshKey }) {
 
   const closeEditModal = () => {
     setEditTarget(null);
+    setEditingAssetId(null);
+    setNewAssetCode('');
+    setEditErrors({});
+    setBranchPickerTarget(null);
     if (returnToAddAfterEdit) {
       setReturnToAddAfterEdit(false);
       setOpenAdd(true);
@@ -404,8 +440,15 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const handleSaveEdit = async () => {
-    if (saving) return;
+    if (saving || !editTarget) return;
     const nextErrors = {};
+    const effUnit = getEffectiveUnit(editCategory, editForm.defaultUnit || editTarget.defaultUnit || 'day');
+    const rateMeta = UNIT_RATE_META[effUnit] || UNIT_RATE_META.day;
+    const rawRate = String(editAttrValues[rateMeta.attrKey] ?? '').trim();
+    const rateVal = Number(rawRate);
+    if (!rawRate || !/^\d+(\.\d{1,2})?$/.test(rawRate) || !Number.isFinite(rateVal) || rateVal <= 0) {
+      nextErrors.unitRate = `Please enter a valid ${rateMeta.label} greater than 0`;
+    }
     validateDynamicAttrs(editCategory, editForm.subcategorySlug, editAttrValues, nextErrors);
     setEditErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
@@ -416,10 +459,14 @@ export function EquipmentScreen({ refreshKey }) {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
       };
+      const trackingRaw = String(editAttrValues.trackingType || '').toLowerCase();
+      const isBulkItem =
+        editTarget.trackingType === 'quantity' ||
+        trackingRaw.includes('bulk') ||
+        trackingRaw === 'quantity';
       const nextRates = { ...(editTarget.rates || {}) };
       if (editAttrValues.dailyRate !== undefined) {
         nextRates.dailyPaise = toPaise(editAttrValues.dailyRate);
-        nextRates.quantityPaise = nextRates.dailyPaise;
       }
       if (editAttrValues.hourlyRate !== undefined) nextRates.hourlyPaise = toPaise(editAttrValues.hourlyRate);
       if (editAttrValues.weeklyRate !== undefined) nextRates.weeklyPaise = toPaise(editAttrValues.weeklyRate);
@@ -427,13 +474,21 @@ export function EquipmentScreen({ refreshKey }) {
       if (editAttrValues.perAcreRate !== undefined) nextRates.acrePaise = toPaise(editAttrValues.perAcreRate);
       const customVal = editAttrValues.customRate ?? editAttrValues.custom_rate ?? editAttrValues.custom_rental_rate;
       if (customVal !== undefined) nextRates.customPaise = toPaise(customVal);
-      if (editAttrValues.quantityRate !== undefined) nextRates.quantityPaise = toPaise(editAttrValues.quantityRate);
+      if (isBulkItem) {
+        if (editAttrValues.dailyRate !== undefined) {
+          nextRates.quantityPaise = nextRates.dailyPaise;
+        } else if (editAttrValues.quantityRate !== undefined) {
+          nextRates.quantityPaise = toPaise(editAttrValues.quantityRate);
+        }
+      } else if (editAttrValues.quantityRate !== undefined) {
+        nextRates.quantityPaise = toPaise(editAttrValues.quantityRate);
+      }
 
       const finalEditCustomFields = mergePendingCustomField(editCustomFields);
       const res = await api.patch(`/equipment/${editTarget._id}`, {
         branchId: editForm.branchId || null,
         subcategorySlug: editForm.subcategorySlug || '',
-        defaultUnit: editForm.defaultUnit || editTarget.defaultUnit || 'day',
+        defaultUnit: effUnit,
         rates: nextRates,
         attributes: editAttrValues,
         customFields: finalEditCustomFields,
@@ -590,15 +645,8 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const renderUnitAndRateSelector = (category, currentUnit, onSelectUnit, values, setValues, errorMsg, onClearError) => {
-    const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'fixed'];
-    const rawUnits = (category?.enabledRentalUnits || []).filter((u) => u !== 'quantity' && u !== 'custom');
-    const units = Array.from(new Set(['hour', 'day', 'week', 'month', ...rawUnits, 'fixed'])).sort((a, b) => {
-      const ia = UNIT_ORDER.indexOf(a);
-      const ib = UNIT_ORDER.indexOf(b);
-      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-    });
-    const normalizedCurrent = currentUnit === 'quantity' ? 'day' : currentUnit === 'custom' ? 'fixed' : currentUnit;
-    const activeUnit = units.includes(normalizedCurrent) ? normalizedCurrent : units[0];
+    const units = getAllowedUnits(category);
+    const activeUnit = getEffectiveUnit(category, currentUnit);
     const meta = UNIT_RATE_META[activeUnit] || UNIT_RATE_META.day;
     const rateVal = values?.[meta.attrKey];
     const enteredCount = units.filter((u) => {
@@ -721,8 +769,8 @@ export function EquipmentScreen({ refreshKey }) {
                 <Switch
                   value={!!val}
                   onValueChange={(v) => {
-                    setFieldErrors({ ...fieldErrors, [errKey]: '' });
-                    setValues({ ...values, [attr.key]: v });
+                    setFieldErrors((prev) => ({ ...prev, [errKey]: '' }));
+                    setValues((prev) => ({ ...prev, [attr.key]: v }));
                   }}
                 />
               </View>
@@ -740,8 +788,8 @@ export function EquipmentScreen({ refreshKey }) {
                     <TouchableOpacity
                       key={opt}
                       onPress={() => {
-                        setFieldErrors({ ...fieldErrors, [errKey]: '' });
-                        setValues({ ...values, [attr.key]: opt });
+                        setFieldErrors((prev) => ({ ...prev, [errKey]: '' }));
+                        setValues((prev) => ({ ...prev, [attr.key]: opt }));
                       }}
                       style={[
                         styles.pill,
@@ -780,11 +828,14 @@ export function EquipmentScreen({ refreshKey }) {
                       <TouchableOpacity
                         key={opt}
                         onPress={() => {
-                          setFieldErrors({ ...fieldErrors, [errKey]: '' });
-                          const next = active
-                            ? selectedArr.filter((x) => x !== opt)
-                            : [...selectedArr, opt];
-                          setValues({ ...values, [attr.key]: next });
+                          setFieldErrors((prev) => ({ ...prev, [errKey]: '' }));
+                          setValues((prev) => {
+                            const cur = Array.isArray(prev[attr.key]) ? prev[attr.key] : [];
+                            const next = cur.includes(opt)
+                              ? cur.filter((x) => x !== opt)
+                              : [...cur, opt];
+                            return { ...prev, [attr.key]: next };
+                          });
                         }}
                         style={[
                           styles.pill,
@@ -814,11 +865,11 @@ export function EquipmentScreen({ refreshKey }) {
             return (
               <DatePickerField
                 key={attr.key}
-                label={`${attr.label}${attr.required && <ReqStar />}`}
+                label={`${attr.label}${attr.required ? ' *' : ''}`}
                 value={val ? String(val) : ''}
                 onChange={(v) => {
-                  setFieldErrors({ ...fieldErrors, [errKey]: '' });
-                  setValues({ ...values, [attr.key]: v });
+                  setFieldErrors((prev) => ({ ...prev, [errKey]: '' }));
+                  setValues((prev) => ({ ...prev, [attr.key]: v }));
                 }}
                 error={errMsg}
                 themeColors={themeColors}
@@ -852,8 +903,8 @@ export function EquipmentScreen({ refreshKey }) {
                 }
                 value={val !== undefined ? String(val) : ''}
                 onChangeText={(v) => {
-                  setFieldErrors({ ...fieldErrors, [errKey]: '' });
-                  setValues({ ...values, [attr.key]: v });
+                  setFieldErrors((prev) => ({ ...prev, [errKey]: '' }));
+                  setValues((prev) => ({ ...prev, [attr.key]: v }));
                 }}
               />
               {errMsg && <Text style={styles.errorText}>{errMsg}</Text>}
@@ -1736,7 +1787,16 @@ export function EquipmentScreen({ refreshKey }) {
         visible={openAdd}
         animationType="slide"
         presentationStyle="pageSheet"
-        onRequestClose={() => (catPickerOpen ? setCatPickerOpen(false) : setOpenAdd(false))}
+        onRequestClose={() => {
+          if (catPickerOpen) {
+            setCatPickerOpen(false);
+          } else {
+            setOpenAdd(false);
+            setErrors({});
+            setBranchPickerTarget(null);
+            setReturnToAddAfterEdit(false);
+          }
+        }}
       >
         <View style={[styles.modalContainer, { backgroundColor: themeColors.bg }]}>
           <View
@@ -1746,7 +1806,15 @@ export function EquipmentScreen({ refreshKey }) {
             ]}
           >
             <Text style={[styles.modalTitle, { color: themeColors.text }]}>Add New Equipment</Text>
-            <TouchableOpacity onPress={() => setOpenAdd(false)}>
+            <TouchableOpacity
+              onPress={() => {
+                setOpenAdd(false);
+                setErrors({});
+                setCatPickerOpen(false);
+                setBranchPickerTarget(null);
+                setReturnToAddAfterEdit(false);
+              }}
+            >
               <Ionicons name="close" size={28} color={themeColors.text} />
             </TouchableOpacity>
           </View>

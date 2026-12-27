@@ -32,6 +32,22 @@ export function AdminLoginPage() {
   const [forgotMsg, setForgotMsg] = useState('');
   const [forgotErr, setForgotErr] = useState('');
   const [forgotCooldown, setForgotCooldown] = useState(0);
+  const [forgotLoading, setForgotLoading] = useState(false);
+
+  const resetForgotState = (initialPhone = '') => {
+    setForgotPhone(initialPhone);
+    setForgotOtp('');
+    setNewPassword('');
+    setForgotErr('');
+    setForgotMsg('');
+    setForgotStep(1);
+  };
+
+  const closeForgotModal = () => {
+    if (forgotLoading) return;
+    setForgotOpen(false);
+    resetForgotState('');
+  };
 
   useEffect(() => {
     if (forgotCooldown <= 0) return undefined;
@@ -42,11 +58,17 @@ export function AdminLoginPage() {
   }, [forgotCooldown > 0]);
 
   const handleSendOtp = async () => {
-    if (forgotCooldown > 0) return;
+    if (forgotCooldown > 0 || forgotLoading) return;
+    const target = forgotPhone.trim();
+    if (!target) {
+      setForgotErr('Enter your admin phone or email');
+      return;
+    }
     setForgotErr('');
     setForgotMsg('');
+    setForgotLoading(true);
     try {
-      const res = await adminApi.post('/auth/forgot-password', { phoneOrEmail: forgotPhone });
+      const res = await adminApi.post('/auth/forgot-password', { phoneOrEmail: target });
       setForgotStep(2);
       setForgotCooldown(Number(res.data?.cooldownSeconds || 30));
       setForgotMsg(
@@ -59,25 +81,44 @@ export function AdminLoginPage() {
       const m = msg.match(/wait\s+(\d+)\s*s/i);
       if (m) setForgotCooldown(Number(m[1]));
       setForgotErr(msg);
+    } finally {
+      setForgotLoading(false);
     }
   };
 
   const handleResetPassword = async () => {
+    if (forgotLoading) return;
+    const target = forgotPhone.trim();
+    const otp = forgotOtp.trim();
+    const pwd = newPassword.trim();
+    if (!target) {
+      setForgotErr('Admin phone or email is required');
+      return;
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      setForgotErr('Enter a valid 6-digit OTP');
+      return;
+    }
+    if (pwd.length < 6) {
+      setForgotErr('New password must be at least 6 characters');
+      return;
+    }
     setForgotErr('');
+    setForgotLoading(true);
     try {
       await adminApi.post('/auth/reset-password', {
-        phoneOrEmail: forgotPhone,
-        otp: forgotOtp,
-        newPassword,
+        phoneOrEmail: target,
+        otp,
+        newPassword: pwd,
       });
       setForgotOpen(false);
-      setForgotStep(1);
-      setForgotOtp('');
-      setNewPassword('');
-      setPhoneOrEmail(forgotPhone);
+      resetForgotState('');
+      setPhoneOrEmail(target);
       setPassword('');
     } catch (err) {
       setForgotErr(err.response?.data?.error || 'Password reset failed');
+    } finally {
+      setForgotLoading(false);
     }
   };
 
@@ -143,10 +184,7 @@ export function AdminLoginPage() {
                 size="small"
                 variant="text"
                 onClick={() => {
-                  setForgotPhone(phoneOrEmail);
-                  setForgotStep(1);
-                  setForgotErr('');
-                  setForgotMsg('');
+                  resetForgotState(phoneOrEmail);
                   setForgotOpen(true);
                 }}
               >
@@ -167,7 +205,7 @@ export function AdminLoginPage() {
         </CardContent>
       </Card>
 
-      <Dialog open={forgotOpen} onClose={() => setForgotOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={forgotOpen} onClose={closeForgotModal} maxWidth="xs" fullWidth>
         <DialogTitle fontWeight={800}>Reset Admin Password</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
@@ -178,7 +216,7 @@ export function AdminLoginPage() {
               label="Admin Phone or Email"
               value={forgotPhone}
               onChange={(e) => setForgotPhone(e.target.value)}
-              disabled={forgotStep === 2}
+              disabled={forgotStep === 2 || forgotLoading}
             />
             {forgotStep === 2 && (
               <>
@@ -186,6 +224,7 @@ export function AdminLoginPage() {
                   fullWidth
                   label="6-Digit OTP"
                   value={forgotOtp}
+                  disabled={forgotLoading}
                   onChange={(e) => setForgotOtp(e.target.value)}
                 />
                 <TextField
@@ -193,6 +232,7 @@ export function AdminLoginPage() {
                   type="password"
                   label="New Password (min 6 chars)"
                   value={newPassword}
+                  disabled={forgotLoading}
                   onChange={(e) => setNewPassword(e.target.value)}
                 />
               </>
@@ -200,18 +240,18 @@ export function AdminLoginPage() {
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setForgotOpen(false)}>Cancel</Button>
+          <Button onClick={closeForgotModal} disabled={forgotLoading}>Cancel</Button>
           {forgotStep === 1 ? (
-            <Button variant="contained" onClick={handleSendOtp} disabled={!forgotPhone.trim() || forgotCooldown > 0}>
-              {forgotCooldown > 0 ? `Wait ${forgotCooldown}s` : 'Send OTP'}
+            <Button variant="contained" onClick={handleSendOtp} disabled={forgotLoading || !forgotPhone.trim() || forgotCooldown > 0}>
+              {forgotLoading ? 'Sending...' : forgotCooldown > 0 ? `Wait ${forgotCooldown}s` : 'Send OTP'}
             </Button>
           ) : (
             <>
-              <Button variant="text" onClick={handleSendOtp} disabled={forgotCooldown > 0}>
+              <Button variant="text" onClick={handleSendOtp} disabled={forgotLoading || forgotCooldown > 0}>
                 {forgotCooldown > 0 ? `Resend (${forgotCooldown}s)` : 'Resend OTP'}
               </Button>
-              <Button variant="contained" onClick={handleResetPassword}>
-                Reset Password
+              <Button variant="contained" onClick={handleResetPassword} disabled={forgotLoading}>
+                {forgotLoading ? 'Resetting...' : 'Reset Password'}
               </Button>
             </>
           )}

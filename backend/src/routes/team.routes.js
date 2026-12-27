@@ -9,6 +9,7 @@ import { Expense } from '../models/Expense.js';
 import { StaffSalary } from '../models/StaffSalary.js';
 import { StaffAttendance } from '../models/StaffAttendance.js';
 import { Equipment } from '../models/Equipment.js';
+import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { Branch } from '../models/Branch.js';
 import { TenantRole } from '../models/TenantRole.js';
 import { Subscription } from '../models/Subscription.js';
@@ -492,11 +493,12 @@ export async function teamRoutes(app) {
 
   // ---------------- SUBSCRIPTION LIFECYCLE ----------------
   app.get('/subscriptions/current', { preHandler: requireAnyPermission(['subscription.view', 'settings.view']) }, async (req) => {
-    const [subDoc, plans, payments, equipmentCount, branchCount, staffCount] = await Promise.all([
+    const [subDoc, plans, payments, equipmentCount, assetCount, branchCount, staffCount] = await Promise.all([
       Subscription.findOne({ businessId: req.businessId }).populate('planId'),
       SubscriptionPlan.find({ isActive: true }).sort({ displayOrder: 1, monthlyPricePaise: 1 }),
       SubscriptionPayment.find({ businessId: req.businessId }).sort({ createdAt: -1 }).limit(20),
       Equipment.countDocuments({ businessId: req.businessId, status: 'active' }),
+      EquipmentAsset.countDocuments({ businessId: req.businessId, status: { $ne: 'inactive' } }),
       Branch.countDocuments({ businessId: req.businessId, isActive: true }),
       BusinessMember.countDocuments({ businessId: req.businessId, status: 'active' }),
     ]);
@@ -508,7 +510,7 @@ export async function teamRoutes(app) {
       subscription: subDoc,
       plans,
       payments,
-      usage: { equipmentCount, branchCount, staffCount },
+      usage: { equipmentCount, assetCount, branchCount, staffCount },
     };
   });
 
@@ -596,8 +598,9 @@ export async function teamRoutes(app) {
     const body = schema.parse(req.body);
     const plan = assertFound(await SubscriptionPlan.findById(body.planId), 'Plan not found');
 
-    const [equipmentCount, branchCount, staffCount] = await Promise.all([
+    const [equipmentCount, assetCount, branchCount, staffCount] = await Promise.all([
       Equipment.countDocuments({ businessId: req.businessId, status: 'active' }),
+      EquipmentAsset.countDocuments({ businessId: req.businessId, status: { $ne: 'inactive' } }),
       Branch.countDocuments({ businessId: req.businessId, isActive: true }),
       BusinessMember.countDocuments({ businessId: req.businessId, status: 'active' }),
     ]);
@@ -605,6 +608,9 @@ export async function teamRoutes(app) {
     const blockers = [];
     if (plan.limits?.maxEquipment && equipmentCount > plan.limits.maxEquipment) {
       blockers.push(`delete ${equipmentCount - plan.limits.maxEquipment} Equipment (currently ${equipmentCount}, limit ${plan.limits.maxEquipment})`);
+    }
+    if (plan.limits?.maxAssets && assetCount > plan.limits.maxAssets) {
+      blockers.push(`delete ${assetCount - plan.limits.maxAssets} Serialized unit(s) (currently ${assetCount}, limit ${plan.limits.maxAssets})`);
     }
     if (plan.limits?.maxBranches && branchCount > plan.limits.maxBranches) {
       blockers.push(`delete ${branchCount - plan.limits.maxBranches} Branch(es) (currently ${branchCount}, limit ${plan.limits.maxBranches})`);
@@ -645,7 +651,7 @@ export async function teamRoutes(app) {
     }
     const lockedEntitlements = {
       maxEquipment: plan.limits?.maxEquipment ?? 25,
-      maxAssets: plan.limits?.maxAssets ?? 100,
+      maxAssets: plan.limits?.maxAssets ?? 25,
       maxStaff: plan.limits?.maxStaff ?? 3,
       maxBranches: plan.limits?.maxBranches ?? 1,
     };

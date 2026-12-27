@@ -65,7 +65,7 @@ function DropdownField({ label, valueLabel, placeholder, onPress, error, themeCo
 }
 
 export function QuickBookingModal({ visible, onClose, onCreated, initialStartDate }) {
-  const { themeColors, business } = useAuth();
+  const { themeColors, business, setBusiness } = useAuth();
   const [categoryList, setCategoryList] = useState([]);
   const { showAlert } = usePopup();
 
@@ -210,7 +210,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       }
     }, 220);
     return () => clearTimeout(timer);
-  }, [visible, equipmentId, assetId, quantity, startDateStr, endDateStr, startTimeStr, endTimeStr, rentalUnit]);
+  }, [visible, equipmentId, assetId, quantity, startDateStr, endDateStr, startTimeStr, endTimeStr, rentalUnit, selectedEquipment?.trackingType]);
   const selectedEqCategory = categoryList.find((c) => c.slug === selectedEquipment?.categorySlug);
   const UNIT_ORDER = ['hour', 'day', 'week', 'month', 'acre', 'fixed'];
   const rawEqUnits = (selectedEqCategory?.enabledRentalUnits || []).filter((u) => u !== 'quantity' && u !== 'custom');
@@ -240,6 +240,15 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     return String(Math.round((diffMs / 3600000) * 100) / 100);
   };
 
+  const formatPaise = (paise) => (paise > 0 ? String(Number((paise / 100).toFixed(2))) : '');
+
+  const isValidNonNegRate = (str) => {
+    const trimmed = String(str ?? '').trim();
+    if (!trimmed || !/^\d+(\.\d{1,2})?$/.test(trimmed)) return false;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0;
+  };
+
   const getRateForUnit = (eq, unit) => {
     const unitRateMap = {
       hour: eq?.rates?.hourlyPaise,
@@ -251,8 +260,9 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       fixed: eq?.rates?.customPaise,
       custom: eq?.rates?.customPaise,
     };
-    if (unit === 'fixed') return unitRateMap.fixed || 0;
-    return unitRateMap[unit] || eq?.rates?.dailyPaise || eq?.rates?.quantityPaise || 0;
+    if (unit === 'day') return unitRateMap.day || unitRateMap.quantity || 0;
+    if (unit === 'quantity') return unitRateMap.quantity || unitRateMap.day || 0;
+    return unitRateMap[unit] || 0;
   };
 
   const computeEndDateForUnit = (startYmd, unit, durVal = 1) => {
@@ -297,7 +307,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     setRentalUnit(unit);
     if (eq) {
       const ratePaise = getRateForUnit(eq, unit);
-      setRateRupees(ratePaise > 0 ? String(Math.round(ratePaise / 100)) : '');
+      setRateRupees(formatPaise(ratePaise));
     }
     const baseStart = startDateStr || toYMD(new Date());
     if (unit === 'hour') {
@@ -316,7 +326,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     const unit = rawUnit === 'quantity' ? 'day' : rawUnit === 'custom' ? 'fixed' : rawUnit;
     setRentalUnit(unit);
     const ratePaise = getRateForUnit(eq, unit);
-    setRateRupees(ratePaise > 0 ? String(Math.round(ratePaise / 100)) : '');
+    setRateRupees(formatPaise(ratePaise));
     const avail =
       (eq.assets || []).find((a) => a.status === 'available') ||
       (eq.assets || []).find((a) => !['maintenance', 'inactive'].includes(a.status));
@@ -334,11 +344,14 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     }
   };
 
-  const parsedDuration = rentalUnit === 'fixed' ? 1 : Number(duration) > 0 ? Number(duration) : 1;
+  const rawDurNum = Number(duration);
+  const parsedDuration = rentalUnit === 'fixed' ? 1 : Number.isFinite(rawDurNum) && rawDurNum > 0 ? rawDurNum : 1;
+  const safeRateNum = isValidNonNegRate(rateRupees) ? Number(rateRupees.trim()) : 0;
+  const safeQtyNum = Math.max(1, Number.isFinite(Number(quantity)) && Number(quantity) > 0 ? Number(quantity) : 1);
   const currentItemSubtotalPaise = Math.round(
-    Math.round(Number(rateRupees || 0) * 100) *
+    Math.round(safeRateNum * 100) *
     parsedDuration *
-    Math.max(1, Number(quantity || 1))
+    safeQtyNum
   );
 
   const cartSubtotalPaise = cartItems.reduce(
@@ -346,7 +359,8 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     0
   );
   const subtotalPaise = cartItems.length > 0 ? cartSubtotalPaise : currentItemSubtotalPaise;
-  const taxPaise = Math.round((subtotalPaise * Math.max(0, Number(gstPercent || 0))) / 100);
+  const safeGstNum = Number.isFinite(Number(gstPercent)) && Number(gstPercent) > 0 ? Number(gstPercent) : 0;
+  const taxPaise = Math.round((subtotalPaise * safeGstNum) / 100);
   const totalPaise = subtotalPaise + taxPaise;
 
   const handleAddItemToCart = () => {
@@ -355,7 +369,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
       errs.assetId = 'Please select a physical machine';
     }
-    if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
+    if (!isValidNonNegRate(rateRupees)) errs.rateRupees = 'Enter a valid rate (0 or more)';
     if (Object.keys(errs).length > 0) {
       setErrors((prev) => ({ ...prev, ...errs }));
       return;
@@ -377,10 +391,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
         trackingType: selectedEquipment?.trackingType || 'serialized',
         assetId: selectedEquipment?.trackingType === 'serialized' ? assetId : null,
         assetCode: selectedAsset?.assetCode || '',
-        quantity: Number(quantity) || 1,
+        quantity: safeQtyNum,
         rentalUnit: rentalUnit || 'day',
         duration: parsedDuration,
-        unitRatePaise: Math.round(Number(rateRupees || 0) * 100),
+        unitRatePaise: Math.round(Number(rateRupees.trim()) * 100),
       },
     ]);
     setQuantity('1');
@@ -400,7 +414,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       if (selectedEquipment?.trackingType === 'serialized' && !assetId) {
         errs.assetId = 'Please select a physical machine';
       }
-      if (rateRupees === '' || Number(rateRupees) < 0) errs.rateRupees = 'Enter a valid rate';
+      if (!isValidNonNegRate(rateRupees)) errs.rateRupees = 'Enter a valid rate (0 or more)';
     }
     const parsedStart = parseYMD(startDateStr);
     const parsedEnd = parseYMD(endDateStr);
@@ -463,10 +477,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             {
               equipmentId,
               assetId: selectedEquipment?.trackingType === 'serialized' ? assetId : null,
-              quantity: Number(quantity) || 1,
+              quantity: safeQtyNum,
               rentalUnit: rentalUnit || 'day',
-              duration: Number(duration) || 1,
-              unitRatePaise: Math.round(Number(rateRupees || 0) * 100),
+              duration: parsedDuration,
+              unitRatePaise: Math.round(safeRateNum * 100),
             },
           ];
 
@@ -489,8 +503,8 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
         endDate: end.toISOString(),
         siteLocation: siteLocation || cleanedCustomAttrs.site_location || '',
         taxPaise,
-        securityDepositPaise: Math.round(Number(depositRupees || 0) * 100),
-        advancePaidPaise: Math.round(Number(advanceRupees || 0) * 100),
+        securityDepositPaise: Number.isFinite(Number(depositRupees)) && Number(depositRupees) > 0 ? Math.round(Number(depositRupees) * 100) : 0,
+        advancePaidPaise: Number.isFinite(Number(advanceRupees)) && Number(advanceRupees) > 0 ? Math.round(Number(advanceRupees) * 100) : 0,
         isQuotation,
         customAttributes: cleanedCustomAttrs,
       });
@@ -907,7 +921,11 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                       setRentalUnit(it.rentalUnit || 'day');
                       setQuantity(String(it.quantity || 1));
                       setDuration(String(it.duration || 1));
-                      setRateRupees((it.unitRatePaise || 0) > 0 ? String(Math.round(it.unitRatePaise / 100)) : '');
+                      setRateRupees(
+                        it.unitRatePaise !== undefined && it.unitRatePaise !== null
+                          ? String(Number((it.unitRatePaise / 100).toFixed(2)))
+                          : ''
+                      );
                       setCartItems((prev) => prev.filter((_, i) => i !== idx));
                     }}
                     style={{ marginRight: 10 }}
@@ -1038,10 +1056,15 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
             const catFields = (catObj?.bookingAttributes || []).filter((f) => f.isActive !== false);
             const requiredCatFields = catFields.filter((f) => f.required === true);
             const optionalCatFields = catFields.filter((f) => f.required !== true);
-            const ownerFields = [
+            const rawOwnerFields = [
               ...(business?.customBookingFields || []).filter((f) => f.enabled !== false),
               ...extraOwnerFields,
             ];
+            const ownerFields = Array.from(new Map(rawOwnerFields.map((f) => [f.key, f])).values());
+            const allOwnerFields = [...(business?.customBookingFields || [])];
+            for (const ef of extraOwnerFields) {
+              if (!allOwnerFields.some((x) => x.key === ef.key)) allOwnerFields.push(ef);
+            }
             const ownerKeys = new Set(ownerFields.map((f) => f.key));
             const presetDefs = ['Site Location', 'Event Venue', 'Contact Phone', 'Operator / Driver', 'Notes'].map((label) => ({
               key: label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
@@ -1065,7 +1088,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               const lbl = String(lblInput || '').trim();
               if (!lbl) return;
               if (editingCustomKey) {
-                const updatedList = ownerFields.map((x) =>
+                const updatedList = allOwnerFields.map((x) =>
                   x.key === editingCustomKey ? { ...x, label: lbl } : x
                 );
                 setExtraOwnerFields((prev) =>
@@ -1079,7 +1102,11 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 setNewCustomLabel('');
                 setNewCustomValue('');
                 try {
-                  await api.patch('/business/settings', { customBookingFields: updatedList });
+                  const res = await api.patch('/business/settings', { customBookingFields: updatedList });
+                  if (res.data?.business) {
+                    setBusiness?.(res.data.business);
+                    setExtraOwnerFields([]);
+                  }
                 } catch { }
                 return;
               }
@@ -1091,10 +1118,16 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               }
               if (!poolMap.has(key) && !requiredCatFields.some((r) => r.key === key)) {
                 const newField = { key, label: lbl, type: 'text', required: false, enabled: true };
-                const nextList = [...(business?.customBookingFields || []), ...extraOwnerFields, newField];
-                setExtraOwnerFields((prev) => [...prev, newField]);
+                const nextList = allOwnerFields.some((x) => x.key === key)
+                  ? allOwnerFields.map((x) => (x.key === key ? { ...x, label: lbl, enabled: true } : x))
+                  : [...allOwnerFields, newField];
+                setExtraOwnerFields((prev) => (prev.some((x) => x.key === key) ? prev : [...prev, newField]));
                 try {
-                  await api.patch('/business/settings', { customBookingFields: nextList });
+                  const res = await api.patch('/business/settings', { customBookingFields: nextList });
+                  if (res.data?.business) {
+                    setBusiness?.(res.data.business);
+                    setExtraOwnerFields([]);
+                  }
                 } catch { }
               }
               setNewCustomLabel('');

@@ -22,7 +22,7 @@ export async function assertActiveSubscription(businessId) {
   return sub;
 }
 
-export async function assertPlanLimit({ businessId, resource }) {
+export async function assertPlanLimit({ businessId, resource, additional = 1 }) {
   const sub = await Subscription.findOne({ businessId }).populate('planId');
   const limits = sub?.entitlements?.maxEquipment !== undefined ? sub.entitlements : sub?.planId?.limits;
   if (!limits) return;
@@ -50,8 +50,8 @@ export async function assertPlanLimit({ businessId, resource }) {
     label = 'equipment items';
   } else if (resource === 'assets') {
     count = await EquipmentAsset.countDocuments({ businessId, status: { $ne: 'inactive' } });
-    max = limits.maxAssets ?? Infinity;
-    label = 'physical assets';
+    max = sub?.entitlements?.maxAssets ?? sub?.planId?.limits?.maxAssets ?? Infinity;
+    label = 'serialized units';
   } else if (resource === 'staff') {
     count = await BusinessMember.countDocuments({ businessId, status: 'active' });
     max = limits.maxStaff ?? Infinity;
@@ -62,9 +62,11 @@ export async function assertPlanLimit({ businessId, resource }) {
     label = 'branches';
   }
 
-  if (count >= max) {
+  const add = Math.max(1, Number(additional) || 1);
+  if (count + add > max) {
+    const extraMsg = add > 1 ? ` (trying to add ${add})` : '';
     throw new AppError(
-      `Plan limit reached (${count}/${max} ${label}). Upgrade your plan in More → Subscription.`,
+      `Plan limit reached (${count}/${max} ${label})${extraMsg}. Upgrade your plan in More → Subscription.`,
       403,
       'PLAN_LIMIT_REACHED'
     );

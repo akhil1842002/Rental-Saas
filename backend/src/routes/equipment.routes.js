@@ -341,6 +341,14 @@ export async function equipmentRoutes(app) {
         })
         : '';
 
+    const assetCount =
+      resolvedTracking === 'serialized' && resolvedAssetCode
+        ? Math.min(Math.max(1, resolvedQty), 100)
+        : 0;
+    if (assetCount > 0) {
+      await assertPlanLimit({ businessId: req.businessId, resource: 'assets', additional: assetCount });
+    }
+
     const equipment = await Equipment.create({
       ...rest,
       name: resolvedName,
@@ -352,8 +360,7 @@ export async function equipmentRoutes(app) {
       businessId: req.businessId,
     });
 
-    if (equipment.trackingType === 'serialized' && resolvedAssetCode) {
-      const assetCount = Math.min(Math.max(1, resolvedQty), 100);
+    if (assetCount > 0) {
       for (let idx = 0; idx < assetCount; idx++) {
         const code =
           idx === 0

@@ -849,8 +849,25 @@ export async function adminRoutes(app) {
         status: z.enum(['active', 'suspended']).optional(),
       });
       const body = schema.parse(req.body);
+      const userSet = {};
+      const userUnset = {};
+      if (body.name !== undefined) userSet.name = body.name.trim();
+      if (body.status !== undefined) userSet.status = body.status;
+      if (body.email !== undefined) {
+        const cleanEmail = body.email.trim().toLowerCase();
+        if (cleanEmail) {
+          const dup = await User.findOne({ email: cleanEmail, _id: { $ne: req.params.id } });
+          if (dup) throw new AppError('Email is already registered to another user', 409, 'EMAIL_EXISTS');
+          userSet.email = cleanEmail;
+        } else {
+          userUnset.email = 1;
+        }
+      }
+      const updateOps = {};
+      if (Object.keys(userSet).length > 0) updateOps.$set = userSet;
+      if (Object.keys(userUnset).length > 0) updateOps.$unset = userUnset;
       const user = assertFound(
-        await User.findByIdAndUpdate(req.params.id, { $set: body }, { new: true }).select('-passwordHash'),
+        await User.findByIdAndUpdate(req.params.id, updateOps, { new: true }).select('-passwordHash'),
         'User not found'
       );
       return { user };
@@ -1349,6 +1366,9 @@ export async function adminRoutes(app) {
         'Subscription not found'
       );
       const refundAmount = body.amountPaise || sub.amountPaise || sub.planId?.monthlyPricePaise || 0;
+      if (refundAmount <= 0) {
+        throw new AppError('Refund amount must be greater than ₹0', 400, 'INVALID_REFUND_AMOUNT');
+      }
       const refund = await SubscriptionPayment.create({
         businessId: sub.businessId,
         subscriptionId: sub._id,
@@ -2126,6 +2146,7 @@ export async function adminRoutes(app) {
       }
 
       const userSet = {};
+      const userUnset = {};
       if (body.name) userSet.name = body.name.trim();
       if (body.phone) {
         const dup = await User.findOne({ phone: body.phone, _id: { $ne: member.userId } });
@@ -2138,13 +2159,19 @@ export async function adminRoutes(app) {
           const dupE = await User.findOne({ email: cleanEmail, _id: { $ne: member.userId } });
           if (dupE) throw new AppError('Email is already registered to another user', 409, 'EMAIL_EXISTS');
           userSet.email = cleanEmail;
+        } else {
+          userUnset.email = 1;
         }
       }
-      if (body.password && body.password.length >= 6) {
-        userSet.passwordHash = await bcrypt.hash(body.password, 10);
+      const trimmedPassword = typeof body.password === 'string' ? body.password.trim() : '';
+      if (trimmedPassword.length >= 6) {
+        userSet.passwordHash = await bcrypt.hash(trimmedPassword, 10);
       }
-      if (Object.keys(userSet).length > 0) {
-        await User.findByIdAndUpdate(member.userId, { $set: userSet });
+      const userUpdate = {};
+      if (Object.keys(userSet).length > 0) userUpdate.$set = userSet;
+      if (Object.keys(userUnset).length > 0) userUpdate.$unset = userUnset;
+      if (Object.keys(userUpdate).length > 0) {
+        await User.findByIdAndUpdate(member.userId, userUpdate);
       }
 
       const memberSet = {};

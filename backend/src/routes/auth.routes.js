@@ -276,7 +276,7 @@ export async function authRoutes(app) {
         amountPaise,
         entitlements: {
           maxEquipment: selectedPlan.limits?.maxEquipment ?? 25,
-          maxAssets: selectedPlan.limits?.maxAssets ?? 100,
+          maxAssets: selectedPlan.limits?.maxAssets ?? 25,
           maxStaff: selectedPlan.limits?.maxStaff ?? 3,
           maxBranches: selectedPlan.limits?.maxBranches ?? 1,
         },

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -34,6 +34,13 @@ const formatINR = (paise = 0) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(
     (Number(paise) || 0) / 100
   );
+
+const formatPaiseInput = (paise) => {
+  if (paise === undefined || paise === null || paise === '') return '';
+  const n = Number(paise);
+  if (!Number.isFinite(n)) return '';
+  return (n / 100).toFixed(2).replace(/\.00$/, '');
+};
 
 const formatDateTime = (value) => {
   if (!value) return '-';
@@ -80,17 +87,23 @@ export function SubscriptionsPage() {
   const [refundConfirm, setRefundConfirm] = useState(null);
   const [refundAmountRupees, setRefundAmountRupees] = useState('');
   const [refundNotes, setRefundNotes] = useState('');
+  const [refundErr, setRefundErr] = useState('');
+  const [refundSaving, setRefundSaving] = useState(false);
   const [approveRefundConfirm, setApproveRefundConfirm] = useState(null);
   const [editRefundTarget, setEditRefundTarget] = useState(null);
   const [editRefundStatus, setEditRefundStatus] = useState('processing');
   const [editRefundReason, setEditRefundReason] = useState('');
+  const [editRefundErr, setEditRefundErr] = useState('');
+  const [editRefundSaving, setEditRefundSaving] = useState(false);
   const [detailRefund, setDetailRefund] = useState(null);
 
   const [openManualModal, setOpenManualModal] = useState(false);
   const [manualMode, setManualMode] = useState('payment'); // 'payment' | 'update_only'
   const [manualSubId, setManualSubId] = useState(null);
+  const [manualBusinessOption, setManualBusinessOption] = useState(null);
   const [manualSaving, setManualSaving] = useState(false);
   const [manualErr, setManualErr] = useState('');
+  const prevUpdateStatusRef = useRef('active');
   const [manualForm, setManualForm] = useState({
     businessId: '',
     planId: '',
@@ -107,14 +120,40 @@ export function SubscriptionsPage() {
 
   useEffect(() => {
     adminApi.get('/admin/plans').then((r) => setPlans(r.data.plans || [])).catch(() => {});
-    adminApi.get('/admin/businesses', { params: { limit: 100 } }).then((r) => setBusinesses(r.data.businesses || [])).catch(() => {});
+    adminApi.get('/admin/businesses', { params: { limit: 500 } }).then((r) => setBusinesses(r.data.businesses || [])).catch(() => {});
   }, []);
+
+  const closeManualModal = () => {
+    if (manualSaving) return;
+    setOpenManualModal(false);
+    setManualSubId(null);
+    setManualBusinessOption(null);
+    setManualErr('');
+  };
+
+  const closeRefundModal = () => {
+    if (refundSaving) return;
+    setRefundConfirm(null);
+    setRefundAmountRupees('');
+    setRefundNotes('');
+    setRefundErr('');
+  };
+
+  const closeEditRefundModal = () => {
+    if (editRefundSaving) return;
+    setEditRefundTarget(null);
+    setEditRefundStatus('processing');
+    setEditRefundReason('');
+    setEditRefundErr('');
+  };
 
   const openAddManualPayment = () => {
     const defPlan = plans.find((p) => p.monthlyPricePaise > 0) || plans[0];
     const today = toYmd();
     setManualMode('payment');
     setManualSubId(null);
+    setManualBusinessOption(null);
+    prevUpdateStatusRef.current = 'active';
     setManualErr('');
     setManualForm({
       businessId: businesses[0]?._id || '',
@@ -124,7 +163,7 @@ export function SubscriptionsPage() {
       startDate: today,
       renewalDate: computeEndDate(today, 'monthly'),
       paidDate: today,
-      amountRupees: defPlan ? String(Math.round((defPlan.monthlyPricePaise || 0) / 100)) : '',
+      amountRupees: defPlan ? formatPaiseInput(defPlan.monthlyPricePaise || 0) : '',
       method: 'upi',
       referenceNumber: '',
       notes: '',
@@ -138,20 +177,32 @@ export function SubscriptionsPage() {
     const endStr = sub.renewalDate ? toYmd(sub.renewalDate) : computeEndDate(startStr, sub.billingCycle || 'monthly');
     const pObj = plans.find((p) => p._id === (sub.planId?._id || sub.planId));
     const cycle = sub.billingCycle || 'monthly';
-    const defAmtPaise =
-      cycle === 'annual' ? pObj?.annualPricePaise || 0 : cycle === 'trial' ? 0 : pObj?.monthlyPricePaise || 0;
-    setManualMode('payment');
+    const hasSubAmount = sub.amountPaise !== undefined && sub.amountPaise !== null && Number(sub.amountPaise) >= 0;
+    const defAmtPaise = hasSubAmount
+      ? Number(sub.amountPaise)
+      : cycle === 'annual'
+        ? pObj?.annualPricePaise || 0
+        : cycle === 'trial'
+          ? 0
+          : pObj?.monthlyPricePaise || 0;
+    const currentStatus = sub.status || 'active';
+    const defaultMode = ['active', 'trialing'].includes(currentStatus) ? 'payment' : 'update_only';
+    prevUpdateStatusRef.current = currentStatus;
+    setManualMode(defaultMode);
     setManualSubId(sub._id);
+    setManualBusinessOption(
+      sub.businessId && typeof sub.businessId === 'object' ? sub.businessId : null
+    );
     setManualErr('');
     setManualForm({
       businessId: sub.businessId?._id || sub.businessId || '',
       planId: sub.planId?._id || sub.planId || pObj?._id || '',
       billingCycle: cycle,
-      status: sub.status || 'active',
+      status: currentStatus,
       startDate: startStr,
       renewalDate: endStr,
       paidDate: today,
-      amountRupees: defAmtPaise > 0 ? String(Math.round(defAmtPaise / 100)) : '',
+      amountRupees: formatPaiseInput(defAmtPaise),
       method: 'upi',
       referenceNumber: '',
       notes: '',
@@ -161,6 +212,7 @@ export function SubscriptionsPage() {
 
   const saveManualSub = async (e) => {
     e.preventDefault();
+    if (manualSaving) return;
     setManualErr('');
     if (!manualForm.businessId || !manualForm.planId) {
       setManualErr('Please select both business and plan.');
@@ -174,9 +226,14 @@ export function SubscriptionsPage() {
       setManualErr('Renewal date cannot be before start date.');
       return;
     }
-    const rupees = Number(manualForm.amountRupees || 0);
-    if (manualMode === 'payment' && (!Number.isFinite(rupees) || rupees < 0)) {
-      setManualErr('Enter a valid amount (₹).');
+    const rawAmt = String(manualForm.amountRupees ?? '').trim();
+    const rupees = rawAmt === '' ? NaN : Number(rawAmt);
+    if (!Number.isFinite(rupees) || rupees < 0) {
+      setManualErr('Enter a valid non-negative amount (₹).');
+      return;
+    }
+    if (manualMode === 'payment' && manualForm.billingCycle !== 'trial' && rupees <= 0) {
+      setManualErr('Payment amount must be greater than ₹0 for paid plans. Switch to "Free Trial" or "Update Plan / Dates Only" if no payment was collected.');
       return;
     }
     setManualSaving(true);
@@ -188,7 +245,7 @@ export function SubscriptionsPage() {
           status: manualForm.status,
           startDate: manualForm.startDate,
           renewalDate: manualForm.renewalDate,
-          amountPaise: Math.round(Math.max(0, rupees) * 100),
+          amountPaise: Math.round(rupees * 100),
         });
       } else {
         await adminApi.post('/admin/subscriptions/manual-payment', {
@@ -199,13 +256,16 @@ export function SubscriptionsPage() {
           startDate: manualForm.startDate,
           renewalDate: manualForm.renewalDate,
           paidDate: manualForm.paidDate || toYmd(),
-          amountPaise: Math.round(Math.max(0, rupees) * 100),
+          amountPaise: Math.round(rupees * 100),
           method: manualForm.method,
           referenceNumber: manualForm.referenceNumber.trim(),
           notes: manualForm.notes.trim(),
         });
       }
       setOpenManualModal(false);
+      setManualSubId(null);
+      setManualBusinessOption(null);
+      setManualErr('');
       loadAll();
     } catch (err) {
       setManualErr(err.response?.data?.error || 'Could not save subscription update.');
@@ -276,12 +336,36 @@ export function SubscriptionsPage() {
   };
 
   const issueRefund = async (s) => {
-    const rupees = Number(refundAmountRupees || 0);
-    await adminApi.post(`/admin/subscriptions/${s._id}/refund`, {
-      ...(rupees > 0 ? { amountPaise: Math.round(rupees * 100) } : {}),
-      notes: refundNotes.trim() || 'Refund issued by Super Admin',
-    });
-    loadAll();
+    if (refundSaving || !s) return;
+    setRefundErr('');
+    const maxRefundPaise = (s.amountPaise || 0) > 0 ? s.amountPaise : s.planId?.monthlyPricePaise || 0;
+    const maxRefundRupees = maxRefundPaise / 100;
+    const rawAmt = String(refundAmountRupees ?? '').trim();
+    const rupees = rawAmt === '' ? NaN : Number(rawAmt);
+    if (!Number.isFinite(rupees) || rupees <= 0) {
+      setRefundErr('Enter a valid refund amount greater than ₹0.');
+      return;
+    }
+    if (maxRefundRupees > 0 && rupees > maxRefundRupees + 0.001) {
+      setRefundErr(`Refund amount cannot exceed ₹${formatPaiseInput(maxRefundPaise)}.`);
+      return;
+    }
+    setRefundSaving(true);
+    try {
+      await adminApi.post(`/admin/subscriptions/${s._id}/refund`, {
+        amountPaise: Math.round(rupees * 100),
+        notes: refundNotes.trim() || 'Refund issued by Super Admin',
+      });
+      setRefundConfirm(null);
+      setRefundAmountRupees('');
+      setRefundNotes('');
+      setRefundErr('');
+      loadAll();
+    } catch (err) {
+      setRefundErr(err.response?.data?.error || 'Could not issue refund.');
+    } finally {
+      setRefundSaving(false);
+    }
   };
 
   const approveRefund = async (r) => {
@@ -292,20 +376,27 @@ export function SubscriptionsPage() {
   const openEditRefund = (r) => {
     setEditRefundTarget(r);
     setEditRefundStatus(r.status || 'pending');
-    setEditRefundReason(r.adminReason || r.notes || '');
+    setEditRefundReason(r.adminReason || '');
+    setEditRefundErr('');
   };
 
   const saveRefundUpdate = async () => {
-    if (!editRefundTarget) return;
+    if (!editRefundTarget || editRefundSaving) return;
+    setEditRefundErr('');
+    setEditRefundSaving(true);
     try {
       await adminApi.patch(`/admin/refunds/${editRefundTarget._id}`, {
         status: editRefundStatus,
-        reason: editRefundReason,
+        reason: editRefundReason.trim(),
       });
       setEditRefundTarget(null);
+      setEditRefundReason('');
+      setEditRefundErr('');
       loadAll();
     } catch (err) {
-      alert(err.response?.data?.error || 'Could not update refund status');
+      setEditRefundErr(err.response?.data?.error || 'Could not update refund status');
+    } finally {
+      setEditRefundSaving(false);
     }
   };
 
@@ -467,16 +558,17 @@ export function SubscriptionsPage() {
                         >
                           +30 Days
                         </Button>
-                        {s.status !== 'cancelled' && s.billingCycle !== 'trial' && (
+                        {s.status !== 'cancelled' && s.status !== 'trialing' && s.billingCycle !== 'trial' && (s.amountPaise || 0) > 0 && (
                           <Button
                             size="small"
                             color="warning"
                             variant="outlined"
                             sx={{ borderRadius: 99 }}
                             onClick={() => {
-                              const defPaise = s.amountPaise || s.planId?.monthlyPricePaise || 0;
-                              setRefundAmountRupees(defPaise > 0 ? String(Math.round(defPaise / 100)) : '');
+                              const defPaise = s.amountPaise || 0;
+                              setRefundAmountRupees(defPaise > 0 ? formatPaiseInput(defPaise) : '');
                               setRefundNotes('');
+                              setRefundErr('');
                               setRefundConfirm(s);
                             }}
                           >
@@ -647,8 +739,8 @@ export function SubscriptionsPage() {
         }}
       />
 
-      <Dialog open={openManualModal} onClose={() => setOpenManualModal(false)} maxWidth="sm" fullWidth>
-        <form onSubmit={saveManualSub}>
+      <Dialog open={openManualModal} onClose={closeManualModal} maxWidth="sm" fullWidth>
+        <form noValidate onSubmit={saveManualSub}>
           <DialogTitle fontWeight={800}>
             {manualSubId ? 'Manage Subscription / Record Payment' : 'Record Manual Payment / Assign Plan'}
           </DialogTitle>
@@ -663,14 +755,31 @@ export function SubscriptionsPage() {
                     clickable
                     color={manualMode === 'payment' ? 'primary' : 'default'}
                     variant={manualMode === 'payment' ? 'filled' : 'outlined'}
-                    onClick={() => setManualMode('payment')}
+                    onClick={() => {
+                      setManualErr('');
+                      if (manualMode === 'update_only') {
+                        prevUpdateStatusRef.current = manualForm.status;
+                      }
+                      setManualMode('payment');
+                      setManualForm((p) => ({
+                        ...p,
+                        status: p.billingCycle === 'trial' || p.status === 'trialing' ? 'trialing' : 'active',
+                      }));
+                    }}
                   />
                   <Chip
                     label="Update Plan / Dates Only"
                     clickable
                     color={manualMode === 'update_only' ? 'primary' : 'default'}
                     variant={manualMode === 'update_only' ? 'filled' : 'outlined'}
-                    onClick={() => setManualMode('update_only')}
+                    onClick={() => {
+                      setManualErr('');
+                      setManualMode('update_only');
+                      setManualForm((p) => ({
+                        ...p,
+                        status: prevUpdateStatusRef.current || p.status,
+                      }));
+                    }}
                   />
                 </Stack>
               )}
@@ -685,6 +794,12 @@ export function SubscriptionsPage() {
                 value={manualForm.businessId}
                 onChange={(e) => setManualForm((p) => ({ ...p, businessId: e.target.value }))}
               >
+                {manualBusinessOption &&
+                  !businesses.some((b) => b._id === manualBusinessOption._id) && (
+                    <MenuItem key={manualBusinessOption._id} value={manualBusinessOption._id}>
+                      {manualBusinessOption.name} ({manualBusinessOption.phone || '-'})
+                    </MenuItem>
+                  )}
                 {businesses.map((b) => (
                   <MenuItem key={b._id} value={b._id}>
                     {b.name} ({b.phone})
@@ -709,10 +824,11 @@ export function SubscriptionsPage() {
                           : manualForm.billingCycle === 'trial'
                             ? 0
                             : pObj?.monthlyPricePaise || 0;
+                      setManualErr('');
                       setManualForm((p) => ({
                         ...p,
                         planId: e.target.value,
-                        amountRupees: amtPaise > 0 ? String(Math.round(amtPaise / 100)) : '0',
+                        amountRupees: formatPaiseInput(amtPaise),
                       }));
                     }}
                   >
@@ -732,6 +848,7 @@ export function SubscriptionsPage() {
                     value={manualForm.billingCycle}
                     onChange={(e) => {
                       const cyc = e.target.value;
+                      if (cyc === manualForm.billingCycle) return;
                       const pObj = plans.find((x) => x._id === manualForm.planId);
                       const amtPaise =
                         cyc === 'annual'
@@ -739,12 +856,15 @@ export function SubscriptionsPage() {
                           : cyc === 'trial'
                             ? 0
                             : pObj?.monthlyPricePaise || 0;
+                      setManualErr('');
                       setManualForm((p) => ({
                         ...p,
                         billingCycle: cyc,
-                        status: cyc === 'trial' ? 'trialing' : 'active',
-                        renewalDate: computeEndDate(p.startDate, cyc),
-                        amountRupees: amtPaise > 0 ? String(Math.round(amtPaise / 100)) : '0',
+                        ...(manualMode === 'payment'
+                          ? { status: cyc === 'trial' ? 'trialing' : 'active' }
+                          : {}),
+                        renewalDate: p.startDate ? computeEndDate(p.startDate, cyc) : p.renewalDate,
+                        amountRupees: formatPaiseInput(amtPaise),
                       }));
                     }}
                   >
@@ -765,13 +885,15 @@ export function SubscriptionsPage() {
                     label="Start Date"
                     InputLabelProps={{ shrink: true }}
                     value={manualForm.startDate}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setManualErr('');
                       setManualForm((p) => ({
                         ...p,
-                        startDate: e.target.value,
-                        renewalDate: computeEndDate(e.target.value, p.billingCycle),
-                      }))
-                    }
+                        startDate: nextStart,
+                        renewalDate: nextStart ? computeEndDate(nextStart, p.billingCycle) : p.renewalDate,
+                      }));
+                    }}
                   />
                 </Grid>
                 <Grid size={{ xs: 12, sm: 4 }}>
@@ -783,7 +905,10 @@ export function SubscriptionsPage() {
                     label="Renewal / End Date"
                     InputLabelProps={{ shrink: true }}
                     value={manualForm.renewalDate}
-                    onChange={(e) => setManualForm((p) => ({ ...p, renewalDate: e.target.value }))}
+                    onChange={(e) => {
+                      setManualErr('');
+                      setManualForm((p) => ({ ...p, renewalDate: e.target.value }));
+                    }}
                   />
                 </Grid>
                 <Grid size={{ xs: 12, sm: 4 }}>
@@ -792,18 +917,58 @@ export function SubscriptionsPage() {
                     fullWidth
                     size="small"
                     label="Status"
-                    value={manualForm.status}
-                    onChange={(e) => setManualForm((p) => ({ ...p, status: e.target.value }))}
+                    value={
+                      manualMode === 'payment'
+                        ? manualForm.status === 'trialing'
+                          ? 'trialing'
+                          : 'active'
+                        : manualForm.status
+                    }
+                    helperText={
+                      manualMode === 'payment' && manualSubId
+                        ? 'Use "Update Plan / Dates Only" for other statuses.'
+                        : undefined
+                    }
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      if (manualMode === 'update_only') {
+                        prevUpdateStatusRef.current = nextStatus;
+                      }
+                      setManualForm((p) => ({ ...p, status: nextStatus }));
+                    }}
                   >
                     <MenuItem value="active">Active</MenuItem>
                     <MenuItem value="trialing">Trialing</MenuItem>
-                    <MenuItem value="expiring">Expiring</MenuItem>
-                    <MenuItem value="expired">Expired</MenuItem>
-                    <MenuItem value="suspended">Suspended</MenuItem>
-                    <MenuItem value="cancelled">Cancelled</MenuItem>
+                    {manualMode === 'update_only' && (
+                      <MenuItem value="expiring">Expiring</MenuItem>
+                    )}
+                    {manualMode === 'update_only' && (
+                      <MenuItem value="expired">Expired</MenuItem>
+                    )}
+                    {manualMode === 'update_only' && (
+                      <MenuItem value="suspended">Suspended</MenuItem>
+                    )}
+                    {manualMode === 'update_only' && (
+                      <MenuItem value="cancelled">Cancelled</MenuItem>
+                    )}
                   </TextField>
                 </Grid>
               </Grid>
+
+              {manualMode === 'update_only' && (
+                <TextField
+                  fullWidth
+                  size="small"
+                  type="number"
+                  inputProps={{ min: '0', step: '0.01' }}
+                  label="Subscription Amount (₹)"
+                  value={manualForm.amountRupees}
+                  onChange={(e) => {
+                    setManualErr('');
+                    setManualForm((p) => ({ ...p, amountRupees: e.target.value }));
+                  }}
+                />
+              )}
 
               {manualMode === 'payment' && (
                 <>
@@ -814,9 +979,13 @@ export function SubscriptionsPage() {
                         fullWidth
                         size="small"
                         type="number"
+                        inputProps={{ min: manualForm.billingCycle === 'trial' ? '0' : '0.01', step: '0.01' }}
                         label="Amount Received (₹)"
                         value={manualForm.amountRupees}
-                        onChange={(e) => setManualForm((p) => ({ ...p, amountRupees: e.target.value }))}
+                        onChange={(e) => {
+                          setManualErr('');
+                          setManualForm((p) => ({ ...p, amountRupees: e.target.value }));
+                        }}
                       />
                     </Grid>
                     <Grid size={{ xs: 12, sm: 4 }}>
@@ -870,7 +1039,7 @@ export function SubscriptionsPage() {
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setOpenManualModal(false)}>Cancel</Button>
+            <Button onClick={closeManualModal} disabled={manualSaving}>Cancel</Button>
             <Button type="submit" variant="contained" disabled={manualSaving}>
               {manualSaving
                 ? 'Saving...'
@@ -882,22 +1051,28 @@ export function SubscriptionsPage() {
         </form>
       </Dialog>
 
-      <Dialog open={!!refundConfirm} onClose={() => setRefundConfirm(null)} maxWidth="xs" fullWidth>
+      <Dialog open={!!refundConfirm} onClose={closeRefundModal} maxWidth="xs" fullWidth>
         <DialogTitle fontWeight={800}>Issue Subscription Refund</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
+            {refundErr && <Alert severity="error">{refundErr}</Alert>}
             <Typography variant="body2" color="text.secondary">
               Business: <strong>{refundConfirm?.businessId?.name}</strong> • Plan: <strong>{refundConfirm?.planId?.name}</strong>
               <br />
               Issuing a refund will cancel their subscription and notify the owner.
             </Typography>
             <TextField
+              required
               fullWidth
               size="small"
               type="number"
+              inputProps={{ min: '0.01', step: '0.01' }}
               label="Refund Amount (₹) — edit for partial refund"
               value={refundAmountRupees}
-              onChange={(e) => setRefundAmountRupees(e.target.value)}
+              onChange={(e) => {
+                setRefundErr('');
+                setRefundAmountRupees(e.target.value);
+              }}
             />
             <TextField
               fullWidth
@@ -912,16 +1087,14 @@ export function SubscriptionsPage() {
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setRefundConfirm(null)}>Cancel</Button>
+          <Button onClick={closeRefundModal} disabled={refundSaving}>Cancel</Button>
           <Button
             color="warning"
             variant="contained"
-            onClick={async () => {
-              await issueRefund(refundConfirm);
-              setRefundConfirm(null);
-            }}
+            disabled={refundSaving}
+            onClick={() => issueRefund(refundConfirm)}
           >
-            Issue Refund
+            {refundSaving ? 'Issuing...' : 'Issue Refund'}
           </Button>
         </DialogActions>
       </Dialog>
@@ -939,10 +1112,11 @@ export function SubscriptionsPage() {
         }}
       />
 
-      <Dialog open={!!editRefundTarget} onClose={() => setEditRefundTarget(null)} maxWidth="xs" fullWidth>
+      <Dialog open={!!editRefundTarget} onClose={closeEditRefundModal} maxWidth="xs" fullWidth>
         <DialogTitle>Update Refund Status</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
+            {editRefundErr && <Alert severity="error">{editRefundErr}</Alert>}
             <Typography variant="body2" color="text.secondary">
               {editRefundTarget?.businessId?.name} • {formatINR(editRefundTarget?.amountPaise)}
             </Typography>
@@ -972,9 +1146,9 @@ export function SubscriptionsPage() {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setEditRefundTarget(null)}>Cancel</Button>
-          <Button variant="contained" onClick={saveRefundUpdate}>
-            Save & Notify Owner
+          <Button onClick={closeEditRefundModal} disabled={editRefundSaving}>Cancel</Button>
+          <Button variant="contained" disabled={editRefundSaving} onClick={saveRefundUpdate}>
+            {editRefundSaving ? 'Saving...' : 'Save & Notify Owner'}
           </Button>
         </DialogActions>
       </Dialog>

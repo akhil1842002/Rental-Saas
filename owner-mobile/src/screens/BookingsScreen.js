@@ -112,11 +112,20 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       !b.dispatchInfo?.isTimerPaused &&
       (b.items || []).some((it) => it.rentalUnit === 'hour')
   );
+  const hasRunningPeriod = bookings.some(
+    (b) =>
+      ['active', 'dispatched'].includes(b.status) &&
+      !(b.items || []).some((it) => it.rentalUnit === 'hour') &&
+      !['fixed', 'custom'].includes(b.items?.[0]?.rentalUnit || 'day') &&
+      b.endDate
+  );
   useEffect(() => {
-    if (!hasRunningHourly) return undefined;
-    const timer = setInterval(() => setNowTick(Date.now()), 1000);
+    if (!hasRunningHourly && !hasRunningPeriod) return undefined;
+    setNowTick(Date.now());
+    const intervalMs = hasRunningHourly ? 1000 : 15000;
+    const timer = setInterval(() => setNowTick(Date.now()), intervalMs);
     return () => clearInterval(timer);
-  }, [hasRunningHourly]);
+  }, [hasRunningHourly, hasRunningPeriod]);
 
   const formatTime12 = (dt) => {
     const d = dt ? new Date(dt) : new Date();
@@ -184,8 +193,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       unit: primaryUnit,
       elapsedLabel: formatDurationSpan(elapsedMs),
       statusLabel: isOverdue
-        ? `Crossed by ${formatDurationSpan(diffMs)}`
-        : `${formatDurationSpan(diffMs)} left`,
+        ? `Late by ${formatDurationSpan(diffMs)}`
+        : `Due in ${formatDurationSpan(diffMs)}`,
       isOverdue,
       startedAt: startRef,
     };
@@ -741,8 +750,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   useFocusEffect(
     useCallback(() => {
+      setNowTick(Date.now());
       load(true, 1, false);
       const timer = setInterval(() => {
+        setNowTick(Date.now());
         if (bkPageRef.current <= 1) load(true, 1, false);
       }, 15000);
       return () => {
@@ -1264,7 +1275,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 return (
                   <View style={{ marginTop: 6, backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                      {period.isOverdue ? '⚠' : '⏱'} Elapsed: {period.elapsedLabel}
+                      {period.isOverdue ? '⚠' : '⏱'} Out: {period.elapsedLabel}
                     </Text>
                     <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
                       {period.statusLabel}
@@ -1279,6 +1290,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       ? `${formatDateTime(b.startDate)} → ${formatDateTime(b.endDate)}`
                       : `${formatDate(b.startDate)} → ${formatDate(b.endDate)}`}
                   </Text>
+                  {['active', 'dispatched'].includes(b.status) && !(b.items || []).some((it) => it.rentalUnit === 'hour') && b.endDate && (
+                    <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
+                      Return due: {formatDateTime(b.endDate)}
+                    </Text>
+                  )}
                   <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
                     Created: {formatDateTime(b.createdAt)}
                   </Text>
@@ -1996,7 +2012,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         <View style={{ marginTop: 8, backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight, padding: 10, borderRadius: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                           <View style={{ flex: 1, marginRight: 8 }}>
                             <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                              {period.isOverdue ? '⚠' : '⏱'} {period.unit.toUpperCase()} Tracking • Elapsed: {period.elapsedLabel}
+                              {period.isOverdue ? '⚠' : '⏱'} {period.unit.toUpperCase()} Tracking • Out: {period.elapsedLabel}
                             </Text>
                             <Text style={{ color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }}>
                               Started: {formatDateTime(period.startedAt)}

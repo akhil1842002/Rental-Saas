@@ -12,10 +12,11 @@ const subscriptionPaymentSchema = new mongoose.Schema(
     gateway: { type: String, default: 'razorpay_demo' },
     razorpayOrderId: { type: String, default: '' },
     razorpayPaymentId: { type: String, default: '' },
+    razorpayRefundId: { type: String, default: '' },
     razorpaySignature: { type: String, default: '' },
     status: {
       type: String,
-      enum: ['succeeded', 'pending', 'processing', 'refunded', 'rejected'],
+      enum: ['succeeded', 'failed', 'pending', 'processing', 'refunded', 'rejected'],
       default: 'succeeded',
     },
     adminReason: { type: String, default: '' },

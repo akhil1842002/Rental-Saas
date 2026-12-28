@@ -5,6 +5,8 @@ import mongoose from 'mongoose';
 import { Subscription } from '../src/models/Subscription.js';
 import { SubscriptionPlan } from '../src/models/SubscriptionPlan.js';
 import { SubscriptionPayment } from '../src/models/SubscriptionPayment.js';
+import { Notification } from '../src/models/Notification.js';
+import { BusinessMember } from '../src/models/BusinessMember.js';
 
 process.env.NODE_ENV = 'test';
 const { buildApp } = await import('../src/app.js');
@@ -167,4 +169,120 @@ test('Razorpay webhook is idempotent for duplicate payment IDs', async (t) => {
   assert.equal(res.statusCode, 200);
   assert.equal(createCalls, 0);
 });
+
+test('Razorpay webhook logs payment.failed cleanly without activating subscription', async (t) => {
+  const app = await buildApp();
+  t.after(() => app.close());
+
+  const secret = 'whsec_fail_secret';
+  process.env.RAZORPAY_WEBHOOK_SECRET = secret;
+  t.after(() => {
+    delete process.env.RAZORPAY_WEBHOOK_SECRET;
+  });
+
+  const businessId = new mongoose.Types.ObjectId();
+  const planId = new mongoose.Types.ObjectId();
+  const subId = new mongoose.Types.ObjectId();
+  let capturedDoc = null;
+
+  t.mock.method(SubscriptionPayment, 'findOne', async () => null);
+  t.mock.method(Subscription, 'findOne', async () => ({ _id: subId, planId }));
+  t.mock.method(SubscriptionPlan, 'findById', async () => ({ _id: planId, name: 'Starter' }));
+  t.mock.method(Notification, 'create', async (doc) => doc);
+  t.mock.method(BusinessMember, 'find', () => ({ select: async () => [] }));
+  t.mock.method(SubscriptionPayment, 'create', async (doc) => {
+    const modelDoc = new SubscriptionPayment(doc);
+    assert.equal(modelDoc.validateSync(), undefined);
+    capturedDoc = doc;
+    return modelDoc;
+  });
+
+  const rawBody = JSON.stringify({
+    event: 'payment.failed',
+    payload: {
+      payment: {
+        entity: {
+          id: 'pay_fail_1',
+          order_id: 'order_fail_1',
+          amount: 19900,
+          method: 'upi',
+          error_description: 'UPI PIN incorrect',
+          notes: { businessId: String(businessId), planId: String(planId) },
+        },
+      },
+    },
+  });
+
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/v1/webhooks/razorpay',
+    headers: {
+      'content-type': 'application/json',
+      'x-razorpay-signature': signRaw(secret, rawBody),
+    },
+    payload: rawBody,
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(capturedDoc.status, 'failed');
+  assert.equal(capturedDoc.transactionType, 'payment');
+  assert.equal(capturedDoc.notes, 'UPI PIN incorrect');
+});
+
+test('Razorpay webhook updates existing pending refund on refund.processed', async (t) => {
+  const app = await buildApp();
+  t.after(() => app.close());
+
+  const secret = 'whsec_refund_secret';
+  process.env.RAZORPAY_WEBHOOK_SECRET = secret;
+  t.after(() => {
+    delete process.env.RAZORPAY_WEBHOOK_SECRET;
+  });
+
+  let saved = false;
+  const refundDoc = {
+    _id: new mongoose.Types.ObjectId(),
+    businessId: new mongoose.Types.ObjectId(),
+    amountPaise: 39900,
+    status: 'processing',
+    razorpayRefundId: '',
+    refundHistory: [],
+    save: async function save() {
+      saved = true;
+    },
+  };
+  t.mock.method(SubscriptionPayment, 'findOne', async () => refundDoc);
+  t.mock.method(Notification, 'create', async (doc) => doc);
+  t.mock.method(BusinessMember, 'find', () => ({ select: async () => [] }));
+
+  const rawBody = JSON.stringify({
+    event: 'refund.processed',
+    payload: {
+      refund: {
+        entity: {
+          id: 'rfnd_live_1',
+          payment_id: 'pay_live_1',
+          amount: 39900,
+        },
+      },
+    },
+  });
+
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/v1/webhooks/razorpay',
+    headers: {
+      'content-type': 'application/json',
+      'x-razorpay-signature': signRaw(secret, rawBody),
+    },
+    payload: rawBody,
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(refundDoc.status, 'refunded');
+  assert.equal(refundDoc.razorpayRefundId, 'rfnd_live_1');
+  assert.equal(refundDoc.refundHistory.length, 1);
+  assert.equal(saved, true);
+});
+
 

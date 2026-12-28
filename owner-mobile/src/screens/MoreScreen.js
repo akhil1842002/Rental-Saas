@@ -3206,14 +3206,16 @@ export function MoreScreen({ route }) {
                         const stColor =
                           st === 'refunded' || st === 'succeeded'
                             ? themeColors.success
-                            : st === 'rejected'
+                            : st === 'rejected' || st === 'failed'
                               ? themeColors.danger
                               : st === 'processing'
                                 ? themeColors.primary
                                 : themeColors.warning;
                         const amtLabel = isRefund
                           ? `${st === 'refunded' ? 'Refunded' : st === 'rejected' ? 'Rejected' : 'Refund'}: ${formatINR(pay.amountPaise)}`
-                          : `Paid: ${formatINR(pay.amountPaise)}`;
+                          : st === 'failed'
+                            ? `Failed: ${formatINR(pay.amountPaise)}`
+                            : `Paid: ${formatINR(pay.amountPaise)}`;
                         return (
                           <TouchableOpacity
                             key={pay._id}

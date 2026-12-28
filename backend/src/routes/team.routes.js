@@ -20,7 +20,7 @@ import { TENANT_PERMISSIONS } from '../constants/permissions.js';
 import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { recordAudit } from '../utils/audit.js';
-import { createPlatformNotification } from '../utils/notifications.js';
+import { createPlatformNotification, createTenantNotification } from '../utils/notifications.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 import { indianPhoneRequired } from '../utils/validators.js';
@@ -935,6 +935,119 @@ export async function teamRoutes(app) {
                 status: 'succeeded',
                 notes: `Activated via Razorpay webhook (${event}, ${billingCycle})`,
               });
+            }
+          }
+        }
+      } else if (event === 'payment.failed') {
+        const pay = req.body?.payload?.payment?.entity || {};
+        const orderId = String(pay.order_id || '');
+        const paymentId = String(pay.id || '');
+        const notes = pay.notes || {};
+        if (paymentId && notes.businessId) {
+          const exists = await SubscriptionPayment.findOne({ razorpayPaymentId: paymentId });
+          if (!exists) {
+            const sub = await Subscription.findOne({ businessId: notes.businessId });
+            if (sub) {
+              const plan = notes.planId ? await SubscriptionPlan.findById(notes.planId) : null;
+              const failReason = String(
+                pay.error_description || pay.error_reason || 'Razorpay payment failed'
+              ).slice(0, 250);
+              const amountPaise = Math.max(0, Number(pay.amount || 0));
+              await SubscriptionPayment.create({
+                businessId: notes.businessId,
+                subscriptionId: sub._id,
+                planId: plan?._id || sub.planId,
+                planName: plan?.name || 'Plan',
+                transactionType: 'payment',
+                amountPaise,
+                method: pay.method || 'upi',
+                gateway: 'razorpay_live',
+                razorpayOrderId: orderId,
+                razorpayPaymentId: paymentId,
+                status: 'failed',
+                notes: failReason,
+              });
+              await createTenantNotification({
+                businessId: notes.businessId,
+                title: 'Subscription Payment Failed',
+                body: `Payment of ₹${Math.round(amountPaise / 100)} failed (${failReason}). Please retry in More → Subscription.`,
+                type: 'subscription_payment_failed',
+                meta: { razorpayPaymentId: paymentId },
+              }).catch(() => {});
+            }
+          }
+        }
+      } else if (event === 'refund.processed') {
+        const rf = req.body?.payload?.refund?.entity || {};
+        const refundId = String(rf.id || '');
+        const paymentId = String(rf.payment_id || '');
+        if (refundId || paymentId) {
+          const existingRefund = await SubscriptionPayment.findOne({
+            transactionType: 'refund',
+            $or: [
+              ...(refundId ? [{ razorpayRefundId: refundId }] : []),
+              ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
+            ],
+          });
+          if (existingRefund) {
+            if (existingRefund.status !== 'refunded') {
+              existingRefund.status = 'refunded';
+              if (refundId) existingRefund.razorpayRefundId = refundId;
+              existingRefund.refundHistory = [
+                ...(existingRefund.refundHistory || []),
+                {
+                  status: 'refunded',
+                  reason: 'Refund processed via Razorpay webhook',
+                  updatedByName: 'Razorpay',
+                  updatedAt: new Date(),
+                },
+              ];
+              await existingRefund.save();
+              await createTenantNotification({
+                businessId: existingRefund.businessId,
+                title: 'Refund Credited',
+                body: `Your refund of ₹${Math.round((existingRefund.amountPaise || 0) / 100)} has been processed by Razorpay.`,
+                type: 'subscription_refund',
+                meta: { refundId: String(existingRefund._id) },
+              }).catch(() => {});
+            }
+          } else if (paymentId) {
+            const origPay = await SubscriptionPayment.findOne({
+              razorpayPaymentId: paymentId,
+              transactionType: 'payment',
+            });
+            if (origPay) {
+              const amountPaise = Math.max(0, Number(rf.amount || origPay.amountPaise || 0));
+              const createdRefund = await SubscriptionPayment.create({
+                businessId: origPay.businessId,
+                subscriptionId: origPay.subscriptionId,
+                planId: origPay.planId,
+                planName: origPay.planName || 'Plan',
+                transactionType: 'refund',
+                amountPaise,
+                method: origPay.method || 'upi',
+                gateway: 'razorpay_live',
+                razorpayOrderId: origPay.razorpayOrderId || '',
+                razorpayPaymentId: paymentId,
+                razorpayRefundId: refundId,
+                status: 'refunded',
+                notes: 'Refund processed via Razorpay webhook',
+                refundHistory: [
+                  {
+                    status: 'refunded',
+                    reason: 'Refund processed via Razorpay webhook',
+                    updatedByName: 'Razorpay',
+                    updatedAt: new Date(),
+                  },
+                ],
+              });
+              await createTenantNotification({
+                businessId: origPay.businessId,
+                title: 'Refund Credited',
+                body: `Your refund of ₹${Math.round(amountPaise / 100)} has been processed by Razorpay.`,
+                type: 'subscription_refund',
+                meta: { refundId: String(createdRefund._id) },
+              }).catch(() => {});
             }
           }
         }

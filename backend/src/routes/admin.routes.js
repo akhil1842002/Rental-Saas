@@ -1127,7 +1127,7 @@ export async function adminRoutes(app) {
       }
       const totalOtpCostPaise = whatsappCostPaise + smsCostPaise;
       const gatewayFeesPaise = payments
-        .filter((p) => p.gateway === 'razorpay_live' && p.status === 'paid' && p.transactionType !== 'refund')
+        .filter((p) => p.gateway === 'razorpay_live' && p.status === 'succeeded' && p.transactionType !== 'refund')
         .reduce((acc, p) => acc + Math.round((p.amountPaise || 0) * 0.0236), 0);
       const totalPlatformCostPaise = platformExpensesPaise + totalOtpCostPaise + gatewayFeesPaise;
       const saasNetProfitPaise = netRevenuePaise - totalPlatformCostPaise;

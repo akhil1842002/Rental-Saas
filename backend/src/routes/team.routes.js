@@ -854,66 +854,93 @@ export async function teamRoutes(app) {
     return reply.type('text/html').send(html);
   });
 
-  app.post('/webhooks/razorpay', async (req, reply) => {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
-    const sig = String(req.headers['x-razorpay-signature'] || '');
-    if (webhookSecret) {
-      const expected = crypto
-        .createHmac('sha256', webhookSecret)
-        .update(JSON.stringify(req.body || {}))
-        .digest('hex');
-      if (sig !== expected) {
-        return reply.code(400).send({ error: 'Invalid webhook signature' });
+  app.register(async function razorpayWebhookPlugin(scope) {
+    scope.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body, done) => {
+      req.rawBody = body;
+      try {
+        done(null, body.length ? JSON.parse(body.toString('utf8')) : {});
+      } catch (err) {
+        done(err, undefined);
       }
-    }
-    const event = req.body?.event;
-    if (event === 'payment.captured' || event === 'order.paid') {
-      const pay = req.body?.payload?.payment?.entity || {};
-      const orderId = pay.order_id || '';
-      const paymentId = pay.id || '';
-      const notes = pay.notes || {};
-      if (paymentId && notes.businessId && notes.planId) {
-        const exists = await SubscriptionPayment.findOne({ razorpayPaymentId: paymentId });
-        if (!exists) {
-          const plan = await SubscriptionPlan.findById(notes.planId);
-          if (plan) {
-            const billingCycle = notes.billingCycle === 'annual' ? 'annual' : 'monthly';
-            const now = new Date();
-            const renewalDate = new Date(now);
-            renewalDate.setDate(renewalDate.getDate() + (billingCycle === 'annual' ? 365 : 30));
-            const sub = await Subscription.findOneAndUpdate(
-              { businessId: notes.businessId },
-              {
-                $set: {
-                  planId: plan._id,
-                  billingCycle,
-                  status: 'active',
-                  startDate: now,
-                  renewalDate,
-                  autoRenew: true,
+    });
+
+    scope.post('/webhooks/razorpay', async (req, reply) => {
+      const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+      if (!webhookSecret && process.env.NODE_ENV === 'production') {
+        return reply.code(503).send({ error: 'Razorpay webhook secret not configured' });
+      }
+      if (webhookSecret) {
+        const sig = String(req.headers['x-razorpay-signature'] || '').trim();
+        const rawPayload = Buffer.isBuffer(req.rawBody)
+          ? req.rawBody
+          : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+        const expected = crypto
+          .createHmac('sha256', webhookSecret)
+          .update(rawPayload)
+          .digest('hex');
+        const sigBuf = Buffer.from(sig, 'utf8');
+        const expBuf = Buffer.from(expected, 'utf8');
+        if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+          return reply.code(400).send({ error: 'Invalid webhook signature' });
+        }
+      }
+
+      const event = req.body?.event;
+      if (event === 'payment.captured' || event === 'order.paid') {
+        const pay = req.body?.payload?.payment?.entity || {};
+        const orderId = String(pay.order_id || '');
+        const paymentId = String(pay.id || '');
+        const notes = pay.notes || {};
+        if (paymentId && notes.businessId && notes.planId) {
+          const exists = await SubscriptionPayment.findOne({ razorpayPaymentId: paymentId });
+          if (!exists) {
+            const plan = await SubscriptionPlan.findById(notes.planId);
+            if (plan) {
+              const billingCycle = notes.billingCycle === 'annual' ? 'annual' : 'monthly';
+              const amountPaise = Math.max(0, Number(pay.amount || 0));
+              const now = new Date();
+              const renewalDate = new Date(now);
+              renewalDate.setDate(renewalDate.getDate() + (billingCycle === 'annual' ? 365 : 30));
+              const sub = await Subscription.findOneAndUpdate(
+                { businessId: notes.businessId },
+                {
+                  $set: {
+                    planId: plan._id,
+                    billingCycle,
+                    status: 'active',
+                    startDate: now,
+                    renewalDate,
+                    amountPaise,
+                    entitlements: {
+                      maxEquipment: plan.limits?.maxEquipment ?? 25,
+                      maxAssets: plan.limits?.maxAssets ?? 25,
+                      maxStaff: plan.limits?.maxStaff ?? 3,
+                      maxBranches: plan.limits?.maxBranches ?? 1,
+                    },
+                  },
                 },
-              },
-              { new: true, upsert: true }
-            );
-            await SubscriptionPayment.create({
-              businessId: notes.businessId,
-              subscriptionId: sub._id,
-              planId: plan._id,
-              planName: plan.name,
-              billingCycle,
-              amountPaise: Number(pay.amount || 0),
-              gateway: 'razorpay_live',
-              razorpayOrderId: orderId,
-              razorpayPaymentId: paymentId,
-              paymentMethod: pay.method || 'upi',
-              status: 'paid',
-              paidAt: now,
-            });
+                { new: true, upsert: true }
+              );
+              await SubscriptionPayment.create({
+                businessId: notes.businessId,
+                subscriptionId: sub._id,
+                planId: plan._id,
+                planName: plan.name,
+                transactionType: 'payment',
+                amountPaise,
+                method: pay.method || 'upi',
+                gateway: 'razorpay_live',
+                razorpayOrderId: orderId,
+                razorpayPaymentId: paymentId,
+                status: 'succeeded',
+                notes: `Activated via Razorpay webhook (${event}, ${billingCycle})`,
+              });
+            }
           }
         }
       }
-    }
-    return { received: true };
+      return { received: true };
+    });
   });
 }
 

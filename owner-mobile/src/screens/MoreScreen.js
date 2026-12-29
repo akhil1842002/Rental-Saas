@@ -30,6 +30,7 @@ import {
   shareBookingOnWhatsApp,
 } from '../utils/format';
 import { printBookingPdf, shareBookingPdf } from '../utils/invoicePdf';
+import { formatRazorpayError, isNativeRazorpayAvailable, openNativeRazorpay } from '../utils/razorpay';
 import { DatePickerField, toYMD } from '../components/DatePickerField';
 import { QuickBookingModal } from '../components/QuickBookingModal';
 
@@ -543,6 +544,62 @@ export function MoreScreen({ route }) {
         title: 'Cannot Change Plan',
         message: err.response?.data?.error || 'Could not start payment',
         type: 'error',
+      });
+    }
+  };
+
+  const completeLiveRazorpay = async () => {
+    if (!rzpOrder) return;
+    if (!isNativeRazorpayAvailable()) {
+      const checkoutUrl =
+        `${API_URL}/razorpay/checkout` +
+        `?keyId=${encodeURIComponent(rzpOrder.keyId || '')}` +
+        `&orderId=${encodeURIComponent(rzpOrder.orderId || '')}` +
+        `&amount=${encodeURIComponent(String(rzpOrder.amountPaise || 0))}` +
+        `&name=${encodeURIComponent(business?.name || 'RentFlow')}` +
+        `&planName=${encodeURIComponent(`${rzpOrder.planName} (${rzpOrder.billingCycle})`)}` +
+        `&phone=${encodeURIComponent(business?.phone || user?.phone || '')}`;
+      Linking.openURL(checkoutUrl);
+      return;
+    }
+    try {
+      const resp = await openNativeRazorpay({
+        description: `${rzpOrder.planName} (${rzpOrder.billingCycle})`,
+        currency: rzpOrder.currency || 'INR',
+        key: rzpOrder.keyId,
+        amount: String(rzpOrder.amountPaise),
+        name: 'RentFlow',
+        order_id: rzpOrder.orderId,
+        prefill: {
+          email: business?.email || user?.email || '',
+          contact: business?.phone || user?.phone || '',
+          name: business?.name || user?.name || '',
+        },
+        theme: { color: '#4F46E5' },
+      });
+      await api.post('/subscriptions/change-plan', {
+        planId: rzpOrder.plan._id,
+        billingCycle: rzpOrder.billingCycle,
+        razorpayOrderId: resp.razorpay_order_id || rzpOrder.orderId,
+        razorpayPaymentId: resp.razorpay_payment_id,
+        razorpaySignature: resp.razorpay_signature,
+        paymentMethod: rzpOrder.method || 'upi',
+      });
+      const pName = rzpOrder.plan.name;
+      setRzpOrder(null);
+      showAlert({
+        title: 'Payment Successful',
+        message: `${pName} activated! Payment ID: ${resp.razorpay_payment_id}`,
+        type: 'success',
+      });
+      loadSection('subscription');
+    } catch (err) {
+      const { cancelled, message } = formatRazorpayError(err);
+      if (!cancelled) console.error('[Razorpay]', err);
+      showAlert({
+        title: cancelled ? 'Payment Cancelled' : 'Payment Not Completed',
+        message,
+        type: cancelled ? 'info' : 'warning',
       });
     }
   };
@@ -4423,17 +4480,7 @@ export function MoreScreen({ route }) {
                   <>
                     <TouchableOpacity
                       style={[styles.primaryBtn, { backgroundColor: '#16A34A', marginBottom: 8 }]}
-                      onPress={() => {
-                        const checkoutUrl =
-                          `${API_URL}/razorpay/checkout` +
-                          `?keyId=${encodeURIComponent(rzpOrder.keyId || '')}` +
-                          `&orderId=${encodeURIComponent(rzpOrder.orderId || '')}` +
-                          `&amount=${encodeURIComponent(String(rzpOrder.amountPaise || 0))}` +
-                          `&name=${encodeURIComponent(business?.name || 'RentFlow')}` +
-                          `&planName=${encodeURIComponent(`${rzpOrder.planName} (${rzpOrder.billingCycle})`)}` +
-                          `&phone=${encodeURIComponent(business?.phone || user?.phone || '')}`;
-                        Linking.openURL(checkoutUrl);
-                      }}
+                      onPress={completeLiveRazorpay}
                     >
                       <Text style={styles.primaryBtnText}>
                         Pay {formatINR(rzpOrder.amountPaise)} via Razorpay

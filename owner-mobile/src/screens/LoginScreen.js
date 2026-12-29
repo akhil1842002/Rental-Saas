@@ -20,6 +20,7 @@ import { usePopup } from '../context/PopupContext';
 import { isValidIndianPhone, sanitizeIndianPhone } from '../utils/format';
 import { colors, shadow } from '../theme';
 import { formatINR } from '../utils/format';
+import { formatRazorpayError, isNativeRazorpayAvailable, openNativeRazorpay } from '../utils/razorpay';
 
 const GOOGLE_WEB_CLIENT_ID = (process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '').trim();
 
@@ -290,11 +291,54 @@ export function LoginScreen() {
   const completeRegRazorpay = async () => {
     if (!regRzpOrder || loading) return;
     if (regRzpOrder.mode === 'live') {
-      showAlert({
-        title: 'Live Payment Not Available Here',
-        message: 'Live Razorpay checkout during mobile registration requires the native Razorpay SDK. Please start with the Free Trial and upgrade from More → Subscription.',
-        type: 'error',
-      });
+      if (!isNativeRazorpayAvailable()) {
+        showAlert({
+          title: 'Rebuild Required',
+          message: 'Rebuild the Android app (npm run android:install) to enable in-app Razorpay checkout, or start with the Free Trial and upgrade later.',
+          type: 'warning',
+        });
+        return;
+      }
+      setLoading(true);
+      try {
+        const resp = await openNativeRazorpay({
+          description: `${regRzpOrder.planName} (${regRzpOrder.billingCycle})`,
+          currency: regRzpOrder.currency || 'INR',
+          key: regRzpOrder.keyId,
+          amount: String(regRzpOrder.amountPaise),
+          name: 'RentFlow',
+          order_id: regRzpOrder.orderId,
+          prefill: {
+            email: reg.email.trim(),
+            contact: reg.phone.trim(),
+            name: reg.ownerName.trim(),
+          },
+          theme: { color: '#4F46E5' },
+        });
+        const { confirmPassword, ...payload } = reg;
+        await register({
+          ...payload,
+          email: reg.email.trim(),
+          ...(googleIdToken ? { googleIdToken, password: '' } : {}),
+          useFreeTrial: false,
+          billingCycle: regBillingCycle,
+          razorpayOrderId: resp.razorpay_order_id || regRzpOrder.orderId,
+          razorpayPaymentId: resp.razorpay_payment_id,
+          razorpaySignature: resp.razorpay_signature,
+          paymentMethod: regRzpOrder.method || 'upi',
+        });
+        setRegRzpOrder(null);
+      } catch (err) {
+        const { cancelled, message } = formatRazorpayError(err);
+        if (!cancelled) console.error('[Razorpay]', err);
+        showAlert({
+          title: cancelled ? 'Payment Cancelled' : 'Payment / Registration Failed',
+          message,
+          type: cancelled ? 'info' : 'warning',
+        });
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     const paymentId = `pay_demo_${Date.now()}`;
@@ -880,17 +924,21 @@ export function LoginScreen() {
               {regRzpOrder.mode === 'live' ? (
                 <>
                   <Text style={{ fontSize: 13, color: '#475569', marginBottom: 14, lineHeight: 19 }}>
-                    Live Razorpay checkout during mobile registration requires the native Razorpay SDK. Start with the Free Trial and upgrade anytime from More → Subscription.
+                    Tap below to pay securely via UPI, Card, or NetBanking inside the app.
                   </Text>
                   <TouchableOpacity
-                    style={[styles.btn, { marginTop: 0, marginBottom: 8 }]}
+                    style={[styles.btn, { backgroundColor: '#16A34A', marginTop: 0, marginBottom: 8 }]}
                     onPress={completeRegRazorpay}
+                    disabled={loading}
                   >
-                    <Text style={styles.btnText}>Pay {formatINR(regRzpOrder.amountPaise)}</Text>
+                    <Text style={styles.btnText}>
+                      {loading ? 'Processing...' : `Pay ${formatINR(regRzpOrder.amountPaise)} via Razorpay`}
+                    </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.demoBtn, { marginTop: 0 }]}
                     onPress={() => setRegRzpOrder(null)}
+                    disabled={loading}
                   >
                     <Text style={styles.demoText}>Close</Text>
                   </TouchableOpacity>

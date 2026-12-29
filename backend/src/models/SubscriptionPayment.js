@@ -38,6 +38,26 @@ const subscriptionPaymentSchema = new mongoose.Schema(
 );
 
 subscriptionPaymentSchema.index({ businessId: 1, createdAt: -1 });
+subscriptionPaymentSchema.index(
+  { razorpayPaymentId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      transactionType: 'payment',
+      razorpayPaymentId: { $type: 'string', $gt: '' },
+    },
+  }
+);
+subscriptionPaymentSchema.index(
+  { razorpayRefundId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      transactionType: 'refund',
+      razorpayRefundId: { $type: 'string', $gt: '' },
+    },
+  }
+);
 
 export const SubscriptionPayment = mongoose.model('SubscriptionPayment', subscriptionPaymentSchema);
 

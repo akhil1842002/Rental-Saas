@@ -607,19 +607,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       showAlert({ title: 'Invalid Amount', message: 'Enter an amount of at least ₹1', type: 'error' });
       return;
     }
-    const payoutRes = parseOptionalNonNegRupees(chargeForm.staffPayoutRupees);
-    if (!payoutRes.ok) {
-      showAlert({ title: 'Invalid Payout', message: 'Enter a valid non-negative staff payout amount.', type: 'error' });
-      return;
-    }
-    const staffPayoutPaise = Math.round(payoutRes.value * 100);
     setSubmitting(true);
     try {
       if (editingChargeId) {
         await api.patch(`/bookings/${bk._id}/charges/${editingChargeId}`, {
           label: chargeForm.label.trim(),
           amountPaise,
-          staffPayoutPaise,
           staffId: chargeForm.staffId || null,
           staffName: chargeForm.staffName || '',
         });
@@ -627,7 +620,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         await api.post(`/bookings/${bk._id}/charges`, {
           label: chargeForm.label.trim(),
           amountPaise,
-          staffPayoutPaise,
           staffId: chargeForm.staffId || null,
           staffName: chargeForm.staffName || '',
         });
@@ -705,6 +697,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       const params = { status: apiStatus, search, page: targetPage, limit: 20 };
       if (status !== 'upcoming') {
         if (fromDate) params.fromDate = fromDate;
+        if (toDate) params.toDate = toDate;
+      } else {
+        params.fromDate = fromDate || toYMD(new Date());
         if (toDate) params.toDate = toDate;
       }
       const [res, catRes] = await Promise.all([
@@ -859,7 +854,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           const val = returnQtyMap[itemKey];
           const raw = val !== undefined ? String(val).trim() : String(remaining);
           const qty = raw === '' ? 0 : Number(raw);
-          return { equipmentId: eqKey, quantityReturned: Number.isFinite(qty) ? Math.max(0, Math.floor(qty)) : 0 };
+          return {
+            equipmentId: eqKey,
+            ...(it.assetId ? { assetId: String(it.assetId?._id || it.assetId) } : {}),
+            quantityReturned: Number.isFinite(qty) ? Math.max(0, Math.floor(qty)) : 0,
+          };
         })
         .filter((r) => r.quantityReturned > 0);
 
@@ -1311,7 +1310,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   <Text style={{ fontSize: fs(12), fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
                     Bal {formatINR(b.pricing?.balancePaise)}
                   </Text>
-                  {b.status !== 'quotation' && b.status !== 'cancelled' && (() => {
+                  {b.status !== 'quotation' && b.status !== 'cancelled' && (isOwner || can('reports.view')) && (() => {
                     const netPaise = b.netProfitPaise ?? ((b.pricing?.paidAmountPaise || 0) - (b.bookingExpensePaise || 0));
                     return (
                       <Text style={{ fontSize: fs(11), fontWeight: '800', color: netPaise >= 0 ? themeColors.success : themeColors.danger, marginTop: 2 }}>
@@ -1885,7 +1884,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       </Modal>
 
       {/* Booking Details Modal */}
-      <Modal visible={!!detailData} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetailData(null)}>
+      <Modal
+        visible={!!detailData && !invoicePreviewBk && !editBookingTarget}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => (chargeStaffPickerOpen ? setChargeStaffPickerOpen(false) : expStaffPickerOpen ? setExpStaffPickerOpen(false) : setDetailData(null))}
+      >
         <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
           <View
             style={[
@@ -2026,7 +2030,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     }
                     const hourlyItems = (bk.items || []).filter((it) => it.rentalUnit === 'hour');
                     if (bk.status === 'completed' && hourlyItems.length > 0 && bk.dispatchInfo?.dispatchedAt && ri.returnedAt) {
-                      const elapsedMs = Math.max(0, new Date(ri.returnedAt).getTime() - new Date(bk.dispatchInfo.dispatchedAt).getTime());
+                      const elapsedMs = Math.max(
+                        0,
+                        new Date(ri.returnedAt).getTime() - new Date(bk.dispatchInfo.dispatchedAt).getTime() - (bk.dispatchInfo?.totalPausedMs || 0)
+                      );
                       const totalSecs = Math.floor(elapsedMs / 1000);
                       const hrs = Math.floor(totalSecs / 3600);
                       const mins = Math.floor((totalSecs % 3600) / 60);
@@ -2157,89 +2164,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         </Text>
                         <Ionicons name="chevron-down" size={16} color={themeColors.textMuted} />
                       </TouchableOpacity>
-                      <Modal visible={chargeStaffPickerOpen} transparent animationType="fade" onRequestClose={() => setChargeStaffPickerOpen(false)}>
-                        <TouchableOpacity
-                          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
-                          activeOpacity={1}
-                          onPress={() => setChargeStaffPickerOpen(false)}
-                        >
-                          <View style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}>
-                            <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
-                              Select Staff (Optional)
-                            </Text>
-                            <ScrollView>
-                              <TouchableOpacity
-                                onPress={() => {
-                                  setChargeForm((p) => ({
-                                    ...p,
-                                    staffId: '',
-                                    staffName: '',
-                                    label: /^Staff (Charge|Payout) \(.+\)$/.test(p.label.trim()) ? '' : p.label,
-                                  }));
-                                  setChargeStaffPickerOpen(false);
-                                }}
-                                style={{ paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: themeColors.border }}
-                              >
-                                <Text style={{ color: themeColors.textMuted, fontWeight: '600' }}>None (General Charge)</Text>
-                              </TouchableOpacity>
-                              {staffList.filter((m) => !m.excludeFromBookingStaff).map((m) => {
-                                const sName = m.userId?.name || 'Staff';
-                                const rNames = (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ');
-                                const isInactive = m.status === 'inactive' || m.status === 'suspended';
-                                return (
-                                  <TouchableOpacity
-                                    key={m._id}
-                                    disabled={isInactive}
-                                    onPress={() => {
-                                      if (isInactive) return;
-                                      setChargeForm((p) => ({
-                                        ...p,
-                                        staffId: m._id,
-                                        staffName: sName,
-                                        label: !p.label.trim() || /^Staff (Charge|Payout) \(.+\)$/.test(p.label.trim())
-                                          ? `Staff Charge (${sName})`
-                                          : p.label,
-                                      }));
-                                      setChargeStaffPickerOpen(false);
-                                    }}
-                                    style={{
-                                      paddingVertical: 11,
-                                      borderBottomWidth: 1,
-                                      borderBottomColor: themeColors.border,
-                                      flexDirection: 'row',
-                                      justifyContent: 'space-between',
-                                      alignItems: 'center',
-                                      opacity: isInactive ? 0.5 : 1,
-                                    }}
-                                  >
-                                    <Text style={{ color: themeColors.text, fontWeight: '700' }}>{sName}</Text>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                      {isInactive && (
-                                        <Text
-                                          style={{
-                                            color: themeColors.danger,
-                                            fontSize: 11,
-                                            fontWeight: '800',
-                                            backgroundColor: themeColors.dangerLight,
-                                            paddingHorizontal: 6,
-                                            paddingVertical: 2,
-                                            borderRadius: 6,
-                                          }}
-                                        >
-                                          Inactive
-                                        </Text>
-                                      )}
-                                      <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
-                                        {m.isOwner ? 'Owner' : rNames || 'Staff'}
-                                      </Text>
-                                    </View>
-                                  </TouchableOpacity>
-                                );
-                              })}
-                            </ScrollView>
-                          </View>
-                        </TouchableOpacity>
-                      </Modal>
                       <TextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
                         placeholder="Charge Name (e.g. Manpower / Helper)"
@@ -2347,9 +2271,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                 setChargeForm({
                                   label: row.charge.label,
                                   amountRupees: formatPaiseForInput(row.charge.amountPaise),
-                                  staffPayoutRupees: row.charge.staffPayoutPaise != null
-                                    ? String(Number((row.charge.staffPayoutPaise / 100).toFixed(2)))
-                                    : '',
+                                  staffPayoutRupees: '',
                                   staffId: row.charge.staffId || '',
                                   staffName: row.charge.staffName || '',
                                 });
@@ -2698,62 +2620,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                             </Text>
                             <Ionicons name="chevron-down" size={18} color={themeColors.textMuted} />
                           </TouchableOpacity>
-                          <Modal
-                            visible={expStaffPickerOpen}
-                            transparent
-                            animationType="fade"
-                            onRequestClose={() => setExpStaffPickerOpen(false)}
-                          >
-                            <TouchableOpacity
-                              activeOpacity={1}
-                              onPress={() => setExpStaffPickerOpen(false)}
-                              style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
-                            >
-                              <View style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}>
-                                <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
-                                  Select Staff Payout
-                                </Text>
-                                <ScrollView>
-                                  {staffList.filter((m) => !m.excludeFromBookingStaff).map((m) => {
-                                    const sName = m.userId?.name || m.name || 'Staff';
-                                    const rNames = (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ');
-                                    const active = bkExpForm.staffId === m._id;
-                                    return (
-                                      <TouchableOpacity
-                                        key={m._id}
-                                        onPress={() => {
-                                          setBkExpForm((p) => ({
-                                            ...p,
-                                            staffId: m._id,
-                                            staffName: sName,
-                                            title: !p.title.trim() || /^Staff (Charge|Payout) \(.+\)$/.test(p.title.trim())
-                                              ? `Staff Payout (${sName})`
-                                              : p.title,
-                                          }));
-                                          setExpStaffPickerOpen(false);
-                                        }}
-                                        style={{
-                                          paddingVertical: 11,
-                                          borderBottomWidth: 1,
-                                          borderBottomColor: themeColors.border,
-                                          flexDirection: 'row',
-                                          justifyContent: 'space-between',
-                                          alignItems: 'center',
-                                        }}
-                                      >
-                                        <Text style={{ color: active ? '#EA580C' : themeColors.text, fontWeight: '700' }}>
-                                          {sName}
-                                        </Text>
-                                        <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
-                                          {m.isOwner ? 'Owner' : rNames || 'Staff'}
-                                        </Text>
-                                      </TouchableOpacity>
-                                    );
-                                  })}
-                                </ScrollView>
-                              </View>
-                            </TouchableOpacity>
-                          </Modal>
                         </>
                       )}
                       <TextInput
@@ -2886,9 +2752,17 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                                       confirmText: 'Delete',
                                       danger: true,
                                       onConfirm: async () => {
-                                        await api.delete(`/expenses/${ex._id}`);
-                                        await openBookingDetail(bk);
-                                        onMutated?.();
+                                        try {
+                                          await api.delete(`/expenses/${ex._id}`);
+                                          await openBookingDetail(bk);
+                                          onMutated?.();
+                                        } catch (err) {
+                                          showAlert({
+                                            title: 'Delete Failed',
+                                            message: err.response?.data?.error || 'Could not delete expense',
+                                            type: 'error',
+                                          });
+                                        }
                                       },
                                     })
                                   }
@@ -2989,6 +2863,152 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               </ScrollView>
             );
           })()}
+
+          {chargeStaffPickerOpen && (
+            <View style={[StyleSheet.absoluteFillObject, { zIndex: 999, elevation: 20 }]}>
+              <TouchableOpacity
+                style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
+                activeOpacity={1}
+                onPress={() => setChargeStaffPickerOpen(false)}
+              >
+                <View
+                  onStartShouldSetResponder={() => true}
+                  style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}
+                >
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
+                    Select Staff (Optional)
+                  </Text>
+                  <ScrollView>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setChargeForm((p) => ({
+                          ...p,
+                          staffId: '',
+                          staffName: '',
+                          label: /^Staff (Charge|Payout) \(.+\)$/.test(p.label.trim()) ? '' : p.label,
+                        }));
+                        setChargeStaffPickerOpen(false);
+                      }}
+                      style={{ paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: themeColors.border }}
+                    >
+                      <Text style={{ color: themeColors.textMuted, fontWeight: '600' }}>None (General Charge)</Text>
+                    </TouchableOpacity>
+                    {staffList.filter((m) => !m.excludeFromBookingStaff).map((m) => {
+                      const sName = m.userId?.name || 'Staff';
+                      const rNames = (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ');
+                      const isInactive = m.status === 'inactive' || m.status === 'suspended';
+                      return (
+                        <TouchableOpacity
+                          key={m._id}
+                          disabled={isInactive}
+                          onPress={() => {
+                            if (isInactive) return;
+                            setChargeForm((p) => ({
+                              ...p,
+                              staffId: m._id,
+                              staffName: sName,
+                              label: !p.label.trim() || /^Staff (Charge|Payout) \(.+\)$/.test(p.label.trim())
+                                ? `Staff Charge (${sName})`
+                                : p.label,
+                            }));
+                            setChargeStaffPickerOpen(false);
+                          }}
+                          style={{
+                            paddingVertical: 11,
+                            borderBottomWidth: 1,
+                            borderBottomColor: themeColors.border,
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            opacity: isInactive ? 0.5 : 1,
+                          }}
+                        >
+                          <Text style={{ color: themeColors.text, fontWeight: '700' }}>{sName}</Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {isInactive && (
+                              <Text
+                                style={{
+                                  color: themeColors.danger,
+                                  fontSize: 11,
+                                  fontWeight: '800',
+                                  backgroundColor: themeColors.dangerLight,
+                                  paddingHorizontal: 6,
+                                  paddingVertical: 2,
+                                  borderRadius: 6,
+                                }}
+                              >
+                                Inactive
+                              </Text>
+                            )}
+                            <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
+                              {m.isOwner ? 'Owner' : rNames || 'Staff'}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {expStaffPickerOpen && (
+            <View style={[StyleSheet.absoluteFillObject, { zIndex: 999, elevation: 20 }]}>
+              <TouchableOpacity
+                activeOpacity={1}
+                onPress={() => setExpStaffPickerOpen(false)}
+                style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
+              >
+                <View
+                  onStartShouldSetResponder={() => true}
+                  style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}
+                >
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
+                    Select Staff Payout
+                  </Text>
+                  <ScrollView>
+                    {staffList.filter((m) => !m.excludeFromBookingStaff).map((m) => {
+                      const sName = m.userId?.name || m.name || 'Staff';
+                      const rNames = (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ');
+                      const active = bkExpForm.staffId === m._id;
+                      return (
+                        <TouchableOpacity
+                          key={m._id}
+                          onPress={() => {
+                            setBkExpForm((p) => ({
+                              ...p,
+                              staffId: m._id,
+                              staffName: sName,
+                              title: !p.title.trim() || /^Staff (Charge|Payout) \(.+\)$/.test(p.title.trim())
+                                ? `Staff Payout (${sName})`
+                                : p.title,
+                            }));
+                            setExpStaffPickerOpen(false);
+                          }}
+                          style={{
+                            paddingVertical: 11,
+                            borderBottomWidth: 1,
+                            borderBottomColor: themeColors.border,
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                          }}
+                        >
+                          <Text style={{ color: active ? '#EA580C' : themeColors.text, fontWeight: '700' }}>
+                            {sName}
+                          </Text>
+                          <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
+                            {m.isOwner ? 'Owner' : rNames || 'Staff'}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
       </Modal>
       {/* Invoice Preview Modal */}
@@ -3241,7 +3261,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         {(detailData.payments || []).map((pm, pIdx) => (
                           <View key={pm._id || pIdx} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
                             <Text style={{ fontSize: 11, color: '#475569', flex: 1 }}>
-                              {formatDateTime(pm.paidAt || pm.createdAt)} • {String(pm.method || 'cash').toUpperCase()}{pm.transactionRef ? ` (${pm.transactionRef})` : ''}
+                              {formatDateTime(pm.paidAt || pm.createdAt)} • {String(pm.method || 'cash').toUpperCase()}{(pm.referenceNumber || pm.transactionRef) ? ` (${pm.referenceNumber || pm.transactionRef})` : ''}
                             </Text>
                             <Text style={{ fontSize: 11, fontWeight: '700', color: pm.paymentType === 'deposit_refund' ? '#D97706' : '#16A34A' }}>
                               {pm.paymentType === 'deposit_refund' ? '-' : ''}{formatINR(pm.amountPaise)}
@@ -3275,6 +3295,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           invoice: detailData?.invoice,
                           payments: detailData?.payments || [],
                         });
+                      } catch (err) {
+                        showAlert({
+                          title: 'Print Failed',
+                          message: err?.message || 'Could not print invoice PDF',
+                          type: 'error',
+                        });
                       } finally {
                         setPdfBusy(false);
                       }
@@ -3291,6 +3317,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         await shareBookingPdf(invBk, business || business?.name, {
                           invoice: detailData?.invoice,
                           payments: detailData?.payments || [],
+                        });
+                      } catch (err) {
+                        showAlert({
+                          title: 'Share Failed',
+                          message: err?.message || 'Could not share invoice PDF',
+                          type: 'error',
                         });
                       } finally {
                         setPdfBusy(false);

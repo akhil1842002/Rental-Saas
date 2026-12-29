@@ -17,6 +17,84 @@ import { indianPhoneOptional, indianPhoneRequired } from '../utils/validators.js
 
 const OTP_COOLDOWN_SEC = 30;
 const OTP_HOURLY_LIMIT = 6;
+const OTP_MAX_ATTEMPTS = 5;
+const otpAttemptsMap = new Map();
+
+function timingSafeHexEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function recordOtpFailure(otpId, expiresAt) {
+  const key = String(otpId);
+  const now = Date.now();
+  if (otpAttemptsMap.size > 10000) {
+    for (const [k, v] of otpAttemptsMap.entries()) {
+      if (v.expiresAt < now) otpAttemptsMap.delete(k);
+    }
+  }
+  const prev = otpAttemptsMap.get(key);
+  const count = (prev && prev.expiresAt >= now ? prev.count : 0) + 1;
+  otpAttemptsMap.set(key, { count, expiresAt: new Date(expiresAt).getTime() });
+  return count;
+}
+
+function clearOtpAttempts(otpId) {
+  otpAttemptsMap.delete(String(otpId));
+}
+
+async function verifyRazorpayPayment({
+  orderId,
+  paymentId,
+  signature,
+  expectedAmountPaise,
+  rzpKey,
+  rzpSecret,
+}) {
+  if (!orderId || !paymentId || !signature) {
+    throw new AppError('Razorpay payment verification required', 400, 'PAYMENT_VERIFICATION_REQUIRED');
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', rzpSecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+  if (!timingSafeHexEqual(expectedSig, signature)) {
+    throw new AppError('Invalid Razorpay payment signature', 400, 'INVALID_PAYMENT_SIGNATURE');
+  }
+  const existingPay = await SubscriptionPayment.findOne({
+    razorpayPaymentId: paymentId,
+    transactionType: 'payment',
+  });
+  if (existingPay) {
+    throw new AppError('This payment has already been redeemed', 409, 'PAYMENT_ALREADY_USED');
+  }
+  if (rzpKey && process.env.NODE_ENV !== 'test') {
+    const auth = Buffer.from(`${rzpKey}:${rzpSecret}`).toString('base64');
+    let payRes;
+    try {
+      payRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+        method: 'GET',
+        headers: { Authorization: `Basic ${auth}` },
+      });
+    } catch {
+      throw new AppError('Could not verify payment with Razorpay', 502, 'PAYMENT_FETCH_FAILED');
+    }
+    if (!payRes.ok) {
+      throw new AppError('Could not verify payment with Razorpay', 400, 'PAYMENT_VERIFICATION_FAILED');
+    }
+    const payData = await payRes.json();
+    const status = String(payData?.status || '').toLowerCase();
+    if (
+      String(payData?.order_id || '') !== String(orderId) ||
+      Number(payData?.amount) !== Number(expectedAmountPaise) ||
+      String(payData?.currency || '').toUpperCase() !== 'INR' ||
+      !['captured', 'authorized'].includes(status)
+    ) {
+      throw new AppError('Razorpay payment details do not match this order', 400, 'PAYMENT_MISMATCH');
+    }
+  }
+}
 
 async function enforceOtpRateLimit(phone) {
   const cleanDigits = String(phone || '').replace(/\D/g, '');
@@ -77,7 +155,7 @@ const registerSchema = z.object({
   pinCode: z.string().default(''),
   planId: z.string().optional(),
   billingCycle: z.enum(['monthly', 'annual', 'trial']).optional(),
-  useFreeTrial: z.boolean().default(true),
+  useFreeTrial: z.boolean().default(false),
   isWhatsappNumber: z.boolean().default(true),
   otp: z.string().optional(),
   razorpayOrderId: z.string().optional().default(''),
@@ -114,6 +192,9 @@ async function verifyGoogleIdToken(idToken) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  if (configuredAudiences.length === 0 && process.env.NODE_ENV === 'production') {
+    throw new AppError('Google sign-in is not configured on the server', 503, 'SERVICE_UNAVAILABLE');
+  }
   if (configuredAudiences.length > 0 && !configuredAudiences.includes(String(data.aud || ''))) {
     throw new AppError('Google token does not match this app', 401, 'GOOGLE_AUDIENCE_MISMATCH');
   }
@@ -135,16 +216,34 @@ export async function authRoutes(app) {
       planId: z.string(),
       billingCycle: z.enum(['monthly', 'annual', 'trial']).default('monthly'),
       phone: indianPhoneOptional,
+      email: z.string().email().optional().or(z.literal('')),
       otp: z.string().optional().default(''),
     });
     const body = schema.parse(req.body || {});
+    const cleanPhone = String(body.phone || '').trim();
+    if (cleanPhone) {
+      const existingPhone = await User.findOne({ phone: cleanPhone });
+      if (existingPhone) {
+        throw new AppError('Phone number is already registered', 409, 'PHONE_EXISTS');
+      }
+    }
+    const cleanEmail = body.email ? body.email.trim().toLowerCase() : '';
+    if (cleanEmail) {
+      const existingEmail = await User.findOne({ email: cleanEmail });
+      if (existingEmail) {
+        throw new AppError('Email address is already registered. Please sign in.', 409, 'EMAIL_EXISTS');
+      }
+    }
     const plan = await SubscriptionPlan.findById(body.planId);
-    if (!plan) throw new AppError('Plan not found', 404, 'PLAN_NOT_FOUND');
+    if (!plan || plan.isActive === false) {
+      throw new AppError('Plan not found or inactive', 404, 'PLAN_NOT_FOUND');
+    }
 
-    const isTrial = plan.monthlyPricePaise === 0 || body.billingCycle === 'trial';
+    const isTrial = plan.monthlyPricePaise === 0;
+    const effectiveCycle = isTrial ? 'trial' : (body.billingCycle === 'annual' ? 'annual' : 'monthly');
     const amountPaise = isTrial
       ? 0
-      : body.billingCycle === 'annual'
+      : effectiveCycle === 'annual'
       ? plan.annualPricePaise
       : plan.monthlyPricePaise;
 
@@ -155,7 +254,7 @@ export async function authRoutes(app) {
         amountPaise: 0,
         currency: 'INR',
         planName: plan.name,
-        billingCycle: body.billingCycle,
+        billingCycle: effectiveCycle,
       };
     }
 
@@ -186,8 +285,12 @@ export async function authRoutes(app) {
         amountPaise: order.amount,
         currency: order.currency || 'INR',
         planName: plan.name,
-        billingCycle: body.billingCycle,
+        billingCycle: effectiveCycle,
       };
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      throw new AppError('Payment gateway is not configured', 503, 'SERVICE_UNAVAILABLE');
     }
 
     return {
@@ -197,7 +300,7 @@ export async function authRoutes(app) {
       amountPaise,
       currency: 'INR',
       planName: plan.name,
-      billingCycle: body.billingCycle,
+      billingCycle: effectiveCycle,
     };
   });
 
@@ -232,6 +335,56 @@ export async function authRoutes(app) {
     }
     if (!googleProfile && (!body.password || body.password.length < 6)) {
       throw new AppError('Password must be at least 6 characters', 400, 'PASSWORD_REQUIRED');
+    }
+
+    // Resolve plan and verify payment BEFORE creating User / Business / Subscription
+    const selectedPlan = body.planId
+      ? await SubscriptionPlan.findById(body.planId)
+      : await SubscriptionPlan.findOne({ slug: 'starter' });
+    if (body.planId && (!selectedPlan || selectedPlan.isActive === false)) {
+      throw new AppError('Plan not found or inactive', 404, 'PLAN_NOT_FOUND');
+    }
+    if (selectedPlan && selectedPlan.isActive === false) {
+      throw new AppError('Selected plan is inactive', 400, 'PLAN_INACTIVE');
+    }
+
+    let planOrder = null;
+    if (selectedPlan) {
+      const isTrial = selectedPlan.monthlyPricePaise === 0;
+      const cycle = isTrial ? 'trial' : (body.billingCycle === 'annual' ? 'annual' : 'monthly');
+      const amountPaise = isTrial
+        ? 0
+        : cycle === 'annual'
+        ? selectedPlan.annualPricePaise
+        : selectedPlan.monthlyPricePaise;
+      const rzpKey = process.env.RAZORPAY_KEY_ID || '';
+      const rzpSecret = process.env.RAZORPAY_KEY_SECRET || '';
+
+      if (amountPaise > 0) {
+        if (process.env.NODE_ENV === 'production' && (!rzpKey || !rzpSecret)) {
+          throw new AppError('Payment gateway is not configured', 503, 'SERVICE_UNAVAILABLE');
+        }
+        if (rzpSecret) {
+          await verifyRazorpayPayment({
+            orderId: body.razorpayOrderId,
+            paymentId: body.razorpayPaymentId,
+            signature: body.razorpaySignature,
+            expectedAmountPaise: amountPaise,
+            rzpKey,
+            rzpSecret,
+          });
+        } else if (body.razorpayPaymentId) {
+          const existingPay = await SubscriptionPayment.findOne({
+            razorpayPaymentId: body.razorpayPaymentId,
+            transactionType: 'payment',
+          });
+          if (existingPay) {
+            throw new AppError('This payment has already been redeemed', 409, 'PAYMENT_ALREADY_USED');
+          }
+        }
+      }
+
+      planOrder = { isTrial, cycle, amountPaise, rzpSecret };
     }
 
     const rawPassword =
@@ -270,34 +423,10 @@ export async function authRoutes(app) {
       status: 'active',
     });
 
-    const selectedPlan = body.planId
-      ? await SubscriptionPlan.findById(body.planId)
-      : await SubscriptionPlan.findOne({ slug: 'starter' });
-    if (selectedPlan) {
+    if (selectedPlan && planOrder) {
+      const { isTrial, cycle, amountPaise, rzpSecret } = planOrder;
       const now = new Date();
       const renewal = new Date(now);
-      const isTrial = selectedPlan.monthlyPricePaise === 0 || body.useFreeTrial === true || body.billingCycle === 'trial';
-      const cycle = isTrial ? 'trial' : (body.billingCycle === 'annual' ? 'annual' : 'monthly');
-      const amountPaise = isTrial
-        ? 0
-        : cycle === 'annual'
-        ? selectedPlan.annualPricePaise
-        : selectedPlan.monthlyPricePaise;
-
-      const rzpSecret = process.env.RAZORPAY_KEY_SECRET || '';
-      if (amountPaise > 0 && rzpSecret) {
-        if (!body.razorpayOrderId || !body.razorpayPaymentId || !body.razorpaySignature) {
-          throw new AppError('Razorpay payment verification required', 400, 'PAYMENT_VERIFICATION_REQUIRED');
-        }
-        const expectedSig = crypto
-          .createHmac('sha256', rzpSecret)
-          .update(`${body.razorpayOrderId}|${body.razorpayPaymentId}`)
-          .digest('hex');
-        if (expectedSig !== body.razorpaySignature) {
-          throw new AppError('Invalid Razorpay payment signature', 400, 'INVALID_PAYMENT_SIGNATURE');
-        }
-      }
-
       renewal.setDate(renewal.getDate() + (isTrial ? selectedPlan.trialDays || 14 : cycle === 'annual' ? 365 : 30));
       const sub = await Subscription.create({
         businessId: business._id,
@@ -326,7 +455,8 @@ export async function authRoutes(app) {
           method: body.paymentMethod || 'upi',
           gateway: rzpSecret ? 'razorpay_live' : 'razorpay_demo',
           razorpayOrderId: body.razorpayOrderId || '',
-          razorpayPaymentId: body.razorpayPaymentId || `pay_demo_${Date.now()}`,
+          razorpayPaymentId:
+            body.razorpayPaymentId || `pay_demo_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
           razorpaySignature: body.razorpaySignature || '',
           status: 'succeeded',
           notes: `Subscribed to ${selectedPlan.name} (${cycle}) on registration`,
@@ -526,7 +656,7 @@ export async function authRoutes(app) {
 
     await enforceOtpRateLimit(phone);
 
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    const otp = String(crypto.randomInt(100000, 1000000));
     const codeHash = await bcrypt.hash(otp, 8);
     await OtpCode.deleteMany({ phone, purpose: body.purpose });
     await OtpCode.create({
@@ -589,8 +719,15 @@ export async function authRoutes(app) {
     }
     const valid = await bcrypt.compare(body.otp.trim(), otpRec.codeHash);
     if (!valid) {
+      const attempts = recordOtpFailure(otpRec._id, otpRec.expiresAt);
+      if (attempts >= OTP_MAX_ATTEMPTS) {
+        clearOtpAttempts(otpRec._id);
+        await OtpCode.deleteMany({ phone, purpose: 'login' });
+        throw new AppError('Too many invalid OTP attempts. Please request a new OTP.', 429, 'OTP_MAX_ATTEMPTS');
+      }
       throw new AppError('Invalid OTP code', 400, 'INVALID_OTP');
     }
+    clearOtpAttempts(otpRec._id);
     await OtpCode.deleteMany({ phone, purpose: 'login' });
 
     const memberships = await BusinessMember.find({ userId: user._id, status: 'active' })
@@ -602,6 +739,17 @@ export async function authRoutes(app) {
       !memberships.some((m) => m.canLogin !== false)
     ) {
       throw new AppError('App login is disabled for this staff member', 403, 'LOGIN_DISABLED');
+    }
+    if (
+      ['business_owner', 'business_employee'].includes(user.userType) &&
+      memberships.length > 0 &&
+      memberships.every((m) => m.businessId?.status === 'suspended')
+    ) {
+      throw new AppError(
+        'Your business account has been suspended. Please contact support.',
+        403,
+        'BUSINESS_SUSPENDED'
+      );
     }
 
     user.lastLoginAt = new Date();
@@ -641,7 +789,7 @@ export async function authRoutes(app) {
   });
 
   app.patch('/users/me/language', { preHandler: requireAuth }, async (req) => {
-    const schema = z.object({ language: z.enum(['en', 'ta']) });
+    const schema = z.object({ language: z.enum(['en', 'ta', 'ml']) });
     const { language } = schema.parse(req.body);
     req.user.preferredLanguage = language;
     await req.user.save();
@@ -674,11 +822,12 @@ export async function authRoutes(app) {
     }
     await enforceOtpRateLimit(user.phone);
 
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    const otp = String(crypto.randomInt(100000, 1000000));
     const codeHash = await bcrypt.hash(otp, 8);
     user.resetOtp = {
       codeHash,
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      attempts: 0,
     };
     await user.save();
     // SMS-only OTP (Fast2SMS)
@@ -729,12 +878,25 @@ export async function authRoutes(app) {
     if (new Date(user.resetOtp.expiresAt) < new Date()) {
       throw new AppError('OTP has expired. Please request a new one.', 400, 'OTP_EXPIRED');
     }
+    if ((user.resetOtp.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+      user.resetOtp = { codeHash: '', expiresAt: null, attempts: 0 };
+      await user.save();
+      throw new AppError('Too many invalid OTP attempts. Please request a new OTP.', 429, 'OTP_MAX_ATTEMPTS');
+    }
     const valid = await bcrypt.compare(body.otp.trim(), user.resetOtp.codeHash);
     if (!valid) {
+      const nextAttempts = (user.resetOtp.attempts || 0) + 1;
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        user.resetOtp = { codeHash: '', expiresAt: null, attempts: 0 };
+        await user.save();
+        throw new AppError('Too many invalid OTP attempts. Please request a new OTP.', 429, 'OTP_MAX_ATTEMPTS');
+      }
+      user.resetOtp.attempts = nextAttempts;
+      await user.save();
       throw new AppError('Invalid OTP code', 400, 'INVALID_OTP');
     }
     user.passwordHash = await bcrypt.hash(body.newPassword, 10);
-    user.resetOtp = { codeHash: '', expiresAt: null };
+    user.resetOtp = { codeHash: '', expiresAt: null, attempts: 0 };
     await user.save();
     return { reset: true };
   });
@@ -756,7 +918,7 @@ export async function authRoutes(app) {
 
     await enforceOtpRateLimit(cleanPhone);
 
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    const otp = String(crypto.randomInt(100000, 1000000));
     const codeHash = await bcrypt.hash(otp, 8);
     await OtpCode.deleteMany({ phone: cleanPhone, purpose: 'phone_change' });
     await OtpCode.create({
@@ -811,8 +973,15 @@ export async function authRoutes(app) {
     }
     const valid = await bcrypt.compare(otp.trim(), otpRec.codeHash);
     if (!valid) {
+      const attempts = recordOtpFailure(otpRec._id, otpRec.expiresAt);
+      if (attempts >= OTP_MAX_ATTEMPTS) {
+        clearOtpAttempts(otpRec._id);
+        await OtpCode.deleteMany({ phone: cleanPhone, purpose: 'phone_change' });
+        throw new AppError('Too many invalid OTP attempts. Please request a new OTP.', 429, 'OTP_MAX_ATTEMPTS');
+      }
       throw new AppError('Invalid OTP code', 400, 'INVALID_OTP');
     }
+    clearOtpAttempts(otpRec._id);
 
     const existing = await User.findOne({ phone: cleanPhone, _id: { $ne: req.user._id } });
     if (existing) {

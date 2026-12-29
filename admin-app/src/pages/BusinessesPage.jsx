@@ -115,6 +115,7 @@ export function BusinessesPage() {
     categorySlug: '',
     subcategorySlug: '',
     branchId: '',
+    defaultUnit: 'day',
     attributes: {},
     customFields: [],
   });
@@ -246,6 +247,7 @@ export function BusinessesPage() {
       categorySlug: defaultCat,
       subcategorySlug: '',
       branchId: detailsData?.branches?.[0]?._id || '',
+      defaultUnit: 'day',
       attributes: {},
       customFields: [],
     });
@@ -259,18 +261,22 @@ export function BusinessesPage() {
     setEditingEquipId(eq._id);
     const attrs = { ...(eq.attributes || {}) };
     if (!attrs.equipmentName && eq.name) attrs.equipmentName = eq.name;
-    if (eq.rates?.dailyPaise > 0) attrs.dailyRate = formatPaiseInput(eq.rates.dailyPaise);
-    if (eq.rates?.hourlyPaise > 0) attrs.hourlyRate = formatPaiseInput(eq.rates.hourlyPaise);
-    if (eq.rates?.weeklyPaise > 0) attrs.weeklyRate = formatPaiseInput(eq.rates.weeklyPaise);
-    if (eq.rates?.monthlyPaise > 0) attrs.monthlyRate = formatPaiseInput(eq.rates.monthlyPaise);
-    if (eq.rates?.acrePaise > 0) attrs.perAcreRate = formatPaiseInput(eq.rates.acrePaise);
+    const applyRateAttr = (key, paise) => {
+      if (paise > 0) attrs[key] = formatPaiseInput(paise);
+      else delete attrs[key];
+    };
+    applyRateAttr('dailyRate', eq.rates?.dailyPaise);
+    applyRateAttr('hourlyRate', eq.rates?.hourlyPaise);
+    applyRateAttr('weeklyRate', eq.rates?.weeklyPaise);
+    applyRateAttr('monthlyRate', eq.rates?.monthlyPaise);
+    applyRateAttr('perAcreRate', eq.rates?.acrePaise);
+    applyRateAttr('quantityRate', eq.rates?.quantityPaise);
     if (eq.rates?.customPaise > 0) {
       attrs.customRate = formatPaiseInput(eq.rates.customPaise);
-    } else if (attrs.customRate === undefined || attrs.customRate === null || attrs.customRate === '') {
-      const customFallback = attrs.custom_rate ?? attrs.custom_rental_rate;
-      if (customFallback !== undefined && customFallback !== null && customFallback !== '') {
-        attrs.customRate = String(customFallback);
-      }
+    } else {
+      delete attrs.customRate;
+      delete attrs.custom_rate;
+      delete attrs.custom_rental_rate;
     }
     const catObj = categories.find((c) => c.slug === eq.categorySlug);
     const subObj = (catObj?.subcategories || []).find((s) => s.slug === eq.subcategorySlug);
@@ -306,12 +312,28 @@ export function BusinessesPage() {
       setEquipError('Please select a category.');
       return;
     }
+    const pendingLabel = newCustomField.label.trim();
+    const pendingValue = newCustomField.value.trim();
+    if ((pendingLabel && !pendingValue) || (!pendingLabel && pendingValue)) {
+      setEquipError('Please fill both Field Name and Value for the pending Custom Field (or clear it) before saving.');
+      return;
+    }
+    const payload =
+      pendingLabel && pendingValue
+        ? {
+            ...equipForm,
+            customFields: [
+              ...(equipForm.customFields || []),
+              { label: pendingLabel, value: pendingValue },
+            ],
+          }
+        : equipForm;
     setEquipSaving(true);
     try {
       if (editingEquipId) {
         await adminApi.patch(
           `/admin/businesses/${detailsData.business._id}/equipment/${editingEquipId}`,
-          equipForm
+          payload
         );
         await refreshDetails(detailsData.business._id);
         load();
@@ -322,13 +344,14 @@ export function BusinessesPage() {
         setOpenAddEquip(false);
         return;
       }
-      await adminApi.post(`/admin/businesses/${detailsData.business._id}/equipment`, equipForm);
+      await adminApi.post(`/admin/businesses/${detailsData.business._id}/equipment`, payload);
       await refreshDetails(detailsData.business._id);
       load();
       if (keepOpen) {
         setEquipForm((prev) => ({
           ...prev,
           subcategorySlug: '',
+          defaultUnit: 'day',
           attributes: {},
           customFields: [],
         }));
@@ -566,7 +589,7 @@ export function BusinessesPage() {
     setDetailsData(res.data);
   };
 
-  const load = () => {
+  const load = (silent = false) => {
     adminApi
       .get('/admin/businesses', {
         params: {
@@ -576,6 +599,7 @@ export function BusinessesPage() {
           category: categoryFilter,
           search,
         },
+        ...(silent ? { silent: true } : {}),
       })
       .then((res) => {
         setBusinesses(res.data.businesses || []);
@@ -585,9 +609,13 @@ export function BusinessesPage() {
   };
 
   useEffect(() => {
-    load();
-    const timer = setInterval(load, 15000);
-    const onFocus = () => load();
+    setSelected([]);
+  }, [page, rowsPerPage, statusFilter, categoryFilter, search]);
+
+  useEffect(() => {
+    load(false);
+    const timer = setInterval(() => load(true), 15000);
+    const onFocus = () => load(true);
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
@@ -725,10 +753,11 @@ export function BusinessesPage() {
                 sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 170 } }}
               >
                 <MenuItem value="all">All Categories</MenuItem>
-                <MenuItem value="construction-equipment">Construction</MenuItem>
-                <MenuItem value="tools-machinery">Tools & Machinery</MenuItem>
-                <MenuItem value="event-function">Event & Function</MenuItem>
-                <MenuItem value="agricultural-equipment">Agricultural</MenuItem>
+                {categories.map((c) => (
+                  <MenuItem key={c.slug} value={c.slug}>
+                    {c.name}{c.isActive === false ? ' (Disabled)' : ''}
+                  </MenuItem>
+                ))}
               </TextField>
             </Stack>
 
@@ -1408,9 +1437,11 @@ export function BusinessesPage() {
                           sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 140 } }}
                         >
                           <MenuItem value="all">All Status</MenuItem>
+                          <MenuItem value="quotation">Quotation</MenuItem>
                           <MenuItem value="confirmed">Confirmed</MenuItem>
                           <MenuItem value="dispatched">Dispatched</MenuItem>
                           <MenuItem value="active">Active</MenuItem>
+                          <MenuItem value="returned">Returned</MenuItem>
                           <MenuItem value="completed">Completed</MenuItem>
                           <MenuItem value="cancelled">Cancelled</MenuItem>
                         </TextField>
@@ -1906,6 +1937,7 @@ export function BusinessesPage() {
                                   })
                                 }
                               >
+                                {!attr.required && <MenuItem value="">None</MenuItem>}
                                 {attr.options.map((opt) => (
                                   <MenuItem key={opt} value={opt}>{opt}</MenuItem>
                                 ))}
@@ -1973,6 +2005,7 @@ export function BusinessesPage() {
                   sx={{ flexShrink: 0 }}
                   onClick={() => {
                     if (!newCustomField.label.trim() || !newCustomField.value.trim()) return;
+                    setEquipError('');
                     setEquipForm({
                       ...equipForm,
                       customFields: [
@@ -1986,6 +2019,9 @@ export function BusinessesPage() {
                   Add
                 </Button>
               </Stack>
+              <Typography variant="caption" color="text.secondary">
+                Click Add to append multiple fields. If both Field Name and Value are filled when you save, it will be included automatically.
+              </Typography>
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>

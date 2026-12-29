@@ -74,6 +74,7 @@ test('Razorpay webhook verifies raw body formatting, locks entitlements, and wri
   let capturedPayment = null;
 
   t.mock.method(SubscriptionPayment, 'findOne', async () => null);
+  t.mock.method(Subscription, 'findOne', async () => null);
   t.mock.method(SubscriptionPlan, 'findById', async () => ({
     _id: planId,
     name: 'Business',
@@ -283,6 +284,98 @@ test('Razorpay webhook updates existing pending refund on refund.processed', asy
   assert.equal(refundDoc.razorpayRefundId, 'rfnd_live_1');
   assert.equal(refundDoc.refundHistory.length, 1);
   assert.equal(saved, true);
+});
+
+test('Razorpay webhook handles duplicate key 11000, amount mismatch, and early renewal extension', async (t) => {
+  const app = await buildApp();
+  t.after(() => app.close());
+
+  const secret = 'whsec_extra_secret';
+  process.env.RAZORPAY_WEBHOOK_SECRET = secret;
+  t.after(() => {
+    delete process.env.RAZORPAY_WEBHOOK_SECRET;
+  });
+
+  const businessId = new mongoose.Types.ObjectId();
+  const planId = new mongoose.Types.ObjectId();
+  const subId = new mongoose.Types.ObjectId();
+  const futureRenewal = new Date(Date.now() + 10 * 86400000);
+  let capturedUpdate = null;
+
+  t.mock.method(SubscriptionPayment, 'findOne', async () => null);
+  t.mock.method(SubscriptionPlan, 'findById', async () => ({
+    _id: planId,
+    name: 'Starter',
+    monthlyPricePaise: 19900,
+    annualPricePaise: 199900,
+    limits: { maxEquipment: 10, maxAssets: 25, maxStaff: 1, maxBranches: 1 },
+  }));
+  t.mock.method(Subscription, 'findOne', async () => ({
+    _id: subId,
+    planId,
+    status: 'active',
+    renewalDate: futureRenewal,
+  }));
+  t.mock.method(Subscription, 'findOneAndUpdate', async (_f, upd) => {
+    capturedUpdate = upd;
+    return { _id: subId };
+  });
+  t.mock.method(SubscriptionPayment, 'create', async () => {
+    const err = new Error('dup');
+    err.code = 11000;
+    throw err;
+  });
+
+  const mismatchRaw = JSON.stringify({
+    event: 'payment.captured',
+    payload: {
+      payment: {
+        entity: {
+          id: 'pay_bad_amt',
+          order_id: 'order_1',
+          amount: 100,
+          method: 'upi',
+          notes: { businessId: String(businessId), planId: String(planId), billingCycle: 'monthly' },
+        },
+      },
+    },
+  });
+  const resMismatch = await app.inject({
+    method: 'POST',
+    url: '/api/v1/webhooks/razorpay',
+    headers: { 'content-type': 'application/json', 'x-razorpay-signature': signRaw(secret, mismatchRaw) },
+    payload: mismatchRaw,
+  });
+  assert.equal(resMismatch.statusCode, 200);
+  assert.equal(resMismatch.json().ignored, 'amount_mismatch');
+  assert.equal(capturedUpdate, null);
+
+  const dupRaw = JSON.stringify({
+    event: 'payment.captured',
+    payload: {
+      payment: {
+        entity: {
+          id: 'pay_race_dup',
+          order_id: 'order_2',
+          amount: 19900,
+          method: 'upi',
+          notes: { businessId: String(businessId), planId: String(planId), billingCycle: 'monthly' },
+        },
+      },
+    },
+  });
+  const resDup = await app.inject({
+    method: 'POST',
+    url: '/api/v1/webhooks/razorpay',
+    headers: { 'content-type': 'application/json', 'x-razorpay-signature': signRaw(secret, dupRaw) },
+    payload: dupRaw,
+  });
+  assert.equal(resDup.statusCode, 200);
+  assert.equal(resDup.json().duplicate, true);
+  assert.ok(
+    capturedUpdate.$set.renewalDate.getTime() >= futureRenewal.getTime() + 29 * 86400000,
+    'early renewal should extend from existing renewalDate'
+  );
 });
 
 

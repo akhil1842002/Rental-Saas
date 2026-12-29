@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -40,15 +41,27 @@ export function AdminDashboardPage() {
     { today: 'Today', week: 'Week', month: 'Month', year: 'This Year', all: 'All Time' }[period] || 'Today';
   const [chartMetric, setChartMetric] = useState('bookings'); // 'bookings' | 'revenue'
   const [statusConfirm, setStatusConfirm] = useState(null);
+  const [error, setError] = useState('');
+  const [actionLoading, setActionLoading] = useState(false);
 
-  const load = () => {
-    adminApi.get('/admin/dashboard', { params: { period } }).then((res) => setData(res.data));
+  const load = (silent = false) => {
+    adminApi
+      .get('/admin/dashboard', { params: { period }, ...(silent ? { silent: true } : {}) })
+      .then((res) => {
+        setError('');
+        setData(res.data);
+      })
+      .catch((err) => {
+        if (!silent) {
+          setError(err.response?.data?.error || err.message || 'Could not load dashboard');
+        }
+      });
   };
 
   useEffect(() => {
-    load();
-    const timer = setInterval(load, 15000);
-    const onFocus = () => load();
+    load(false);
+    const timer = setInterval(() => load(true), 15000);
+    const onFocus = () => load(true);
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
@@ -57,14 +70,47 @@ export function AdminDashboardPage() {
   }, [period]);
 
   const handleQuickStatus = async (id, status) => {
-    await adminApi.post(`/admin/businesses/${id}/status`, { status });
-    load();
+    setActionLoading(true);
+    try {
+      await adminApi.post(`/admin/businesses/${id}/status`, { status });
+      setError('');
+      load(false);
+      return true;
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || 'Could not update business status');
+      return false;
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const handleQuickExtend = async (subId) => {
-    await adminApi.patch(`/admin/subscriptions/${subId}`, { extendDays: 30, status: 'active' });
-    load();
+    setActionLoading(true);
+    try {
+      await adminApi.patch(`/admin/subscriptions/${subId}`, { extendDays: 30, status: 'active' });
+      setError('');
+      load(false);
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || 'Could not extend subscription');
+    } finally {
+      setActionLoading(false);
+    }
   };
+
+  if (!data && error) {
+    return (
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={() => { setError(''); load(false); }}>
+            Retry
+          </Button>
+        }
+      >
+        {error}
+      </Alert>
+    );
+  }
 
   if (!data) return <LinearProgress />;
 
@@ -182,6 +228,19 @@ export function AdminDashboardPage() {
 
   return (
     <Stack spacing={3}>
+      {error && (
+        <Alert
+          severity="error"
+          onClose={() => setError('')}
+          action={
+            <Button color="inherit" size="small" onClick={() => load(false)}>
+              Retry
+            </Button>
+          }
+        >
+          {error}
+        </Alert>
+      )}
       {/* Header & Quick Shortcuts */}
       <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'center' }} spacing={2}>
         <div>
@@ -472,7 +531,7 @@ export function AdminDashboardPage() {
                           {s.planId?.name} • Expires {new Date(s.renewalDate).toLocaleDateString('en-IN')}
                         </Typography>
                       </div>
-                      <Button size="small" variant="contained" onClick={() => handleQuickExtend(s._id)}>
+                      <Button size="small" variant="contained" disabled={actionLoading} onClick={() => handleQuickExtend(s._id)}>
                         +30 Days
                       </Button>
                     </Stack>
@@ -675,10 +734,11 @@ export function AdminDashboardPage() {
         message={statusConfirm?.message}
         confirmText={statusConfirm?.confirmText}
         variant={statusConfirm?.variant}
+        loading={actionLoading}
         onClose={() => setStatusConfirm(null)}
         onConfirm={async () => {
-          await handleQuickStatus(statusConfirm.id, statusConfirm.status);
-          setStatusConfirm(null);
+          const ok = await handleQuickStatus(statusConfirm.id, statusConfirm.status);
+          if (ok) setStatusConfirm(null);
         }}
       />
     </Stack>

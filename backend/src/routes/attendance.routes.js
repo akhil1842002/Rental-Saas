@@ -7,10 +7,24 @@ import { AppError } from '../utils/errors.js';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
 
+function isValidIsoDate(str) {
+  if (!DATE_RE.test(str)) return false;
+  const [y, m, d] = str.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function isValidYearMonth(str) {
+  if (!MONTH_RE.test(str)) return false;
+  const [, m] = str.split('-').map(Number);
+  return m >= 1 && m <= 12;
+}
+
 const markSchema = z.object({
   staffId: z.string().min(1),
   staffName: z.string().optional().default(''),
-  date: z.string().regex(DATE_RE, 'Use YYYY-MM-DD format'),
+  date: z.string().regex(DATE_RE, 'Use YYYY-MM-DD format').refine(isValidIsoDate, 'Invalid calendar date'),
   status: z.enum(['present', 'half_day', 'absent', 'off']),
   notes: z.string().max(300).optional().default(''),
 });
@@ -18,7 +32,7 @@ const markSchema = z.object({
 export async function attendanceRoutes(app) {
   app.get('/attendance', { preHandler: requireAnyPermission(['attendance.view', 'attendance.manage']) }, async (req) => {
     const date = String(req.query?.date || '').trim();
-    if (!DATE_RE.test(date)) {
+    if (!isValidIsoDate(date)) {
       throw new AppError('Invalid date format (use YYYY-MM-DD)', 400, 'INVALID_DATE');
     }
     const [records, members] = await Promise.all([
@@ -91,7 +105,7 @@ export async function attendanceRoutes(app) {
     const now = new Date();
     const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const month = String(req.query?.month || fallbackMonth).trim();
-    if (!MONTH_RE.test(month)) {
+    if (!isValidYearMonth(month)) {
       throw new AppError('Invalid month format (use YYYY-MM)', 400, 'INVALID_MONTH');
     }
 

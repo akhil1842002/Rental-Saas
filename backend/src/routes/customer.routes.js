@@ -7,6 +7,10 @@ import { AppError, assertFound } from '../utils/errors.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 import { indianPhoneOptional } from '../utils/validators.js';
 
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 const customerSchema = z.object({
   name: z.string().min(2),
   phone: indianPhoneOptional,
@@ -31,9 +35,10 @@ export async function customerRoutes(app) {
       filter.outstandingPaise = { $gt: 0 };
     }
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } },
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { phone: { $regex: safeSearch, $options: 'i' } },
       ];
     }
     const baseQuery = Customer.find(filter).sort({ createdAt: -1 });
@@ -97,9 +102,10 @@ export async function customerRoutes(app) {
       filter['pricing.balancePaise'] = { $gt: 0 };
     }
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { bookingNumber: { $regex: search, $options: 'i' } },
-        { 'items.equipmentName': { $regex: search, $options: 'i' } },
+        { bookingNumber: { $regex: safeSearch, $options: 'i' } },
+        { 'items.equipmentName': { $regex: safeSearch, $options: 'i' } },
       ];
     }
 
@@ -190,8 +196,14 @@ export async function customerRoutes(app) {
       status: { $in: ['confirmed', 'dispatched', 'active'] },
     });
     if (activeCount > 0) {
-      const { AppError } = await import('../utils/errors.js');
       throw new AppError('Cannot delete customer with active or confirmed bookings', 400, 'CUSTOMER_HAS_ACTIVE_BOOKINGS');
+    }
+    if ((customer.outstandingPaise || 0) > 0) {
+      throw new AppError(
+        'Cannot delete customer with an unpaid balance. Collect or adjust the balance first.',
+        400,
+        'CUSTOMER_HAS_OUTSTANDING_BALANCE'
+      );
     }
     await Customer.deleteOne({ _id: customer._id, businessId: req.businessId });
     return { deleted: true };

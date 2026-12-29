@@ -59,11 +59,28 @@ const toYmd = (value) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-const computeEndDate = (startYmd, cycle) => {
+const isFreePlan = (plan) =>
+  !!plan && (plan.monthlyPricePaise || 0) === 0 && (plan.annualPricePaise || 0) === 0;
+
+const computeEndDate = (startYmd, cycle, trialDays = 14) => {
   const base = startYmd ? new Date(`${startYmd}T12:00:00`) : new Date();
-  if (cycle === 'annual') base.setFullYear(base.getFullYear() + 1);
-  else if (cycle === 'trial') base.setDate(base.getDate() + 14);
-  else base.setMonth(base.getMonth() + 1);
+  if (Number.isNaN(base.getTime())) return '';
+  if (cycle === 'annual') {
+    const targetDay = base.getDate();
+    base.setDate(1);
+    base.setFullYear(base.getFullYear() + 1);
+    const lastDay = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
+    base.setDate(Math.min(targetDay, lastDay));
+  } else if (cycle === 'trial') {
+    const days = Math.max(1, Number(trialDays) || 14);
+    base.setDate(base.getDate() + days);
+  } else {
+    const targetDay = base.getDate();
+    base.setDate(1);
+    base.setMonth(base.getMonth() + 1);
+    const lastDay = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
+    base.setDate(Math.min(targetDay, lastDay));
+  }
   return toYmd(base);
 };
 
@@ -150,20 +167,21 @@ export function SubscriptionsPage() {
   const openAddManualPayment = () => {
     const defPlan = plans.find((p) => p.monthlyPricePaise > 0) || plans[0];
     const today = toYmd();
+    const defCycle = isFreePlan(defPlan) ? 'trial' : 'monthly';
     setManualMode('payment');
     setManualSubId(null);
     setManualBusinessOption(null);
-    prevUpdateStatusRef.current = 'active';
+    prevUpdateStatusRef.current = defCycle === 'trial' ? 'trialing' : 'active';
     setManualErr('');
     setManualForm({
       businessId: businesses[0]?._id || '',
       planId: defPlan?._id || '',
-      billingCycle: 'monthly',
-      status: 'active',
+      billingCycle: defCycle,
+      status: defCycle === 'trial' ? 'trialing' : 'active',
       startDate: today,
-      renewalDate: computeEndDate(today, 'monthly'),
+      renewalDate: computeEndDate(today, defCycle, defPlan?.trialDays || 14),
       paidDate: today,
-      amountRupees: defPlan ? formatPaiseInput(defPlan.monthlyPricePaise || 0) : '',
+      amountRupees: defCycle === 'trial' ? '0' : defPlan ? formatPaiseInput(defPlan.monthlyPricePaise || 0) : '',
       method: 'upi',
       referenceNumber: '',
       notes: '',
@@ -174,9 +192,11 @@ export function SubscriptionsPage() {
   const openManageSub = (sub) => {
     const today = toYmd();
     const startStr = sub.startDate ? toYmd(sub.startDate) : today;
-    const endStr = sub.renewalDate ? toYmd(sub.renewalDate) : computeEndDate(startStr, sub.billingCycle || 'monthly');
     const pObj = plans.find((p) => p._id === (sub.planId?._id || sub.planId));
     const cycle = sub.billingCycle || 'monthly';
+    const endStr = sub.renewalDate
+      ? toYmd(sub.renewalDate)
+      : computeEndDate(startStr, cycle, pObj?.trialDays || 14);
     const hasSubAmount = sub.amountPaise !== undefined && sub.amountPaise !== null && Number(sub.amountPaise) >= 0;
     const defAmtPaise = hasSubAmount
       ? Number(sub.amountPaise)
@@ -274,10 +294,11 @@ export function SubscriptionsPage() {
     }
   };
 
-  const loadSubscriptions = () => {
+  const loadSubscriptions = (silent = false) => {
     adminApi
       .get('/admin/subscriptions', {
         params: { page: page + 1, limit: rowsPerPage, status: statusFilter },
+        ...(silent ? { silent: true } : {}),
       })
       .then((res) => {
         setSubscriptions(res.data.subscriptions || []);
@@ -285,10 +306,11 @@ export function SubscriptionsPage() {
       });
   };
 
-  const loadRefunds = () => {
+  const loadRefunds = (silent = false) => {
     adminApi
       .get('/admin/refunds', {
         params: { page: refundPage + 1, limit: refundRowsPerPage },
+        ...(silent ? { silent: true } : {}),
       })
       .then((res) => {
         setRefunds(res.data.refunds || []);
@@ -297,26 +319,26 @@ export function SubscriptionsPage() {
   };
 
   const loadAll = () => {
-    loadSubscriptions();
-    loadRefunds();
+    loadSubscriptions(false);
+    loadRefunds(false);
   };
 
   useEffect(() => {
-    loadSubscriptions();
+    loadSubscriptions(false);
   }, [page, rowsPerPage, statusFilter]);
 
   useEffect(() => {
-    loadRefunds();
+    loadRefunds(false);
   }, [refundPage, refundRowsPerPage]);
 
   useEffect(() => {
     const timer = setInterval(() => {
-      loadSubscriptions();
-      loadRefunds();
+      loadSubscriptions(true);
+      loadRefunds(true);
     }, 15000);
     const onFocus = () => {
-      loadSubscriptions();
-      loadRefunds();
+      loadSubscriptions(true);
+      loadRefunds(true);
     };
     window.addEventListener('focus', onFocus);
     return () => {
@@ -461,8 +483,8 @@ export function SubscriptionsPage() {
                         r.businessId?.name || '',
                         r.businessId?.phone || '',
                         r.planName || 'Plan',
-                        Math.round((r.amountPaise || 0) / 100),
-                        r.notes || '',
+                        ((r.amountPaise || 0) / 100).toFixed(2),
+                        r.adminReason || r.notes || '',
                         formatDateTime(r.createdAt),
                         r.status,
                       ])
@@ -531,7 +553,7 @@ export function SubscriptionsPage() {
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">
-                        {new Date(s.renewalDate).toLocaleDateString('en-IN')}
+                        {s.renewalDate ? new Date(s.renewalDate).toLocaleDateString('en-IN') : '-'}
                       </Typography>
                       <Typography variant="caption" color="text.secondary">
                         Updated: {formatDateTime(s.updatedAt || s.createdAt)}
@@ -818,16 +840,23 @@ export function SubscriptionsPage() {
                     value={manualForm.planId}
                     onChange={(e) => {
                       const pObj = plans.find((x) => x._id === e.target.value);
+                      const free = isFreePlan(pObj);
+                      const nextCycle = free ? 'trial' : manualForm.billingCycle;
                       const amtPaise =
-                        manualForm.billingCycle === 'annual'
+                        nextCycle === 'annual'
                           ? pObj?.annualPricePaise || 0
-                          : manualForm.billingCycle === 'trial'
+                          : nextCycle === 'trial'
                             ? 0
                             : pObj?.monthlyPricePaise || 0;
                       setManualErr('');
                       setManualForm((p) => ({
                         ...p,
                         planId: e.target.value,
+                        billingCycle: nextCycle,
+                        ...(free && manualMode === 'payment' ? { status: 'trialing' } : {}),
+                        renewalDate: p.startDate
+                          ? computeEndDate(p.startDate, nextCycle, pObj?.trialDays || 14)
+                          : p.renewalDate,
                         amountRupees: formatPaiseInput(amtPaise),
                       }));
                     }}
@@ -863,7 +892,9 @@ export function SubscriptionsPage() {
                         ...(manualMode === 'payment'
                           ? { status: cyc === 'trial' ? 'trialing' : 'active' }
                           : {}),
-                        renewalDate: p.startDate ? computeEndDate(p.startDate, cyc) : p.renewalDate,
+                        renewalDate: p.startDate
+                          ? computeEndDate(p.startDate, cyc, pObj?.trialDays || 14)
+                          : p.renewalDate,
                         amountRupees: formatPaiseInput(amtPaise),
                       }));
                     }}
@@ -887,11 +918,14 @@ export function SubscriptionsPage() {
                     value={manualForm.startDate}
                     onChange={(e) => {
                       const nextStart = e.target.value;
+                      const pObj = plans.find((x) => x._id === manualForm.planId);
                       setManualErr('');
                       setManualForm((p) => ({
                         ...p,
                         startDate: nextStart,
-                        renewalDate: nextStart ? computeEndDate(nextStart, p.billingCycle) : p.renewalDate,
+                        renewalDate: nextStart
+                          ? computeEndDate(nextStart, p.billingCycle, pObj?.trialDays || 14)
+                          : p.renewalDate,
                       }));
                     }}
                   />

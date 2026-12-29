@@ -28,6 +28,7 @@ import {
 import { Add as AddIcon, Delete as DeleteIcon, Download as DownloadIcon, Edit as EditIcon } from '@mui/icons-material';
 import { adminApi } from '../api/client.js';
 import { exportToCsv } from '../utils/csvExport.js';
+import { ConfirmDeleteDialog } from '../components/ConfirmDeleteDialog.jsx';
 import { StatusPill } from '../components/StatusControls.jsx';
 
 const formatINR = (paise = 0) =>
@@ -75,9 +76,12 @@ export function SubscriptionReportsPage() {
   const [tab, setTab] = useState(0);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [reportError, setReportError] = useState('');
   const [expOpen, setExpOpen] = useState(false);
   const [expSaving, setExpSaving] = useState(false);
   const [expError, setExpError] = useState('');
+  const [expDeleteTarget, setExpDeleteTarget] = useState(null);
+  const [expDeleting, setExpDeleting] = useState(false);
   const [expForm, setExpForm] = useState({
     _id: null,
     category: 'server_hosting',
@@ -98,12 +102,15 @@ export function SubscriptionReportsPage() {
 
   const loadReport = useCallback(async () => {
     setLoading(true);
+    setReportError('');
     try {
       const params = { period, status };
       if (fromDate) params.fromDate = fromDate;
       if (toDate) params.toDate = toDate;
       const res = await adminApi.get('/admin/reports/subscriptions', { params });
       setReport(res.data);
+    } catch (err) {
+      setReportError(err.response?.data?.error || err.message || 'Could not load subscription report.');
     } finally {
       setLoading(false);
     }
@@ -179,14 +186,27 @@ export function SubscriptionReportsPage() {
     }
   };
 
-  const handleDeleteExpense = async (id) => {
-    await adminApi.delete(`/admin/platform-expenses/${id}`);
-    await loadReport();
+  const handleDeleteExpense = async () => {
+    if (!expDeleteTarget || expDeleting) return;
+    setExpDeleting(true);
+    try {
+      await adminApi.delete(`/admin/platform-expenses/${expDeleteTarget._id}`);
+      setExpDeleteTarget(null);
+      await loadReport();
+    } catch (err) {
+      setReportError(err.response?.data?.error || 'Could not delete platform cost.');
+    } finally {
+      setExpDeleting(false);
+    }
   };
 
   const handleMarkBillPaid = async (id) => {
-    await adminApi.post(`/admin/platform-expenses/${id}/mark-paid`);
-    await loadReport();
+    try {
+      await adminApi.post(`/admin/platform-expenses/${id}/mark-paid`);
+      await loadReport();
+    } catch (err) {
+      setReportError(err.response?.data?.error || 'Could not mark bill as paid.');
+    }
   };
   const payments = report?.payments || [];
   const subscriptions = report?.subscriptions || [];
@@ -224,6 +244,21 @@ export function SubscriptionReportsPage() {
           Export Transactions CSV
         </Button>
       </Stack>
+
+      {reportError && (
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          onClose={() => setReportError('')}
+          action={
+            <Button color="inherit" size="small" onClick={loadReport}>
+              Retry
+            </Button>
+          }
+        >
+          {reportError}
+        </Alert>
+      )}
 
       <Card sx={{ mb: 3 }}>
         <CardContent>
@@ -293,7 +328,7 @@ export function SubscriptionReportsPage() {
                 { value: 'active', label: 'Active' },
                 { value: 'trialing', label: 'Trialing' },
                 { value: 'expired', label: 'Expired' },
-                { value: 'past_due', label: 'Past Due' },
+                { value: 'expiring', label: 'Expiring' },
                 { value: 'cancelled', label: 'Cancelled' },
                 { value: 'suspended', label: 'Suspended' },
               ].map((opt) => (
@@ -660,7 +695,7 @@ export function SubscriptionReportsPage() {
                             >
                               <EditIcon fontSize="small" />
                             </IconButton>
-                            <IconButton size="small" color="error" onClick={() => handleDeleteExpense(ex._id)}>
+                            <IconButton size="small" color="error" onClick={() => setExpDeleteTarget(ex)}>
                               <DeleteIcon fontSize="small" />
                             </IconButton>
                           </TableCell>
@@ -773,6 +808,15 @@ export function SubscriptionReportsPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      <ConfirmDeleteDialog
+        open={!!expDeleteTarget}
+        title="Delete Platform Cost"
+        message={`Delete "${expDeleteTarget?.title}" (${formatINR(expDeleteTarget?.amountPaise)})?`}
+        loading={expDeleting}
+        onClose={() => setExpDeleteTarget(null)}
+        onConfirm={handleDeleteExpense}
+      />
     </Box>
   );
 }

@@ -330,7 +330,7 @@ export function LoginScreen() {
         setRegRzpOrder(null);
       } catch (err) {
         const { cancelled, message } = formatRazorpayError(err);
-        if (!cancelled) console.error('[Razorpay]', err);
+        if (!cancelled && __DEV__) console.error('[Razorpay]', err);
         showAlert({
           title: cancelled ? 'Payment Cancelled' : 'Payment / Registration Failed',
           message,
@@ -519,16 +519,18 @@ export function LoginScreen() {
                 </Text>
               </View>
 
-              <TouchableOpacity
-                style={styles.demoBtn}
-                onPress={() => {
-                  setErrors({});
-                  setPhone('9876543210');
-                  setPassword('Owner@123');
-                }}
-              >
-                <Text style={styles.demoText}>Use Demo Owner (9876543210 / Owner@123)</Text>
-              </TouchableOpacity>
+              {__DEV__ && (
+                <TouchableOpacity
+                  style={styles.demoBtn}
+                  onPress={() => {
+                    setErrors({});
+                    setPhone('9876543210');
+                    setPassword('Owner@123');
+                  }}
+                >
+                  <Text style={styles.demoText}>Use Demo Owner (9876543210 / Owner@123)</Text>
+                </TouchableOpacity>
+              )}
             </>
           ) : (
             <>
@@ -631,7 +633,7 @@ export function LoginScreen() {
                 style={[styles.input, errors.phone && styles.inputError]}
                 placeholder="10-digit mobile number"
                 keyboardType="phone-pad"
-                maxLength={10}
+                maxLength={14}
                 value={reg.phone}
                 onChangeText={(v) => {
                   const nextPhone = sanitizeIndianPhone(v);

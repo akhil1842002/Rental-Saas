@@ -73,7 +73,10 @@ function buildBookingInvoiceLines(booking, businessName = 'RentFlow Rental', bol
     '',
     itemsText,
     ...(p.deliveryChargePaise > 0 ? [`+ Delivery: ${formatINR(p.deliveryChargePaise)}`] : []),
+    ...(p.operatorChargePaise > 0 ? [`+ Operator: ${formatINR(p.operatorChargePaise)}`] : []),
     ...extraLines,
+    ...(booking.returnInfo?.damageChargePaise > 0 ? [`+ Damage: ${formatINR(booking.returnInfo.damageChargePaise)}`] : []),
+    ...(booking.returnInfo?.lateFeePaise > 0 ? [`+ Late Fee: ${formatINR(booking.returnInfo.lateFeePaise)}`] : []),
     ...(p.discountPaise > 0 ? [`Discount: -${formatINR(p.discountPaise)}`] : []),
     ...(p.taxPaise > 0 ? [`GST/Tax: ${formatINR(p.taxPaise)}`] : []),
     '',
@@ -90,7 +93,7 @@ export function shareBookingOnWhatsApp(booking, businessName = 'RentFlow Rental'
   const url = fullPhone
     ? `https://wa.me/${fullPhone}?text=${encodeURIComponent(lines.join('\n'))}`
     : `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
-  Linking.openURL(url);
+  Linking.openURL(url).catch(() => {});
 }
 
 export function shareBookingBySms(booking, businessName = 'RentFlow Rental') {
@@ -100,6 +103,6 @@ export function shareBookingBySms(booking, businessName = 'RentFlow Rental') {
   const url = fullPhone
     ? `sms:${fullPhone}?body=${encodeURIComponent(body)}`
     : `sms:?body=${encodeURIComponent(body)}`;
-  Linking.openURL(url);
+  Linking.openURL(url).catch(() => {});
 }
 

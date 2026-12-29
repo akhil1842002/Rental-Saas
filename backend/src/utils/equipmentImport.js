@@ -162,6 +162,7 @@ export async function bulkImportEquipment({
 
   const branches = await Branch.find({ businessId }).select('_id name');
   const branchByName = new Map(branches.map((b) => [b.name.trim().toLowerCase(), b._id]));
+  const branchById = new Map(branches.map((b) => [String(b._id), b._id]));
 
   const created = [];
   const errors = [];
@@ -183,8 +184,15 @@ export async function bulkImportEquipment({
       }
 
       const attributes = {};
-      let branchId = raw.branchId || null;
-      const subcategorySlug = rowSubSlug;
+      let branchId = null;
+      if (raw.branchId) {
+        const validBranch = branchById.get(String(raw.branchId));
+        if (!validBranch) {
+          throw new Error('Branch not found for this business');
+        }
+        branchId = validBranch;
+      }
+      let subcategorySlug = rowSubSlug;
 
       for (const [col, val] of Object.entries(raw)) {
         const lower = col.trim().toLowerCase();

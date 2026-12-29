@@ -587,6 +587,14 @@ export function EquipmentScreen({ refreshKey }) {
 
   const handleToggleAssetStatus = (asset) => {
     if (!['available', 'inactive', 'maintenance'].includes(asset.status)) return;
+    if (asset.status === 'maintenance') {
+      showAlert({
+        title: 'Under Maintenance',
+        message: 'This unit is in maintenance. Go to More → Maintenance to complete or close the open maintenance record.',
+        type: 'info',
+      });
+      return;
+    }
     const nextStatus = asset.status === 'available' ? 'inactive' : 'available';
     showConfirm({
       title: nextStatus === 'inactive' ? 'Mark Inactive' : 'Mark Available',
@@ -1965,9 +1973,17 @@ export function EquipmentScreen({ refreshKey }) {
                           confirmText: 'Delete',
                           danger: true,
                           onConfirm: async () => {
-                            await api.delete(`/equipment/${item._id}`);
-                            setSessionAdded((prev) => prev.filter((x) => x._id !== item._id));
-                            load();
+                            try {
+                              await api.delete(`/equipment/${item._id}`);
+                              setSessionAdded((prev) => prev.filter((x) => x._id !== item._id));
+                              load();
+                            } catch (err) {
+                              showAlert({
+                                title: 'Cannot Delete',
+                                message: err.response?.data?.error || 'Could not delete equipment',
+                                type: 'error',
+                              });
+                            }
                           },
                         });
                       }}

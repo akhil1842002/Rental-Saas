@@ -306,7 +306,7 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
       purpose,
       provider: 'demo',
       status: 'sent',
-      estimatedCostPaise: waCostPaise,
+      estimatedCostPaise: 0,
     });
     return { liveSent: false, provider: 'demo', actualChannel: 'whatsapp', fallbackUsed: false };
   }
@@ -320,7 +320,7 @@ export async function sendOtpMessage({ phone, otp, channel = 'whatsapp', purpose
     purpose,
     provider: 'demo',
     status: 'sent',
-    estimatedCostPaise: smsCostPaise,
+    estimatedCostPaise: 0,
   });
   return { liveSent: false, provider: 'demo', actualChannel: 'sms', fallbackUsed: false };
 }

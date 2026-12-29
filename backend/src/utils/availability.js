@@ -18,6 +18,9 @@ export async function checkAvailability({
   if (!equipment) {
     throw new AppError('Equipment not found', 404, 'EQUIPMENT_NOT_FOUND');
   }
+  if (equipment.status === 'archived') {
+    throw new AppError(`${equipment.name} is archived and cannot be booked`, 409, 'EQUIPMENT_ARCHIVED');
+  }
 
   const start = new Date(startDate);
   const end = new Date(endDate);
@@ -47,10 +50,17 @@ export async function checkAvailability({
       throw new AppError(`Asset ${asset.assetCode} is currently ${asset.status}`, 409, 'ASSET_UNAVAILABLE');
     }
 
-    const conflictingBooking = await Booking.findOne({
+    const candidateBookings = await Booking.find({
       ...overlapFilter,
       'items.assetId': assetId,
-    });
+    }).select('bookingNumber items');
+    const conflictingBooking = candidateBookings.find((b) =>
+      (b.items || []).some(
+        (item) =>
+          String(item.assetId || '') === String(assetId) &&
+          (item.returnedQuantity || 0) < (item.quantity || 1)
+      )
+    );
     if (conflictingBooking) {
       throw new AppError(
         `Asset ${asset.assetCode} is already booked (${conflictingBooking.bookingNumber})`,

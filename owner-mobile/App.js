@@ -175,12 +175,7 @@ function MainTabs() {
               {can('dashboard.view') && (
                 <TouchableOpacity
                   onPress={() => {
-                    if (unreadCount > 0) {
-                      setUnreadCount(0);
-                      markAllRead();
-                    } else {
-                      loadNotifications();
-                    }
+                    loadNotifications();
                     setNotifOpen(true);
                   }}
                   style={[styles.topBellBtn, { marginRight: 0, backgroundColor: themeColors.primaryLight }]}

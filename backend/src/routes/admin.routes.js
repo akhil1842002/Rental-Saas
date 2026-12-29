@@ -25,6 +25,91 @@ import { createTenantNotification, notifyBusinessUsers } from '../utils/notifica
 import { Notification } from '../models/Notification.js';
 import { indianPhoneOptional, indianPhoneRequired } from '../utils/validators.js';
 
+const RATE_ATTR_KEYS = [
+  'dailyRate',
+  'hourlyRate',
+  'weeklyRate',
+  'monthlyRate',
+  'perAcreRate',
+  'quantityRate',
+  'customRate',
+  'custom_rate',
+  'custom_rental_rate',
+];
+
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function addMonthsClamped(baseDate, months) {
+  const d = new Date(baseDate);
+  const day = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + months);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, lastDay));
+  return d;
+}
+
+const categoryUpdateSchema = z.object({
+  name: z.string().min(2).optional(),
+  nameTa: z.string().optional(),
+  slug: z.string().min(2).optional(),
+  description: z.string().optional(),
+  icon: z.string().optional(),
+  displayOrder: z.number().int().optional(),
+  isLaunchFocus: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+  requiresMeterFuel: z.boolean().optional(),
+  enabledRentalUnits: z
+    .array(z.enum(['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom']))
+    .optional(),
+  subcategories: z.array(z.any()).optional(),
+  attributes: z.array(z.any()).optional(),
+  bookingAttributes: z.array(z.any()).optional(),
+  inspectionTemplate: z
+    .object({
+      dispatchChecklist: z.array(z.string()).optional(),
+      returnChecklist: z.array(z.string()).optional(),
+    })
+    .optional(),
+});
+
+const planUpdateSchema = z.object({
+  name: z.string().min(2).optional(),
+  slug: z.string().min(2).optional(),
+  monthlyPricePaise: z.number().int().min(0).optional(),
+  annualPricePaise: z.number().int().min(0).optional(),
+  trialDays: z.number().int().min(0).optional(),
+  isActive: z.boolean().optional(),
+  displayOrder: z.number().int().optional(),
+  limits: z
+    .object({
+      maxEquipment: z.number().int().min(1),
+      maxAssets: z.number().int().min(1),
+      maxStaff: z.number().int().min(1),
+      maxBranches: z.number().int().min(1),
+    })
+    .optional(),
+  features: z.array(z.string()).optional(),
+});
+
+const settingsUpdateSchema = z.object({
+  platformName: z.string().min(1).optional(),
+  supportEmail: z.string().email().optional().or(z.literal('')),
+  supportPhone: z.string().optional(),
+  defaultCurrency: z.string().min(1).optional(),
+  defaultTimezone: z.string().min(1).optional(),
+  featureFlags: z
+    .object({
+      enableMarketplace: z.boolean().optional(),
+      enableCustomerApp: z.boolean().optional(),
+      enableWhatsAppApi: z.boolean().optional(),
+      enableTamilUi: z.boolean().optional(),
+    })
+    .optional(),
+});
+
 function getPagination(query) {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 10));
@@ -53,8 +138,13 @@ export async function adminRoutes(app) {
         since = new Date(Date.now() - days * 86400000);
       }
       const next7Days = new Date(Date.now() + 7 * 86400000);
+      const last7DaysStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
       const bookingFilter = {
         ...(since ? { createdAt: { $gte: since } } : {}),
+        status: { $nin: ['cancelled', 'quotation'] },
+      };
+      const trendBookingFilter = {
+        createdAt: { $gte: last7DaysStart },
         status: { $nin: ['cancelled', 'quotation'] },
       };
       const refundFilter = {
@@ -83,6 +173,7 @@ export async function adminRoutes(app) {
         recentBusinesses,
         allBusinesses,
         recentBookings,
+        trendBookings,
         recentAudits,
         recentRefunds,
         periodRefunds,
@@ -108,6 +199,7 @@ export async function adminRoutes(app) {
         Business.find().sort({ createdAt: -1 }).limit(5).populate('ownerId', 'name phone'),
         Business.find().select('name town primaryCategorySlug createdAt status'),
         Booking.find(bookingFilter).select('businessId createdAt pricing status'),
+        Booking.find(trendBookingFilter).select('createdAt pricing status'),
         AuditLog.find().sort({ createdAt: -1 }).limit(6),
         SubscriptionPayment.find({ transactionType: 'refund' })
           .sort({ createdAt: -1 })
@@ -127,10 +219,17 @@ export async function adminRoutes(app) {
         planDistribution[planName] = (planDistribution[planName] || 0) + 1;
         if (s.status === 'active') {
           activeSubscriptions += 1;
-          mrrPaise += s.amountPaise || s.planId?.monthlyPricePaise || 0;
+          if (s.billingCycle === 'annual') {
+            mrrPaise += Math.round((s.amountPaise || s.planId?.annualPricePaise || 0) / 12);
+          } else {
+            mrrPaise += s.amountPaise || s.planId?.monthlyPricePaise || 0;
+          }
         }
-        if (s.renewalDate && new Date(s.renewalDate) <= next7Days) {
-          expiringSoon.push(s);
+        if (s.renewalDate) {
+          const renewalDt = new Date(s.renewalDate);
+          if (renewalDt >= now && renewalDt <= next7Days) {
+            expiringSoon.push(s);
+          }
         }
       }
 
@@ -179,7 +278,7 @@ export async function adminRoutes(app) {
         d.setDate(d.getDate() - i);
         const label = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
         const dayStr = toLocalYMD(d);
-        const bookingsOnDay = recentBookings.filter(
+        const bookingsOnDay = trendBookings.filter(
           (bk) => toLocalYMD(bk.createdAt) === dayStr
         );
         const newBizOnDay = allBusinesses.filter(
@@ -255,12 +354,9 @@ export async function adminRoutes(app) {
       const filter = {};
       if (status && status !== 'all') filter.status = status;
       if (category && category !== 'all') filter.primaryCategorySlug = category;
-      if (search) {
-        filter.$or = [
-          { name: { $regex: search, $options: 'i' } },
-          { phone: { $regex: search, $options: 'i' } },
-          { town: { $regex: search, $options: 'i' } },
-        ];
+      if (search && String(search).trim()) {
+        const re = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+        filter.$or = [{ name: re }, { phone: re }, { town: re }];
       }
 
       const [businesses, total, activeCount, pendingCount, suspendedCount] = await Promise.all([
@@ -309,18 +405,23 @@ export async function adminRoutes(app) {
       });
       const body = schema.parse(req.body);
 
-      let owner = await User.findOne({ phone: body.phone.trim() });
-      const passwordHash = await bcrypt.hash(body.password, 10);
-      if (!owner) {
-        owner = await User.create({
-          name: body.ownerName.trim(),
-          phone: body.phone.trim(),
-          email: body.email ? body.email.trim().toLowerCase() : undefined,
-          passwordHash,
-          userType: 'business_owner',
-          status: 'active',
-        });
+      const existingOwner = await User.findOne({ phone: body.phone.trim() });
+      if (existingOwner) {
+        throw new AppError(
+          'A user with this mobile number already exists. Use a different mobile number.',
+          409,
+          'PHONE_EXISTS'
+        );
       }
+      const passwordHash = await bcrypt.hash(body.password, 10);
+      const owner = await User.create({
+        name: body.ownerName.trim(),
+        phone: body.phone.trim(),
+        email: body.email ? body.email.trim().toLowerCase() : undefined,
+        passwordHash,
+        userType: 'business_owner',
+        status: 'active',
+      });
 
       const business = await Business.create({
         name: body.businessName.trim(),
@@ -346,7 +447,9 @@ export async function adminRoutes(app) {
       if (plan) {
         const now = new Date();
         const renewal = new Date(now);
-        renewal.setDate(renewal.getDate() + (plan.trialDays || 30));
+        const durationDays =
+          plan.monthlyPricePaise > 0 && !plan.trialDays ? 30 : plan.trialDays || 30;
+        renewal.setDate(renewal.getDate() + durationDays);
         await Subscription.create({
           businessId: business._id,
           planId: plan._id,
@@ -355,6 +458,12 @@ export async function adminRoutes(app) {
           startDate: now,
           renewalDate: renewal,
           amountPaise: plan.monthlyPricePaise,
+          entitlements: {
+            maxEquipment: plan.limits?.maxEquipment,
+            maxAssets: plan.limits?.maxAssets,
+            maxStaff: plan.limits?.maxStaff,
+            maxBranches: plan.limits?.maxBranches,
+          },
         });
       }
 
@@ -385,12 +494,11 @@ export async function adminRoutes(app) {
       await User.findByIdAndUpdate(business.ownerId, { $set: { passwordHash } });
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
-        actorName: req.user.name,
+        actor: req.user,
         action: 'business.reset_password',
         targetType: 'Business',
         targetId: business._id,
-        metadata: { businessName: business.name, reason },
+        details: { businessName: business.name, reason },
       });
       return { success: true };
     }
@@ -530,7 +638,9 @@ export async function adminRoutes(app) {
       const filter = {};
       if (status === 'active') filter.isActive = true;
       if (status === 'disabled') filter.isActive = false;
-      if (search) filter.name = { $regex: search, $options: 'i' };
+      if (search && String(search).trim()) {
+        filter.name = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+      }
 
       const [categories, total] = await Promise.all([
         Category.find(filter).sort({ createdAt: -1, displayOrder: 1 }).skip(skip).limit(limit),
@@ -574,8 +684,9 @@ export async function adminRoutes(app) {
     '/admin/categories/:id',
     { preHandler: requirePlatformPermission('category.manage') },
     async (req) => {
+      const body = categoryUpdateSchema.parse(req.body || {});
       const category = assertFound(
-        await Category.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true }),
+        await Category.findByIdAndUpdate(req.params.id, { $set: body }, { new: true }),
         'Category not found'
       );
       return { category };
@@ -650,8 +761,9 @@ export async function adminRoutes(app) {
     '/admin/plans/:id',
     { preHandler: requirePlatformPermission('subscription.manage') },
     async (req) => {
+      const body = planUpdateSchema.parse(req.body || {});
       const plan = assertFound(
-        await SubscriptionPlan.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true }),
+        await SubscriptionPlan.findByIdAndUpdate(req.params.id, { $set: body }, { new: true }),
         'Plan not found'
       );
       return { plan };
@@ -662,6 +774,17 @@ export async function adminRoutes(app) {
     '/admin/plans/:id',
     { preHandler: requirePlatformPermission('subscription.manage') },
     async (req) => {
+      const inUse = await Subscription.exists({
+        planId: req.params.id,
+        status: { $in: ['active', 'trialing', 'expiring'] },
+      });
+      if (inUse) {
+        throw new AppError(
+          'Cannot delete a plan that has active or trialing subscriptions',
+          409,
+          'PLAN_IN_USE'
+        );
+      }
       assertFound(await SubscriptionPlan.findByIdAndDelete(req.params.id), 'Plan not found');
       return { deleted: true };
     }
@@ -677,12 +800,9 @@ export async function adminRoutes(app) {
       const filter = {};
       if (userType && userType !== 'all') filter.userType = userType;
       if (status && status !== 'all') filter.status = status;
-      if (search) {
-        filter.$or = [
-          { name: { $regex: search, $options: 'i' } },
-          { phone: { $regex: search, $options: 'i' } },
-          { email: { $regex: search, $options: 'i' } },
-        ];
+      if (search && String(search).trim()) {
+        const re = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+        filter.$or = [{ name: re }, { phone: re }, { email: re }];
       }
 
       const [users, total] = await Promise.all([
@@ -765,7 +885,7 @@ export async function adminRoutes(app) {
         businessIds.length
           ? BusinessMember.find({ businessId: { $in: businessIds } })
             .populate('userId', 'name phone email status lastLoginAt userType')
-            .populate('roleIds', 'name key')
+            .populate('roleIds', 'name')
             .sort({ isOwner: -1, createdAt: 1 })
           : [],
         businessIds.length
@@ -841,7 +961,7 @@ export async function adminRoutes(app) {
 
   app.patch(
     '/admin/users/:id',
-    { preHandler: requirePlatformPermission('users.view') },
+    { preHandler: requirePlatformPermission('users.manage') },
     async (req) => {
       const schema = z.object({
         name: z.string().min(2).optional(),
@@ -849,14 +969,24 @@ export async function adminRoutes(app) {
         status: z.enum(['active', 'suspended']).optional(),
       });
       const body = schema.parse(req.body);
+      const prevUser = assertFound(
+        await User.findById(req.params.id).select('email userType').lean(),
+        'User not found'
+      );
+      if (prevUser.userType === 'super_admin' && req.user.userType !== 'super_admin') {
+        throw new AppError(
+          'Only super admin can modify a super admin account',
+          403,
+          'FORBIDDEN_SUPER_ADMIN'
+        );
+      }
       const userSet = {};
       const userUnset = {};
       if (body.name !== undefined) userSet.name = body.name.trim();
       if (body.status !== undefined) userSet.status = body.status;
       if (body.email !== undefined) {
         const cleanEmail = body.email.trim().toLowerCase();
-        const prevUser = await User.findById(req.params.id).select('email').lean();
-        const prevEmail = String(prevUser?.email || '').trim().toLowerCase();
+        const prevEmail = String(prevUser.email || '').trim().toLowerCase();
         if (cleanEmail) {
           const dup = await User.findOne({ email: cleanEmail, _id: { $ne: req.params.id } });
           if (dup) throw new AppError('Email is already registered to another user', 409, 'EMAIL_EXISTS');
@@ -880,7 +1010,7 @@ export async function adminRoutes(app) {
 
   app.post(
     '/admin/users/:id/reset-password',
-    { preHandler: requirePlatformPermission('users.view') },
+    { preHandler: requirePlatformPermission('users.manage') },
     async (req) => {
       const schema = z.object({
         password: z.string().min(6),
@@ -888,27 +1018,33 @@ export async function adminRoutes(app) {
       });
       const { password, reason } = schema.parse(req.body);
       const targetUser = assertFound(await User.findById(req.params.id), 'User not found');
+      if (targetUser.userType === 'super_admin' && req.user.userType !== 'super_admin') {
+        throw new AppError(
+          'Only super admin can reset a super admin password',
+          403,
+          'FORBIDDEN_SUPER_ADMIN'
+        );
+      }
       const passwordHash = await bcrypt.hash(password, 10);
       await User.findByIdAndUpdate(targetUser._id, { $set: { passwordHash } });
 
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
-        actorName: req.user.name,
+        actor: req.user,
         action: 'user.reset_password',
         targetType: 'User',
         targetId: targetUser._id,
-        metadata: { targetName: targetUser.name, targetPhone: targetUser.phone, reason },
+        details: { targetName: targetUser.name, targetPhone: targetUser.phone, reason },
       });
 
       const membership = await BusinessMember.findOne({ userId: targetUser._id }).select('businessId');
       if (membership?.businessId) {
         await createTenantNotification({
           businessId: membership.businessId,
-          userId: targetUser._id,
           type: 'account_security',
           title: 'Password Updated by Support',
-          message: `Your account password was reset by platform support (${reason}). Please use your new password to sign in.`,
+          body: `Your account password was reset by platform support (${reason}). Please use your new password to sign in.`,
+          meta: { userId: String(targetUser._id) },
         });
       }
 
@@ -918,13 +1054,21 @@ export async function adminRoutes(app) {
 
   app.patch(
     '/admin/users/:id/status',
-    { preHandler: requirePlatformPermission('users.view') },
+    { preHandler: requirePlatformPermission('users.manage') },
     async (req) => {
       const schema = z.object({
         status: z.enum(['active', 'suspended']),
         reason: z.string().optional().default('Admin status update'),
       });
       const body = schema.parse(req.body);
+      const targetUser = assertFound(await User.findById(req.params.id).select('userType'), 'User not found');
+      if (targetUser.userType === 'super_admin' && req.user.userType !== 'super_admin') {
+        throw new AppError(
+          'Only super admin can change a super admin status',
+          403,
+          'FORBIDDEN_SUPER_ADMIN'
+        );
+      }
       const user = assertFound(
         await User.findByIdAndUpdate(req.params.id, { $set: { status: body.status } }, { new: true }).select(
           '-passwordHash'
@@ -933,12 +1077,11 @@ export async function adminRoutes(app) {
       );
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
-        actorName: req.user.name,
+        actor: req.user,
         action: `user.${body.status}`,
         targetType: 'User',
         targetId: user._id,
-        metadata: { targetName: user.name, reason: body.reason },
+        details: { targetName: user.name, reason: body.reason },
       });
       return { user };
     }
@@ -946,19 +1089,28 @@ export async function adminRoutes(app) {
 
   app.delete(
     '/admin/users/:id',
-    { preHandler: requirePlatformPermission('users.view') },
+    { preHandler: requirePlatformPermission('users.manage') },
     async (req) => {
-      assertFound(
-        await User.findOneAndDelete({ _id: req.params.id, userType: { $ne: 'super_admin' } }),
-        'User not found or cannot delete super admin'
-      );
+      const targetUser = await User.findById(req.params.id).select('userType');
+      if (!targetUser || targetUser.userType === 'super_admin') {
+        throw new AppError('User not found or cannot delete super admin', 404, 'NOT_FOUND');
+      }
+      const ownsBusiness = await Business.exists({ ownerId: targetUser._id });
+      if (ownsBusiness) {
+        throw new AppError(
+          'Cannot delete a user who owns a business. Delete or transfer the business first.',
+          409,
+          'USER_OWNS_BUSINESS'
+        );
+      }
+      await User.deleteOne({ _id: targetUser._id, userType: { $ne: 'super_admin' } });
       return { deleted: true };
     }
   );
 
   app.post(
     '/admin/users/bulk-action',
-    { preHandler: requirePlatformPermission('users.view') },
+    { preHandler: requirePlatformPermission('users.manage') },
     async (req) => {
       const schema = z.object({
         ids: z.array(z.string()).min(1),
@@ -967,6 +1119,14 @@ export async function adminRoutes(app) {
       const { ids, action } = schema.parse(req.body);
       const safeFilter = { _id: { $in: ids }, userType: { $ne: 'super_admin' } };
       if (action === 'delete') {
+        const owningUserIds = await Business.distinct('ownerId', { ownerId: { $in: ids } });
+        if (owningUserIds.length > 0) {
+          throw new AppError(
+            'Cannot delete users who own a business. Delete or transfer those businesses first.',
+            409,
+            'USER_OWNS_BUSINESS'
+          );
+        }
         await User.deleteMany(safeFilter);
       } else {
         await User.updateMany(safeFilter, {
@@ -1049,6 +1209,7 @@ export async function adminRoutes(app) {
             planName: key,
             subscriptionsCount: 0,
             activeCount: 0,
+            trialingCount: 0,
             collectedPaise: 0,
             refundedPaise: 0,
             netPaise: 0,
@@ -1060,7 +1221,8 @@ export async function adminRoutes(app) {
       for (const s of subscriptions) {
         const pRow = ensurePlan(s.planId?.name);
         pRow.subscriptionsCount += 1;
-        if (['active', 'trialing'].includes(s.status)) pRow.activeCount += 1;
+        if (s.status === 'active') pRow.activeCount += 1;
+        else if (s.status === 'trialing') pRow.trialingCount += 1;
       }
 
       const spanDays = start && end ? Math.ceil((end.getTime() - start.getTime()) / 86400000) : 365;
@@ -1153,7 +1315,8 @@ export async function adminRoutes(app) {
           totalSubscriptionsCount: subscriptions.length,
           activeCount: subscriptions.filter((s) => s.status === 'active').length,
           trialingCount: subscriptions.filter((s) => s.status === 'trialing').length,
-          expiredCount: subscriptions.filter((s) => ['expired', 'past_due'].includes(s.status)).length,
+          expiringCount: subscriptions.filter((s) => s.status === 'expiring').length,
+          expiredCount: subscriptions.filter((s) => ['expired', 'expiring'].includes(s.status)).length,
           cancelledCount: subscriptions.filter((s) => ['cancelled', 'suspended'].includes(s.status)).length,
         },
         planBreakdown,
@@ -1229,9 +1392,16 @@ export async function adminRoutes(app) {
       if (body.renewalDate) {
         sub.renewalDate = new Date(`${body.renewalDate.slice(0, 10)}T23:59:59.000`);
       } else if (body.extendDays) {
-        const next = new Date(sub.renewalDate || Date.now());
-        next.setDate(next.getDate() + body.extendDays);
-        sub.renewalDate = next;
+        const now = new Date();
+        const base =
+          sub.renewalDate && new Date(sub.renewalDate) > now
+            ? new Date(sub.renewalDate)
+            : now;
+        base.setDate(base.getDate() + body.extendDays);
+        sub.renewalDate = base;
+      }
+      if (sub.startDate && sub.renewalDate && new Date(sub.renewalDate) < new Date(sub.startDate)) {
+        throw new AppError('Renewal date cannot be before start date', 400, 'INVALID_DATES');
       }
       if (body.amountPaise !== undefined) sub.amountPaise = body.amountPaise;
       await sub.save();
@@ -1369,9 +1539,50 @@ export async function adminRoutes(app) {
         await Subscription.findById(req.params.id).populate('planId'),
         'Subscription not found'
       );
-      const refundAmount = body.amountPaise || sub.amountPaise || sub.planId?.monthlyPricePaise || 0;
+      if (sub.status === 'cancelled') {
+        throw new AppError(
+          'Subscription is already cancelled or refunded',
+          409,
+          'SUBSCRIPTION_ALREADY_CANCELLED'
+        );
+      }
+      const [paidAgg, refundedAgg] = await Promise.all([
+        SubscriptionPayment.aggregate([
+          { $match: { subscriptionId: sub._id, transactionType: 'payment', status: 'succeeded' } },
+          { $group: { _id: null, total: { $sum: '$amountPaise' } } },
+        ]),
+        SubscriptionPayment.aggregate([
+          {
+            $match: {
+              subscriptionId: sub._id,
+              transactionType: 'refund',
+              status: { $in: ['refunded', 'pending', 'processing'] },
+            },
+          },
+          { $group: { _id: null, total: { $sum: '$amountPaise' } } },
+        ]),
+      ]);
+      const recordedPaidPaise = paidAgg[0]?.total || 0;
+      const maxRefundableBase = recordedPaidPaise > 0 ? recordedPaidPaise : sub.amountPaise || 0;
+      const alreadyRefundedPaise = refundedAgg[0]?.total || 0;
+      const remainingPaise = Math.max(0, maxRefundableBase - alreadyRefundedPaise);
+      if (maxRefundableBase <= 0 || remainingPaise <= 0) {
+        throw new AppError(
+          'This subscription has already been fully refunded or has no refundable payment',
+          409,
+          'ALREADY_REFUNDED'
+        );
+      }
+      const refundAmount = body.amountPaise ?? remainingPaise;
       if (refundAmount <= 0) {
         throw new AppError('Refund amount must be greater than ₹0', 400, 'INVALID_REFUND_AMOUNT');
+      }
+      if (refundAmount > remainingPaise) {
+        throw new AppError(
+          `Refund amount exceeds remaining refundable balance (₹${Math.round(remainingPaise / 100)})`,
+          400,
+          'REFUND_EXCEEDS_PAID'
+        );
       }
       const refund = await SubscriptionPayment.create({
         businessId: sub.businessId,
@@ -1437,8 +1648,22 @@ export async function adminRoutes(app) {
         await SubscriptionPayment.findOne({ _id: req.params.refundId, transactionType: 'refund' }),
         'Refund request not found'
       );
+
+      if (['refunded', 'rejected'].includes(refund.status)) {
+        if (refund.status === body.status) {
+          return { refund };
+        }
+        throw new AppError(
+          `Cannot transition a ${refund.status} refund to ${body.status}`,
+          409,
+          'INVALID_REFUND_TRANSITION'
+        );
+      }
       if (refund.status === 'refunded') {
         return { refund };
+      }
+      if (refund.status === 'rejected') {
+        throw new AppError('Cannot approve a rejected refund request', 409, 'INVALID_REFUND_TRANSITION');
       }
       refund.status = 'refunded';
       refund.adminReason = 'Refund approved & processed by Super Admin';
@@ -1489,6 +1714,17 @@ export async function adminRoutes(app) {
         await SubscriptionPayment.findOne({ _id: req.params.refundId, transactionType: 'refund' }),
         'Refund request not found'
       );
+
+      if (['refunded', 'rejected'].includes(refund.status)) {
+        if (refund.status === body.status) {
+          return { refund };
+        }
+        throw new AppError(
+          `Cannot transition a ${refund.status} refund to ${body.status}`,
+          409,
+          'INVALID_REFUND_TRANSITION'
+        );
+      }
 
       refund.status = body.status;
       refund.adminReason = body.reason.trim();
@@ -1544,7 +1780,10 @@ export async function adminRoutes(app) {
       const { page, limit, skip } = getPagination(req.query);
       const filter = {};
       if (status && status !== 'all') filter.status = status;
-      if (search) filter.subject = { $regex: search, $options: 'i' };
+      if (search && String(search).trim()) {
+        const re = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+        filter.$or = [{ subject: re }, { ticketNumber: re }];
+      }
 
       const [tickets, total] = await Promise.all([
         SupportTicket.find(filter)
@@ -1612,10 +1851,14 @@ export async function adminRoutes(app) {
     '/admin/audit-logs',
     { preHandler: requirePlatformPermission('audit.view') },
     async (req) => {
-      const { scope } = req.query;
+      const { scope, search } = req.query;
       const { page, limit, skip } = getPagination(req.query);
       const filter = {};
       if (scope && scope !== 'all') filter.scope = scope;
+      if (search && String(search).trim()) {
+        const re = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+        filter.$or = [{ action: re }, { actorName: re }, { targetType: re }, { targetId: re }];
+      }
 
       const [logs, total] = await Promise.all([
         AuditLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
@@ -1644,9 +1887,17 @@ export async function adminRoutes(app) {
     '/admin/settings',
     { preHandler: requirePlatformPermission('platform.dashboard.view') },
     async (req) => {
+      const body = settingsUpdateSchema.parse(req.body || {});
+      const { featureFlags, ...rest } = body;
+      const update = { ...rest };
+      if (featureFlags) {
+        for (const [k, v] of Object.entries(featureFlags)) {
+          if (v !== undefined) update[`featureFlags.${k}`] = v;
+        }
+      }
       const settings = await PlatformSettings.findOneAndUpdate(
         { key: 'global' },
-        { $set: req.body },
+        { $set: update },
         { upsert: true, new: true }
       );
       return { settings };
@@ -1668,9 +1919,9 @@ export async function adminRoutes(app) {
         await Promise.all([
           BusinessMember.find({ businessId: business._id })
             .populate('userId', 'name phone email status lastLoginAt')
-            .populate('roleIds', 'name key'),
-          TenantRole.find({ businessId: business._id }).select('name key permissionKeys').sort({ name: 1 }),
-          Equipment.countDocuments({ businessId: business._id }),
+            .populate('roleIds', 'name'),
+          TenantRole.find({ businessId: business._id }).select('name permissionKeys').sort({ name: 1 }),
+          Equipment.countDocuments({ businessId: business._id, status: { $ne: 'archived' } }),
           EquipmentAsset.countDocuments({ businessId: business._id }),
           Booking.countDocuments({ businessId: business._id, status: { $nin: ['cancelled', 'quotation'] } }),
           Subscription.findOne({ businessId: business._id }).populate('planId', 'name monthlyPricePaise annualPricePaise'),
@@ -1756,12 +2007,11 @@ export async function adminRoutes(app) {
       });
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
-        actorName: req.user.name,
+        actor: req.user,
         action: 'business.equipment_bulk_import',
         targetType: 'Business',
         targetId: business._id,
-        metadata: {
+        details: {
           businessName: business.name,
           categorySlug: body.categorySlug,
           importedCount: result.importedCount,
@@ -1797,6 +2047,7 @@ export async function adminRoutes(app) {
       const category = await Category.findOne({ slug: body.categorySlug });
       const activeAttrs = getEffectiveAttributes(category, body.subcategorySlug);
       const activeKeys = new Set(activeAttrs.map((a) => a.key));
+      for (const rk of RATE_ATTR_KEYS) activeKeys.add(rk);
 
       const filteredAttributes = {};
       for (const [k, v] of Object.entries(body.attributes || {})) {
@@ -1905,12 +2156,11 @@ export async function adminRoutes(app) {
 
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
-        actorName: req.user.name,
+        actor: req.user,
         action: 'business.equipment_added',
         targetType: 'Business',
         targetId: business._id,
-        metadata: { businessName: business.name, equipmentName: equipment.name, categorySlug: body.categorySlug },
+        details: { businessName: business.name, equipmentName: equipment.name, categorySlug: body.categorySlug },
       });
 
       return reply.code(201).send({ equipment });
@@ -1931,6 +2181,9 @@ export async function adminRoutes(app) {
       });
       const body = schema.parse(req.body || {});
       const business = assertFound(await Business.findById(req.params.id), 'Business not found');
+      if (body.isMain) {
+        await Branch.updateMany({ businessId: business._id }, { $set: { isMain: false } });
+      }
       const branch = await Branch.create({
         businessId: business._id,
         ...body,
@@ -1952,6 +2205,12 @@ export async function adminRoutes(app) {
         isMain: z.boolean().optional(),
       });
       const body = schema.parse(req.body || {});
+      if (body.isMain === true) {
+        await Branch.updateMany(
+          { businessId: req.params.id, _id: { $ne: req.params.branchId } },
+          { $set: { isMain: false } }
+        );
+      }
       const branch = assertFound(
         await Branch.findOneAndUpdate(
           { _id: req.params.branchId, businessId: req.params.id },
@@ -1972,10 +2231,16 @@ export async function adminRoutes(app) {
         await Branch.findOneAndDelete({ _id: req.params.branchId, businessId: req.params.id }),
         'Branch not found'
       );
-      await BusinessMember.updateMany(
-        { businessId: req.params.id },
-        { $pull: { branchIds: branch._id } }
-      );
+      await Promise.all([
+        BusinessMember.updateMany(
+          { businessId: req.params.id },
+          { $pull: { branchIds: branch._id } }
+        ),
+        Equipment.updateMany(
+          { businessId: req.params.id, branchId: branch._id },
+          { $set: { branchId: null } }
+        ),
+      ]);
       return { deleted: true, branchId: branch._id };
     }
   );
@@ -1996,12 +2261,17 @@ export async function adminRoutes(app) {
         await Equipment.findOne({ _id: req.params.equipmentId, businessId: req.params.id }),
         'Equipment not found'
       );
-      const attrs = body.attributes ? { ...(existing.attributes || {}), ...body.attributes } : existing.attributes || {};
+      const existingAttrs =
+        existing.attributes instanceof Map
+          ? Object.fromEntries(existing.attributes)
+          : existing.attributes?.toObject?.() || (existing.attributes ? { ...existing.attributes } : {});
+      const attrs = body.attributes ? { ...existingAttrs, ...body.attributes } : existingAttrs;
       const toPaise = (v) => {
         const n = Number(v);
         return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
       };
-      const nextRates = { ...(existing.rates || {}) };
+      const existingRates = existing.rates?.toObject?.() || (existing.rates ? { ...existing.rates } : {});
+      const nextRates = { ...existingRates };
       if (attrs.dailyRate !== undefined) {
         nextRates.dailyPaise = toPaise(attrs.dailyRate);
         nextRates.quantityPaise = nextRates.dailyPaise;
@@ -2053,12 +2323,11 @@ export async function adminRoutes(app) {
       });
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
-        actorName: req.user.name,
+        actor: req.user,
         action: 'business.equipment_deleted',
         targetType: 'Business',
         targetId: business._id,
-        metadata: { businessName: business.name, equipmentName: deleted.name },
+        details: { businessName: business.name, equipmentName: deleted.name },
       });
       return { deleted: true };
     }
@@ -2073,6 +2342,7 @@ export async function adminRoutes(app) {
         phone: indianPhoneRequired,
         email: z.string().email().optional().or(z.literal('')),
         password: z.string().min(6),
+        roleId: z.string().optional(),
         roleKey: z.string().optional().default('staff'),
         canLogin: z.boolean().optional().default(true),
         excludeFromBookingStaff: z.boolean().optional().default(false),
@@ -2110,9 +2380,15 @@ export async function adminRoutes(app) {
         status: 'active',
       });
 
-      const role = body.roleKey
-        ? await TenantRole.findOne({ businessId: business._id, key: body.roleKey })
-        : null;
+      let role = null;
+      if (body.roleId) {
+        role = await TenantRole.findOne({ _id: body.roleId, businessId: business._id });
+      } else if (body.roleKey) {
+        role = await TenantRole.findOne({
+          businessId: business._id,
+          name: { $regex: `^${escapeRegex(body.roleKey.trim())}$`, $options: 'i' },
+        });
+      }
 
       const member = await BusinessMember.create({
         businessId: business._id,
@@ -2126,12 +2402,11 @@ export async function adminRoutes(app) {
 
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
-        actorName: req.user.name,
+        actor: req.user,
         action: 'business.staff_added',
         targetType: 'Business',
         targetId: business._id,
-        metadata: { businessName: business.name, staffName: user.name, staffPhone: user.phone },
+        details: { businessName: business.name, staffName: user.name, staffPhone: user.phone },
       });
 
       return reply.code(201).send({ member, user: { _id: user._id, name: user.name, phone: user.phone } });
@@ -2205,7 +2480,7 @@ export async function adminRoutes(app) {
 
       const updated = await BusinessMember.findById(member._id)
         .populate('userId', 'name phone email status lastLoginAt')
-        .populate('roleIds', 'name key');
+        .populate('roleIds', 'name');
       return { member: updated };
     }
   );
@@ -2239,7 +2514,18 @@ export async function adminRoutes(app) {
 
   app.post(
     '/admin/staff',
-    { preHandler: requirePlatformPermission('users.view') },
+    {
+      preHandler: async (req) => {
+        await requirePlatformPermission('users.manage')(req);
+        if (req.user.userType !== 'super_admin') {
+          throw new AppError(
+            'Only super admin can create platform staff',
+            403,
+            'FORBIDDEN_SUPER_ADMIN'
+          );
+        }
+      },
+    },
     async (req, reply) => {
       const schema = z.object({
         name: z.string().min(2),
@@ -2379,19 +2665,27 @@ export async function adminRoutes(app) {
   });
 
   app.post('/admin/platform-expenses/:id/mark-paid', { preHandler: requirePlatformPermission('subscription.manage') }, async (req) => {
-    const exp = assertFound(await PlatformExpense.findById(req.params.id), 'Platform expense not found');
     const now = new Date();
-    exp.status = 'paid';
-    exp.paidAt = now;
-    exp.expenseDate = now;
-    await exp.save();
+    const exp = await PlatformExpense.findOneAndUpdate(
+      { _id: req.params.id, status: 'pending' },
+      { $set: { status: 'paid', paidAt: now, expenseDate: now } },
+      { new: true }
+    );
+    if (!exp) {
+      const existing = assertFound(
+        await PlatformExpense.findById(req.params.id),
+        'Platform expense not found'
+      );
+      return { expense: existing, nextBill: null };
+    }
 
     let nextBill = null;
     if (exp.recurringCycle === 'monthly' || exp.recurringCycle === 'yearly') {
       const baseDue = exp.dueDate ? new Date(exp.dueDate) : new Date(now);
-      const nextDue = new Date(baseDue);
-      if (exp.recurringCycle === 'monthly') nextDue.setMonth(nextDue.getMonth() + 1);
-      else nextDue.setFullYear(nextDue.getFullYear() + 1);
+      const nextDue =
+        exp.recurringCycle === 'monthly'
+          ? addMonthsClamped(baseDue, 1)
+          : addMonthsClamped(baseDue, 12);
 
       nextBill = await PlatformExpense.create({
         category: exp.category,

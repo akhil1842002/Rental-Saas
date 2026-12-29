@@ -24,8 +24,7 @@ export async function assertActiveSubscription(businessId) {
 
 export async function assertPlanLimit({ businessId, resource, additional = 1 }) {
   const sub = await Subscription.findOne({ businessId }).populate('planId');
-  const limits = sub?.entitlements?.maxEquipment !== undefined ? sub.entitlements : sub?.planId?.limits;
-  if (!limits) return;
+  if (!sub) return;
 
   if (sub.renewalDate && new Date(sub.renewalDate) < new Date() && !['cancelled', 'expired', 'suspended'].includes(sub.status)) {
     sub.status = 'expired';
@@ -39,6 +38,9 @@ export async function assertPlanLimit({ businessId, resource, additional = 1 }) 
       'SUBSCRIPTION_INACTIVE'
     );
   }
+
+  const limits = sub?.entitlements?.maxEquipment !== undefined ? sub.entitlements : sub?.planId?.limits;
+  if (!limits) return;
 
   let count = 0;
   let max = Infinity;
@@ -62,7 +64,8 @@ export async function assertPlanLimit({ businessId, resource, additional = 1 }) 
     label = 'branches';
   }
 
-  const add = Math.max(1, Number(additional) || 1);
+  const parsedAdd = Number(additional);
+  const add = Number.isFinite(parsedAdd) ? Math.max(0, parsedAdd) : 1;
   if (count + add > max) {
     const extraMsg = add > 1 ? ` (trying to add ${add})` : '';
     throw new AppError(

@@ -144,7 +144,7 @@ export function buildBookingInvoiceHtml(booking, businessOrName = 'RentFlow Rent
         <tr>
           <td>${formatDateTime(pm.paidAt || pm.createdAt)}</td>
           <td style="text-transform:uppercase; font-weight:600;">${esc(String(pm.method || 'cash').replace('_', ' '))}</td>
-          <td class="muted">${esc(pm.transactionRef || '-')}</td>
+          <td class="muted">${esc(pm.referenceNumber || pm.transactionRef || '-')}</td>
           <td class="tr fw-bold" style="color:${pm.paymentType === 'deposit_refund' ? '#B45309' : '#15803D'};">
             ${pm.paymentType === 'deposit_refund' ? '-' : ''}${formatINR(pm.amountPaise)}
           </td>

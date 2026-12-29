@@ -20,7 +20,7 @@ const userSchema = new mongoose.Schema(
     },
     preferredLanguage: {
       type: String,
-      enum: ['en', 'ta'],
+      enum: ['en', 'ta', 'ml'],
       default: 'en',
     },
     isWhatsappNumber: { type: Boolean, default: true },
@@ -29,6 +29,7 @@ const userSchema = new mongoose.Schema(
     resetOtp: {
       codeHash: { type: String, default: '' },
       expiresAt: { type: Date },
+      attempts: { type: Number, default: 0 },
     },
     lastLoginAt: { type: Date },
   },

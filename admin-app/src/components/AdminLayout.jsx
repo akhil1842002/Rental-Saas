@@ -76,8 +76,13 @@ export function AdminLayout({ children, mode = 'light', onToggleMode }) {
   }, [loadNotifications]);
 
   const markAllRead = async () => {
-    await adminApi.post('/admin/notifications/read-all');
-    loadNotifications();
+    try {
+      await adminApi.post('/admin/notifications/read-all');
+      setUnreadCount(0);
+      loadNotifications();
+    } catch {
+      loadNotifications();
+    }
   };
 
   const handleNotifClick = async (n) => {
@@ -88,6 +93,8 @@ export function AdminLayout({ children, mode = 'light', onToggleMode }) {
     setNotifAnchor(null);
     if (n.type === 'refund_requested' || n.type === 'subscription_change' || n.type === 'subscription_cancelled') {
       navigate('/subscriptions');
+    } else if (n.type === 'platform_bill_due') {
+      navigate('/reports');
     } else if (n.type === 'business_registered') {
       navigate('/businesses');
     } else if (n.type === 'support_ticket') {
@@ -97,18 +104,23 @@ export function AdminLayout({ children, mode = 'light', onToggleMode }) {
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const isDark = mode === 'dark';
 
-  const navItems = [
-    { label: 'Dashboard', path: '/', icon: <DashboardIcon />, color: '#6366F1' },
-    { label: 'Businesses', path: '/businesses', icon: <BusinessIcon />, color: '#0D9488' },
-    { label: 'Users', path: '/users', icon: <UsersIcon />, color: '#3B82F6' },
-    { label: 'Categories Engine', path: '/categories', icon: <CategoryIcon />, color: '#F59E0B' },
-    { label: 'Subscriptions', path: '/subscriptions', icon: <SubscriptionsIcon />, color: '#10B981' },
-    { label: 'Subscription Reports', path: '/reports', icon: <ReportsIcon />, color: '#059669' },
-    { label: 'Subscription Plans', path: '/plans', icon: <PlansIcon />, color: '#8B5CF6' },
-    { label: 'Support Tickets', path: '/support', icon: <SupportIcon />, color: '#EC4899' },
-    { label: 'Audit Logs', path: '/audit-logs', icon: <AuditIcon />, color: '#64748B' },
-    { label: 'Platform Settings', path: '/settings', icon: <SettingsIcon />, color: '#0EA5E9' },
+  const allNavItems = [
+    { label: 'Dashboard', path: '/', icon: <DashboardIcon />, color: '#6366F1', permission: 'platform.dashboard.view' },
+    { label: 'Businesses', path: '/businesses', icon: <BusinessIcon />, color: '#0D9488', permission: 'business.view' },
+    { label: 'Users', path: '/users', icon: <UsersIcon />, color: '#3B82F6', permission: 'users.view' },
+    { label: 'Categories Engine', path: '/categories', icon: <CategoryIcon />, color: '#F59E0B', permission: 'category.manage' },
+    { label: 'Subscriptions', path: '/subscriptions', icon: <SubscriptionsIcon />, color: '#10B981', permission: 'subscription.manage' },
+    { label: 'Subscription Reports', path: '/reports', icon: <ReportsIcon />, color: '#059669', permission: 'subscription.manage' },
+    { label: 'Subscription Plans', path: '/plans', icon: <PlansIcon />, color: '#8B5CF6', permission: 'subscription.manage' },
+    { label: 'Support Tickets', path: '/support', icon: <SupportIcon />, color: '#EC4899', permission: 'platform.dashboard.view' },
+    { label: 'Audit Logs', path: '/audit-logs', icon: <AuditIcon />, color: '#64748B', permission: 'audit.view' },
+    { label: 'Platform Settings', path: '/settings', icon: <SettingsIcon />, color: '#0EA5E9', permission: 'platform.dashboard.view' },
   ];
+  const isSuperAdmin = user?.userType === 'super_admin';
+  const userPermissions = user?.platformPermissions || [];
+  const navItems = allNavItems.filter(
+    (item) => isSuperAdmin || !item.permission || userPermissions.includes(item.permission)
+  );
 
   const drawerContent = (
     <Box
@@ -244,11 +256,11 @@ export function AdminLayout({ children, mode = 'light', onToggleMode }) {
           <Stack direction="row" spacing={1.2} alignItems="center">
             <Tooltip title="Notifications">
               <IconButton
-                onClick={(e) => {
+                onClick={async (e) => {
                   setNotifAnchor(e.currentTarget);
                   if (unreadCount > 0) {
                     setUnreadCount(0);
-                    adminApi.post('/admin/notifications/read-all').catch(() => {});
+                    await adminApi.post('/admin/notifications/read-all').catch(() => {});
                   }
                   loadNotifications();
                 }}

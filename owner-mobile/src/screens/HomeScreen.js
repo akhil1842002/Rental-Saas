@@ -246,7 +246,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
               </Text>
             </View>
             <TouchableOpacity
-              onPress={() => navigation.navigate('More')}
+              onPress={() => navigation.navigate('More', { section: 'subscription', nonce: Date.now() })}
               style={{ backgroundColor: fg, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 }}
             >
               <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>Renew</Text>

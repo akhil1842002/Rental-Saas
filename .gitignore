@@ -6,4 +6,10 @@ dist
 coverage
 *.log
 .DS_Store
+*.jks
+*.keystore
+*.p12
+*.apk
+*.aab
+google-services.json
 

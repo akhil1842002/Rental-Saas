@@ -4,8 +4,10 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import {
   ActivityIndicator,
   BackHandler,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   ScrollView,
   Share,
   StyleSheet,
@@ -356,13 +358,17 @@ export function MoreScreen({ route }) {
   };
 
   const loadReport = async (period = reportPeriod, fromDate = reportFrom, toDate = reportTo) => {
-    const now = new Date();
-    const clientDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const params = { period, clientDate };
-    if (fromDate) params.fromDate = fromDate;
-    if (toDate) params.toDate = toDate;
-    const res = await api.get('/reports/summary', { params });
-    setReport(res.data);
+    try {
+      const now = new Date();
+      const clientDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const params = { period, clientDate };
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
+      const res = await api.get('/reports/summary', { params });
+      setReport(res.data);
+    } catch (err) {
+      showAlert({ title: 'Report Failed', message: err.response?.data?.error || 'Could not load report', type: 'error' });
+    }
   };
 
   const loadSection = async (sec, silent = false, targetPage = 1, append = false, searchOverride = null) => {
@@ -468,11 +474,22 @@ export function MoreScreen({ route }) {
         else setEmployees([]);
         setEquipmentList(eqRes.data.equipment || []);
       }
+    } catch (err) {
+      if (!silent) {
+        showAlert({ title: 'Load Failed', message: err.response?.data?.error || 'Could not load data', type: 'error' });
+      }
     } finally {
       if (!silent && !append) setSectionLoading(false);
       if (append) setLoadingMoreSec(false);
     }
   };
+
+  useEffect(() => {
+    const targetSec = route?.params?.section;
+    if (targetSec) {
+      loadSection(targetSec);
+    }
+  }, [route?.params?.section, route?.params?.nonce]);
 
   useEffect(() => {
     if (!['customers', 'maintenance', 'expenses', 'invoices', 'support'].includes(section)) return undefined;
@@ -559,7 +576,7 @@ export function MoreScreen({ route }) {
         `&name=${encodeURIComponent(business?.name || 'RentFlow')}` +
         `&planName=${encodeURIComponent(`${rzpOrder.planName} (${rzpOrder.billingCycle})`)}` +
         `&phone=${encodeURIComponent(business?.phone || user?.phone || '')}`;
-      Linking.openURL(checkoutUrl);
+      Linking.openURL(checkoutUrl).catch(() => {});
       return;
     }
     try {
@@ -595,7 +612,7 @@ export function MoreScreen({ route }) {
       loadSection('subscription');
     } catch (err) {
       const { cancelled, message } = formatRazorpayError(err);
-      if (!cancelled) console.error('[Razorpay]', err);
+      if (!cancelled && __DEV__) console.error('[Razorpay]', err);
       showAlert({
         title: cancelled ? 'Payment Cancelled' : 'Payment Not Completed',
         message,
@@ -641,15 +658,23 @@ export function MoreScreen({ route }) {
       confirmText: 'Yes, Cancel',
       danger: true,
       onConfirm: async () => {
-        await api.post('/subscriptions/cancel', { requestRefund });
-        showAlert({
-          title: 'Subscription Cancelled',
-          message: requestRefund
-            ? 'Subscription cancelled and refund request sent to Super Admin.'
-            : 'Subscription cancelled.',
-          type: 'info',
-        });
-        loadSection('subscription');
+        try {
+          await api.post('/subscriptions/cancel', { requestRefund });
+          showAlert({
+            title: 'Subscription Cancelled',
+            message: requestRefund
+              ? 'Subscription cancelled and refund request sent to Super Admin.'
+              : 'Subscription cancelled.',
+            type: 'info',
+          });
+          loadSection('subscription');
+        } catch (err) {
+          showAlert({
+            title: 'Cancel Failed',
+            message: err.response?.data?.error || 'Could not cancel subscription',
+            type: 'error',
+          });
+        }
       },
     });
   };
@@ -824,7 +849,20 @@ export function MoreScreen({ route }) {
     const selectedEq = equipmentList.find((e) => e._id === maintForm.equipmentId);
     const isSerialized = selectedEq?.trackingType === 'serialized';
     const availAssets = isSerialized ? (selectedEq?.assets || []).filter((a) => a.status === 'available') : [];
-    const qty = isSerialized ? 1 : Math.max(1, Number(maintForm.quantity || 1));
+    const rawQty = String(maintForm.quantity ?? '1').trim();
+    const parsedQty = Number(rawQty);
+    if (!isSerialized && (!rawQty || !/^\d+$/.test(rawQty) || !Number.isInteger(parsedQty) || parsedQty < 1)) {
+      showAlert({ title: 'Invalid Quantity', message: 'Enter a positive whole number quantity (at least 1).', type: 'error' });
+      return;
+    }
+    const rawCost = String(maintForm.costRupees ?? '').trim();
+    const parsedCost = rawCost === '' ? 0 : Number(rawCost);
+    if (rawCost !== '' && (!/^\d+(\.\d{1,2})?$/.test(rawCost) || !Number.isFinite(parsedCost) || parsedCost < 0)) {
+      showAlert({ title: 'Invalid Cost', message: 'Enter a valid non-negative maintenance cost.', type: 'error' });
+      return;
+    }
+    const qty = isSerialized ? 1 : parsedQty;
+    const costPaise = Math.round(parsedCost * 100);
     const avail = selectedEq?.assetSummary?.available ?? selectedEq?.totalQuantity ?? 0;
     if (isSerialized && !maintForm._editId) {
       if (availAssets.length === 0) {
@@ -855,7 +893,7 @@ export function MoreScreen({ route }) {
           scheduledDate: maintForm.scheduledDate || undefined,
           expectedReturnDate: maintForm.expectedReturnDate || null,
           customFields: customObj,
-          costPaise: Math.round(Number(maintForm.costRupees || 0) * 100),
+          costPaise,
         });
       } else {
         await api.post('/maintenance', {
@@ -867,7 +905,7 @@ export function MoreScreen({ route }) {
           scheduledDate: maintForm.scheduledDate || undefined,
           expectedReturnDate: maintForm.expectedReturnDate || null,
           customFields: customObj,
-          costPaise: Math.round(Number(maintForm.costRupees || 0) * 100),
+          costPaise,
         });
       }
       setOpenAddMaint(false);
@@ -900,9 +938,13 @@ export function MoreScreen({ route }) {
       message: 'Mark this repair/service as completed and make the asset available again?',
       confirmText: 'Mark Completed',
       onConfirm: async () => {
-        await api.patch(`/maintenance/${rec._id}`, { status: 'completed', returnQuantity: rem });
-        if (detailMaint?._id === rec._id) setDetailMaint(null);
-        loadSection('maintenance');
+        try {
+          await api.patch(`/maintenance/${rec._id}`, { status: 'completed', returnQuantity: rem });
+          if (detailMaint?._id === rec._id) setDetailMaint(null);
+          loadSection('maintenance');
+        } catch (err) {
+          showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not complete maintenance', type: 'error' });
+        }
       },
     });
   };
@@ -1198,6 +1240,7 @@ export function MoreScreen({ route }) {
                 const [y, m, d] = attDate.split('-').map(Number);
                 const dt = new Date(y, m - 1, d + deltaDays);
                 const nextDate = toYMD(dt);
+                const nextMonth = nextDate.slice(0, 7);
                 setAttDate(nextDate);
                 try {
                   const res = await api.get('/attendance', { params: { date: nextDate } });
@@ -1207,6 +1250,11 @@ export function MoreScreen({ route }) {
                     map[String(r.staffId)] = r.status;
                   });
                   setAttRecords(map);
+                  if (nextMonth !== attMonth) {
+                    setAttMonth(nextMonth);
+                    const sumRes = await api.get('/attendance/summary', { params: { month: nextMonth } }).catch(() => null);
+                    if (sumRes?.data?.summary) setAttSummary(sumRes.data.summary);
+                  }
                 } catch {}
               };
               const shiftAttMonth = async (deltaMonths) => {
@@ -1631,6 +1679,8 @@ export function MoreScreen({ route }) {
                                 setInvBusyId(inv._id);
                                 try {
                                   await shareBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                                } catch (err) {
+                                  showAlert({ title: 'Share Failed', message: err?.message || 'Could not share invoice PDF', type: 'error' });
                                 } finally {
                                   setInvBusyId(null);
                                 }
@@ -1645,6 +1695,8 @@ export function MoreScreen({ route }) {
                                 setInvBusyId(inv._id);
                                 try {
                                   await printBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                                } catch (err) {
+                                  showAlert({ title: 'Print Failed', message: err?.message || 'Could not print invoice PDF', type: 'error' });
                                 } finally {
                                   setInvBusyId(null);
                                 }
@@ -1766,8 +1818,12 @@ export function MoreScreen({ route }) {
                                   confirmText: 'Delete',
                                   danger: true,
                                   onConfirm: async () => {
-                                    await api.delete(`/expenses/${ex._id}`);
-                                    loadSection('expenses');
+                                    try {
+                                      await api.delete(`/expenses/${ex._id}`);
+                                      loadSection('expenses');
+                                    } catch (err) {
+                                      showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete expense', type: 'error' });
+                                    }
                                   },
                                 });
                               }}
@@ -2368,7 +2424,7 @@ export function MoreScreen({ route }) {
                         { label: 'Booking Staff Charges', value: formatINR(report.summary?.staffChargesPaise), color: themeColors.primary },
                         { label: 'Staff Salaries / Payouts', value: formatINR(report.summary?.staffSalariesPaise), color: themeColors.primary },
                         { label: 'Maintenance Cost', value: formatINR(report.summary?.maintenanceCostPaise), color: themeColors.danger },
-                        { label: 'Other Expenses', value: formatINR(report.summary?.expensesCostPaise), color: '#EA580C' },
+                        { label: 'Other Expenses', value: formatINR(Math.max(0, (report.summary?.expensesCostPaise || 0) - (report.summary?.staffChargesPaise || 0))), color: '#EA580C' },
                         {
                           label: 'Net Profit (Collected - Maint - Staff - Exp)',
                           value: formatINR(report.summary?.netProfitPaise),
@@ -2440,7 +2496,7 @@ export function MoreScreen({ route }) {
                             </Text>
                           </View>
                           <Text style={[styles.itemSub, { color: themeColors.textMuted }]}>
-                            {row.bookings} booking(s) • Collected: {formatINR(row.collectedPaise)} • Maint: {formatINR(row.maintenancePaise)} • Staff: {formatINR(row.staffPaise || 0)} • Salary: {formatINR(row.salaryPaise || 0)}
+                            {row.bookings} booking(s) • Collected: {formatINR(row.collectedPaise)} • Maint: {formatINR(row.maintenancePaise)} • Staff: {formatINR(row.staffPaise || 0)} • Expenses: {formatINR(row.expensesPaise || 0)} • Salary: {formatINR(row.salaryPaise || 0)}
                           </Text>
                         </View>
                       ))
@@ -2676,8 +2732,12 @@ export function MoreScreen({ route }) {
                                   confirmText: isInactive ? 'Active' : 'Inactive',
                                   danger: !isInactive,
                                   onConfirm: async () => {
-                                    await api.patch(`/employees/${m._id}`, { status: nextStatus });
-                                    loadSection('team');
+                                    try {
+                                      await api.patch(`/employees/${m._id}`, { status: nextStatus });
+                                      loadSection('team');
+                                    } catch (err) {
+                                      showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not update staff status', type: 'error' });
+                                    }
                                   },
                                 });
                               }}
@@ -2707,8 +2767,12 @@ export function MoreScreen({ route }) {
                                     confirmText: hasLogin ? 'Stop Login' : 'Allow Login',
                                     danger: hasLogin,
                                     onConfirm: async () => {
-                                      await api.patch(`/employees/${m._id}`, { canLogin: !hasLogin });
-                                      loadSection('team');
+                                      try {
+                                        await api.patch(`/employees/${m._id}`, { canLogin: !hasLogin });
+                                        loadSection('team');
+                                      } catch (err) {
+                                        showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not update login access', type: 'error' });
+                                      }
                                     },
                                   });
                                 }}
@@ -2750,8 +2814,12 @@ export function MoreScreen({ route }) {
                                   confirmText: 'Delete',
                                   danger: true,
                                   onConfirm: async () => {
-                                    await api.delete(`/employees/${m._id}`);
-                                    loadSection('team');
+                                    try {
+                                      await api.delete(`/employees/${m._id}`);
+                                      loadSection('team');
+                                    } catch (err) {
+                                      showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete staff', type: 'error' });
+                                    }
                                   },
                                 });
                               }}
@@ -2811,8 +2879,12 @@ export function MoreScreen({ route }) {
                               confirmText: 'Delete',
                               danger: true,
                               onConfirm: async () => {
-                                await api.delete(`/roles/${r._id}`);
-                                loadSection('team');
+                                try {
+                                  await api.delete(`/roles/${r._id}`);
+                                  loadSection('team');
+                                } catch (err) {
+                                  showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete role', type: 'error' });
+                                }
                               },
                             });
                           }}
@@ -2901,8 +2973,12 @@ export function MoreScreen({ route }) {
                                 confirmText: 'Delete',
                                 danger: true,
                                 onConfirm: async () => {
-                                  await api.delete(`/branches/${br._id}`);
-                                  loadSection('branches');
+                                  try {
+                                    await api.delete(`/branches/${br._id}`);
+                                    loadSection('branches');
+                                  } catch (err) {
+                                    showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete branch', type: 'error' });
+                                  }
                                 },
                               });
                             }}
@@ -3602,6 +3678,51 @@ export function MoreScreen({ route }) {
                     })}
                   </View>
                 </View>
+
+                <View
+                  style={[
+                    shadow,
+                    {
+                      backgroundColor: themeColors.card,
+                      borderColor: themeColors.border,
+                      borderWidth: 1,
+                      borderRadius: 14,
+                      padding: 14,
+                      marginBottom: 14,
+                    },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                    <Ionicons name="shield-checkmark-outline" size={20} color={themeColors.primary} />
+                    <Text style={[styles.menuText, { color: themeColors.text, marginLeft: 0, fontSize: fs(14) }]}>
+                      Legal & Account
+                    </Text>
+                  </View>
+                  {[
+                    { label: 'Privacy Policy', url: 'https://rentflow-site.onrender.com/privacy-policy.html' },
+                    { label: 'Terms & Conditions', url: 'https://rentflow-site.onrender.com/terms.html' },
+                    { label: 'Refund Policy', url: 'https://rentflow-site.onrender.com/refund-policy.html' },
+                    { label: 'Request Account Deletion', url: 'https://rentflow-site.onrender.com/account-deletion.html', danger: true },
+                  ].map((item, idx, arr) => (
+                    <TouchableOpacity
+                      key={item.label}
+                      onPress={() => Linking.openURL(item.url).catch(() => {})}
+                      style={[
+                        styles.rowBetween,
+                        {
+                          paddingVertical: 11,
+                          borderBottomWidth: idx < arr.length - 1 ? 1 : 0,
+                          borderBottomColor: themeColors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ fontSize: fs(13), fontWeight: '700', color: item.danger ? themeColors.danger : themeColors.text }}>
+                        {item.label}
+                      </Text>
+                      <Ionicons name="open-outline" size={16} color={item.danger ? themeColors.danger : themeColors.textMuted} />
+                    </TouchableOpacity>
+                  ))}
+                </View>
               </>
             )}
           </ScrollView>
@@ -3700,9 +3821,13 @@ export function MoreScreen({ route }) {
                             confirmText: 'Delete',
                             danger: true,
                             onConfirm: async () => {
-                              await api.delete(`/expenses/${expId}`);
-                              setDetailExpense(null);
-                              loadSection('expenses');
+                              try {
+                                await api.delete(`/expenses/${expId}`);
+                                setDetailExpense(null);
+                                loadSection('expenses');
+                              } catch (err) {
+                                showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete expense', type: 'error' });
+                              }
                             },
                           });
                         }}
@@ -3810,6 +3935,7 @@ export function MoreScreen({ route }) {
                       amountPaise: Math.round(amt * 100),
                       expenseDate: expForm.expenseDate ? new Date(`${expForm.expenseDate}T12:00:00`).toISOString() : new Date().toISOString(),
                       notes: expForm.notes.trim(),
+                      ...(expForm._editId && expForm.category !== 'staff' ? { staffId: null, staffName: '' } : {}),
                     };
                     if (expForm._editId) {
                       await api.patch(`/expenses/${expForm._editId}`, payload);
@@ -3859,7 +3985,7 @@ export function MoreScreen({ route }) {
                 placeholder="e.g. 9876543210"
                 placeholderTextColor={themeColors.textMuted}
                 keyboardType="phone-pad"
-                maxLength={10}
+                maxLength={14}
                 value={bizForm.phone}
                 onChangeText={(v) => {
                   const cleaned = sanitizeIndianPhone(v);
@@ -4282,6 +4408,8 @@ export function MoreScreen({ route }) {
                         setInvBusyId(inv._id);
                         try {
                           await printBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                        } catch (err) {
+                          showAlert({ title: 'Print Failed', message: err?.message || 'Could not print invoice PDF', type: 'error' });
                         } finally {
                           setInvBusyId(null);
                         }
@@ -4296,6 +4424,8 @@ export function MoreScreen({ route }) {
                         setInvBusyId(inv._id);
                         try {
                           await shareBookingPdf(shareBk, business || business?.name, { invoice: inv });
+                        } catch (err) {
+                          showAlert({ title: 'Share Failed', message: err?.message || 'Could not share invoice PDF', type: 'error' });
                         } finally {
                           setInvBusyId(null);
                         }
@@ -4375,7 +4505,7 @@ export function MoreScreen({ route }) {
                 placeholderTextColor={themeColors.textMuted}
                 placeholder="10-digit Mobile (optional)"
                 keyboardType="phone-pad"
-                maxLength={10}
+                maxLength={14}
                 value={custForm.phone}
                 onChangeText={(v) => setCustForm({ ...custForm, phone: sanitizeIndianPhone(v) })}
               />
@@ -4727,13 +4857,13 @@ export function MoreScreen({ route }) {
                     <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
                       <TouchableOpacity
                         style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
-                        onPress={() => Linking.openURL(`tel:${phone}`)}
+                        onPress={() => Linking.openURL(`tel:${phone}`).catch(() => {})}
                       >
                         <Text style={styles.primaryBtnText}>Call</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={[styles.primaryBtn, { flex: 1, backgroundColor: '#16A34A', marginBottom: 0 }]}
-                        onPress={() => Linking.openURL(`https://wa.me/${waPhone}`)}
+                        onPress={() => Linking.openURL(`https://wa.me/${waPhone}`).catch(() => {})}
                       >
                         <Text style={styles.primaryBtnText}>WhatsApp</Text>
                       </TouchableOpacity>
@@ -5002,55 +5132,61 @@ export function MoreScreen({ route }) {
 
                   {staffDetailTab === 'details' && (
                     <>
-                      <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
-                        <TouchableOpacity
-                          style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
-                          onPress={() => {
-                            const target = detailStaff;
-                            if (!target) return;
-                            setStaffForm({
-                              _editId: target._id,
-                              name: target.userId?.name || '',
-                              phone: target.userId?.phone || '',
-                              email: target.userId?.email || '',
-                              password: '',
-                              canLogin: target.canLogin !== false,
-                              excludeFromBookingStaff: !!target.excludeFromBookingStaff,
-                              roleIds: (target.roleIds || []).filter(Boolean).map((r) => r?._id || r),
-                              branchIds: (target.branchIds || []).filter(Boolean).map((b) => b?._id || b),
-                            });
-                            setShowStaffPw(false);
-                            setStaffRolePickerOpen(false);
-                            setDetailStaff(null);
-                            setOpenAddStaff(true);
-                          }}
-                        >
-                          <Text style={styles.primaryBtnText}>Edit Staff</Text>
-                        </TouchableOpacity>
-                        {!detailStaff.isOwner && (
+                      {can('employees.manage') && (
+                        <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
                           <TouchableOpacity
-                            style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
+                            style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
                             onPress={() => {
-                              const stId = detailStaff?._id;
-                              const stName = detailStaff?.userId?.name || 'this staff member';
-                              if (!stId) return;
-                              showConfirm({
-                                title: 'Delete Staff?',
-                                message: `Remove ${stName} from your business?`,
-                                confirmText: 'Delete',
-                                danger: true,
-                                onConfirm: async () => {
-                                  await api.delete(`/employees/${stId}`);
-                                  setDetailStaff(null);
-                                  loadSection('team');
-                                },
+                              const target = detailStaff;
+                              if (!target) return;
+                              setStaffForm({
+                                _editId: target._id,
+                                name: target.userId?.name || '',
+                                phone: target.userId?.phone || '',
+                                email: target.userId?.email || '',
+                                password: '',
+                                canLogin: target.canLogin !== false,
+                                excludeFromBookingStaff: !!target.excludeFromBookingStaff,
+                                roleIds: (target.roleIds || []).filter(Boolean).map((r) => r?._id || r),
+                                branchIds: (target.branchIds || []).filter(Boolean).map((b) => b?._id || b),
                               });
+                              setShowStaffPw(false);
+                              setStaffRolePickerOpen(false);
+                              setDetailStaff(null);
+                              setOpenAddStaff(true);
                             }}
                           >
-                            <Text style={styles.primaryBtnText}>Delete</Text>
+                            <Text style={styles.primaryBtnText}>Edit Staff</Text>
                           </TouchableOpacity>
-                        )}
-                      </View>
+                          {!detailStaff.isOwner && (
+                            <TouchableOpacity
+                              style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
+                              onPress={() => {
+                                const stId = detailStaff?._id;
+                                const stName = detailStaff?.userId?.name || 'this staff member';
+                                if (!stId) return;
+                                showConfirm({
+                                  title: 'Delete Staff?',
+                                  message: `Remove ${stName} from your business?`,
+                                  confirmText: 'Delete',
+                                  danger: true,
+                                  onConfirm: async () => {
+                                    try {
+                                      await api.delete(`/employees/${stId}`);
+                                      setDetailStaff(null);
+                                      loadSection('team');
+                                    } catch (err) {
+                                      showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete staff', type: 'error' });
+                                    }
+                                  },
+                                });
+                              }}
+                            >
+                              <Text style={styles.primaryBtnText}>Delete</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      )}
 
                       <View style={cardStyle}>
                         <View style={[styles.rowBetween, { marginBottom: 10 }]}>
@@ -5100,13 +5236,13 @@ export function MoreScreen({ route }) {
                         <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
                           <TouchableOpacity
                             style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
-                            onPress={() => Linking.openURL(`tel:${phone}`)}
+                            onPress={() => Linking.openURL(`tel:${phone}`).catch(() => {})}
                           >
                             <Text style={styles.primaryBtnText}>Call</Text>
                           </TouchableOpacity>
                           <TouchableOpacity
                             style={[styles.primaryBtn, { flex: 1, backgroundColor: '#16A34A', marginBottom: 0 }]}
-                            onPress={() => Linking.openURL(`https://wa.me/${waPhone}`)}
+                            onPress={() => Linking.openURL(`https://wa.me/${waPhone}`).catch(() => {})}
                           >
                             <Text style={styles.primaryBtnText}>WhatsApp</Text>
                           </TouchableOpacity>
@@ -5171,7 +5307,7 @@ export function MoreScreen({ route }) {
                               <Text style={{ color: themeColors.textMuted, fontSize: 12, marginTop: 2 }}>
                                 {bp.label} • {formatDate(bp.date)}
                               </Text>
-                              {bp.customerChargePaise !== bp.payoutPaise && (
+                              {(bp.customerChargePaise || 0) > 0 && bp.customerChargePaise !== bp.payoutPaise && (
                                 <Text style={{ color: themeColors.success, fontSize: 11, fontWeight: '700', marginTop: 2 }}>
                                   Billed: {formatINR(bp.customerChargePaise)} • Margin: {formatINR(bp.customerChargePaise - bp.payoutPaise)}
                                 </Text>
@@ -5325,19 +5461,21 @@ export function MoreScreen({ route }) {
                             Total Paid: {formatINR(staffSalaries.reduce((acc, s) => acc + (s.amountPaise || 0), 0))}
                           </Text>
                         </View>
-                        <TouchableOpacity
-                          style={{ backgroundColor: themeColors.primary, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 }}
-                          onPress={() => {
-                            const d = new Date();
-                            const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                            setSalaryForm({ amount: '', paidDate: todayStr, payoutType: 'salary', note: '' });
-                            setOpenAddSalary((v) => !v);
-                          }}
-                        >
-                          <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>
-                            {openAddSalary ? 'Cancel' : '+ Add Salary'}
-                          </Text>
-                        </TouchableOpacity>
+                        {can('employees.manage') && (
+                          <TouchableOpacity
+                            style={{ backgroundColor: themeColors.primary, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 }}
+                            onPress={() => {
+                              const d = new Date();
+                              const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                              setSalaryForm({ amount: '', paidDate: todayStr, payoutType: 'salary', note: '' });
+                              setOpenAddSalary((v) => !v);
+                            }}
+                          >
+                            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>
+                              {openAddSalary ? 'Cancel' : '+ Add Salary'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
 
                       {openAddSalary && (
@@ -5456,23 +5594,29 @@ export function MoreScreen({ route }) {
                               <Text style={{ color: themeColors.primary, fontSize: 13, fontWeight: '800' }}>
                                 {formatINR(sal.amountPaise)}
                               </Text>
-                              <TouchableOpacity
-                                onPress={() =>
-                                  showConfirm({
-                                    title: 'Delete Salary Record?',
-                                    message: `Delete ${formatINR(sal.amountPaise)} payout?`,
-                                    confirmText: 'Delete',
-                                    danger: true,
-                                    onConfirm: async () => {
-                                      await api.delete(`/employees/salaries/${sal._id}`);
-                                      const res = await api.get(`/employees/${detailStaff._id}/salaries`);
-                                      setStaffSalaries(res.data.salaries || []);
-                                    },
-                                  })
-                                }
-                              >
-                                <Ionicons name="trash-outline" size={18} color={themeColors.danger} />
-                              </TouchableOpacity>
+                              {can('employees.manage') && (
+                                <TouchableOpacity
+                                  onPress={() =>
+                                    showConfirm({
+                                      title: 'Delete Salary Record?',
+                                      message: `Delete ${formatINR(sal.amountPaise)} payout?`,
+                                      confirmText: 'Delete',
+                                      danger: true,
+                                      onConfirm: async () => {
+                                        try {
+                                          await api.delete(`/employees/salaries/${sal._id}`);
+                                          const res = await api.get(`/employees/${detailStaff._id}/salaries`);
+                                          setStaffSalaries(res.data.salaries || []);
+                                        } catch (err) {
+                                          showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete salary record', type: 'error' });
+                                        }
+                                      },
+                                    })
+                                  }
+                                >
+                                  <Ionicons name="trash-outline" size={18} color={themeColors.danger} />
+                                </TouchableOpacity>
+                              )}
                             </View>
                           </View>
                         ))
@@ -5610,7 +5754,7 @@ export function MoreScreen({ route }) {
                   )}
                 </View>
 
-                {detailMaint.status !== 'completed' && (
+                {can('maintenance.manage') && detailMaint.status !== 'completed' && (
                   <TouchableOpacity
                     style={[styles.primaryBtn, { backgroundColor: themeColors.success, marginTop: 10, marginBottom: 4 }]}
                     onPress={() => {
@@ -5625,52 +5769,58 @@ export function MoreScreen({ route }) {
                   </TouchableOpacity>
                 )}
 
-                <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
-                  <TouchableOpacity
-                    style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary }]}
-                    onPress={() => {
-                      const cfArr = Object.entries(detailMaint.customFields || {}).map(([key, value]) => ({ key, value: String(value) }));
-                      setMaintForm({
-                        _editId: detailMaint._id,
-                        equipmentId: detailMaint.equipmentId?._id || detailMaint.equipmentId || '',
-                        assetId: detailMaint.assetId?._id || detailMaint.assetId || '',
-                        title: detailMaint.title || '',
-                        costRupees: detailMaint.costPaise ? String(Math.round(detailMaint.costPaise / 100)) : '',
-                        quantity: String(detailMaint.quantity || 1),
-                        scheduledDate: detailMaint.scheduledDate ? toYMD(new Date(detailMaint.scheduledDate)) : toYMD(new Date()),
-                        expectedReturnDate: detailMaint.expectedReturnDate ? toYMD(new Date(detailMaint.expectedReturnDate)) : '',
-                        customFields: cfArr,
-                        _cfKey: '',
-                        _cfVal: '',
-                        _pickerOpen: false,
-                        _assetPickerOpen: false,
-                      });
-                      setDetailMaint(null);
-                      setOpenAddMaint(true);
-                    }}
-                  >
-                    <Text style={styles.primaryBtnText}>Edit</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger }]}
-                    onPress={() => {
-                      const id = detailMaint._id;
-                      showConfirm({
-                        title: 'Delete Maintenance?',
-                        message: 'Delete this maintenance record and restore stock?',
-                        confirmText: 'Delete',
-                        danger: true,
-                        onConfirm: async () => {
-                          await api.delete(`/maintenance/${id}`);
-                          setDetailMaint(null);
-                          loadSection('maintenance');
-                        },
-                      });
-                    }}
-                  >
-                    <Text style={styles.primaryBtnText}>Delete</Text>
-                  </TouchableOpacity>
-                </View>
+                {can('maintenance.manage') && (
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary }]}
+                      onPress={() => {
+                        const cfArr = Object.entries(detailMaint.customFields || {}).map(([key, value]) => ({ key, value: String(value) }));
+                        setMaintForm({
+                          _editId: detailMaint._id,
+                          equipmentId: detailMaint.equipmentId?._id || detailMaint.equipmentId || '',
+                          assetId: detailMaint.assetId?._id || detailMaint.assetId || '',
+                          title: detailMaint.title || '',
+                          costRupees: detailMaint.costPaise ? String(Number((detailMaint.costPaise / 100).toFixed(2))) : '',
+                          quantity: String(detailMaint.quantity || 1),
+                          scheduledDate: detailMaint.scheduledDate ? toYMD(new Date(detailMaint.scheduledDate)) : toYMD(new Date()),
+                          expectedReturnDate: detailMaint.expectedReturnDate ? toYMD(new Date(detailMaint.expectedReturnDate)) : '',
+                          customFields: cfArr,
+                          _cfKey: '',
+                          _cfVal: '',
+                          _pickerOpen: false,
+                          _assetPickerOpen: false,
+                        });
+                        setDetailMaint(null);
+                        setOpenAddMaint(true);
+                      }}
+                    >
+                      <Text style={styles.primaryBtnText}>Edit</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger }]}
+                      onPress={() => {
+                        const id = detailMaint._id;
+                        showConfirm({
+                          title: 'Delete Maintenance?',
+                          message: 'Delete this maintenance record and restore stock?',
+                          confirmText: 'Delete',
+                          danger: true,
+                          onConfirm: async () => {
+                            try {
+                              await api.delete(`/maintenance/${id}`);
+                              setDetailMaint(null);
+                              loadSection('maintenance');
+                            } catch (err) {
+                              showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete maintenance record', type: 'error' });
+                            }
+                          },
+                        });
+                      }}
+                    >
+                      <Text style={styles.primaryBtnText}>Delete</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </ScrollView>
             )}
           </View>
@@ -5723,7 +5873,10 @@ export function MoreScreen({ route }) {
           animationType="slide"
           presentationStyle="pageSheet"
           onRequestClose={() => {
-            setMaintForm((p) => ({ ...p, _pickerOpen: false, _assetPickerOpen: false }));
+            if (maintForm._pickerOpen || maintForm._assetPickerOpen) {
+              setMaintForm((p) => ({ ...p, _pickerOpen: false, _assetPickerOpen: false }));
+              return;
+            }
             setOpenAddMaint(false);
           }}
         >
@@ -5972,78 +6125,88 @@ export function MoreScreen({ route }) {
               </TouchableOpacity>
             </ScrollView>
 
-            <Modal visible={!!maintForm._pickerOpen} transparent animationType="fade" onRequestClose={() => setMaintForm({ ...maintForm, _pickerOpen: false })}>
-              <TouchableOpacity
-                style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
-                activeOpacity={1}
-                onPress={() => setMaintForm({ ...maintForm, _pickerOpen: false })}
-              >
-                <View style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}>
-                  <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
-                    Select Equipment
-                  </Text>
-                  <ScrollView>
-                    {equipmentList.map((eq) => (
-                      <TouchableOpacity
-                        key={eq._id}
-                        onPress={() => {
-                          const firstAvail = (eq.assets || []).find((a) => a.status === 'available');
-                          setMaintForm({ ...maintForm, equipmentId: eq._id, assetId: firstAvail?._id || '', _pickerOpen: false });
-                        }}
-                        style={{ paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: themeColors.border, flexDirection: 'row', justifyContent: 'space-between' }}
-                      >
-                        <Text style={{ color: themeColors.text, fontWeight: '600' }}>{eq.name}</Text>
-                        <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
-                          Avail: {eq.assetSummary?.available ?? eq.totalQuantity ?? 0}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-              </TouchableOpacity>
-            </Modal>
+            {!!maintForm._pickerOpen && (
+              <View style={[StyleSheet.absoluteFillObject, { zIndex: 999, elevation: 20 }]}>
+                <TouchableOpacity
+                  style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
+                  activeOpacity={1}
+                  onPress={() => setMaintForm({ ...maintForm, _pickerOpen: false })}
+                >
+                  <View
+                    onStartShouldSetResponder={() => true}
+                    style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}
+                  >
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
+                      Select Equipment
+                    </Text>
+                    <ScrollView>
+                      {equipmentList.map((eq) => (
+                        <TouchableOpacity
+                          key={eq._id}
+                          onPress={() => {
+                            const firstAvail = (eq.assets || []).find((a) => a.status === 'available');
+                            setMaintForm({ ...maintForm, equipmentId: eq._id, assetId: firstAvail?._id || '', _pickerOpen: false });
+                          }}
+                          style={{ paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: themeColors.border, flexDirection: 'row', justifyContent: 'space-between' }}
+                        >
+                          <Text style={{ color: themeColors.text, fontWeight: '600' }}>{eq.name}</Text>
+                          <Text style={{ color: themeColors.textMuted, fontSize: 12 }}>
+                            Avail: {eq.assetSummary?.available ?? eq.totalQuantity ?? 0}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                </TouchableOpacity>
+              </View>
+            )}
 
-            <Modal visible={!!maintForm._assetPickerOpen} transparent animationType="fade" onRequestClose={() => setMaintForm({ ...maintForm, _assetPickerOpen: false })}>
-              <TouchableOpacity
-                style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
-                activeOpacity={1}
-                onPress={() => setMaintForm({ ...maintForm, _assetPickerOpen: false })}
-              >
-                <View style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}>
-                  <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
-                    Select Unit / Asset
-                  </Text>
-                  <ScrollView>
-                    {(() => {
-                      const eq = equipmentList.find((e) => e._id === maintForm.equipmentId);
-                      const availAssets = (eq?.assets || []).filter((a) => a.status === 'available');
-                      return availAssets.map((a) => {
-                        const active = maintForm.assetId === a._id;
-                        return (
-                          <TouchableOpacity
-                            key={a._id}
-                            onPress={() => setMaintForm({ ...maintForm, assetId: a._id, _assetPickerOpen: false })}
-                            style={{
-                              paddingVertical: 12,
-                              borderBottomWidth: 1,
-                              borderBottomColor: themeColors.border,
-                              flexDirection: 'row',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                            }}
-                          >
-                            <Text style={{ color: active ? '#D97706' : themeColors.text, fontWeight: active ? '800' : '600' }}>
-                              {a.assetCode}{a.serialNumber ? ` (${a.serialNumber})` : ''}
-                            </Text>
-                            {active && <Ionicons name="checkmark-circle" size={18} color="#D97706" />}
-                          </TouchableOpacity>
-                        );
-                      });
-                    })()}
-                  </ScrollView>
-                </View>
-              </TouchableOpacity>
-            </Modal>
+            {!!maintForm._assetPickerOpen && (
+              <View style={[StyleSheet.absoluteFillObject, { zIndex: 999, elevation: 20 }]}>
+                <TouchableOpacity
+                  style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
+                  activeOpacity={1}
+                  onPress={() => setMaintForm({ ...maintForm, _assetPickerOpen: false })}
+                >
+                  <View
+                    onStartShouldSetResponder={() => true}
+                    style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 360, padding: 14 }}
+                  >
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: themeColors.text, marginBottom: 10 }}>
+                      Select Unit / Asset
+                    </Text>
+                    <ScrollView>
+                      {(() => {
+                        const eq = equipmentList.find((e) => e._id === maintForm.equipmentId);
+                        const availAssets = (eq?.assets || []).filter((a) => a.status === 'available');
+                        return availAssets.map((a) => {
+                          const active = maintForm.assetId === a._id;
+                          return (
+                            <TouchableOpacity
+                              key={a._id}
+                              onPress={() => setMaintForm({ ...maintForm, assetId: a._id, _assetPickerOpen: false })}
+                              style={{
+                                paddingVertical: 12,
+                                borderBottomWidth: 1,
+                                borderBottomColor: themeColors.border,
+                                flexDirection: 'row',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                              }}
+                            >
+                              <Text style={{ color: active ? '#D97706' : themeColors.text, fontWeight: active ? '800' : '600' }}>
+                                {a.assetCode}{a.serialNumber ? ` (${a.serialNumber})` : ''}
+                              </Text>
+                              {active && <Ionicons name="checkmark-circle" size={18} color="#D97706" />}
+                            </TouchableOpacity>
+                          );
+                        });
+                      })()}
+                    </ScrollView>
+                  </View>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </Modal>
 
@@ -6160,7 +6323,12 @@ export function MoreScreen({ route }) {
           </View>
         </Modal>
 
-        <Modal visible={openAddStaff} animationType="slide" presentationStyle="pageSheet" onRequestClose={closeStaffModal}>
+        <Modal
+          visible={openAddStaff}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => (staffRolePickerOpen ? setStaffRolePickerOpen(false) : closeStaffModal())}
+        >
           <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
             <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
               <Text style={[styles.modalTitle, { color: themeColors.text }]}>
@@ -6170,7 +6338,11 @@ export function MoreScreen({ route }) {
                 <Ionicons name="close" size={26} color={themeColors.text} />
               </TouchableOpacity>
             </View>
-            <View style={{ padding: 18 }}>
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+              style={{ flex: 1 }}
+            >
+              <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
               <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
                 {[
                   { val: true, label: 'App Login Staff' },
@@ -6206,7 +6378,7 @@ export function MoreScreen({ route }) {
                 placeholderTextColor={themeColors.textMuted}
                 placeholder="10-digit Mobile Number *"
                 keyboardType="phone-pad"
-                maxLength={10}
+                maxLength={14}
                 value={staffForm.phone}
                 onChangeText={(v) => setStaffForm({ ...staffForm, phone: sanitizeIndianPhone(v) })}
               />
@@ -6329,89 +6501,7 @@ export function MoreScreen({ route }) {
                 </>
               )}
 
-              <Modal visible={staffRolePickerOpen} transparent animationType="fade" onRequestClose={() => setStaffRolePickerOpen(false)}>
-                <TouchableOpacity
-                  style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
-                  activeOpacity={1}
-                  onPress={() => setStaffRolePickerOpen(false)}
-                >
-                  <View style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 380, padding: 16 }}>
-                    <View style={[styles.rowBetween, { marginBottom: 10 }]}>
-                      <Text style={{ fontSize: 16, fontWeight: '800', color: themeColors.text }}>Select Staff Role</Text>
-                      <TouchableOpacity
-                        onPress={() => {
-                          setStaffRolePickerOpen(false);
-                          setRoleForm({
-                            _editId: null,
-                            name: '',
-                            permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
-                          });
-                          reopenStaffAfterRoleRef.current = true;
-                          setOpenAddStaff(false);
-                          if (roleReopenTimerRef.current) clearTimeout(roleReopenTimerRef.current);
-                          roleReopenTimerRef.current = setTimeout(() => {
-                            roleReopenTimerRef.current = null;
-                            setOpenAddRole(true);
-                          }, 250);
-                        }}
-                      >
-                        <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 13 }}>+ New Role</Text>
-                      </TouchableOpacity>
-                    </View>
-                    <ScrollView>
-                      {roles.length === 0 ? (
-                        <Text style={{ color: themeColors.textMuted, paddingVertical: 14 }}>
-                          No roles created yet. Tap "+ New Role" above to create one.
-                        </Text>
-                      ) : (
-                        roles.map((r) => {
-                          const active = (staffForm.roleIds || []).includes(r._id);
-                          return (
-                            <TouchableOpacity
-                              key={r._id}
-                              onPress={() => {
-                                setStaffForm((prev) => ({
-                                  ...prev,
-                                  roleIds: active
-                                    ? (prev.roleIds || []).filter((id) => id !== r._id)
-                                    : [...(prev.roleIds || []), r._id],
-                                }));
-                              }}
-                              style={{
-                                paddingVertical: 12,
-                                borderBottomWidth: 1,
-                                borderBottomColor: themeColors.border,
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                              }}
-                            >
-                              <View style={{ flex: 1, paddingRight: 8 }}>
-                                <Text style={{ color: themeColors.text, fontWeight: '700', fontSize: 14 }}>{r.name}</Text>
-                                <Text style={{ color: themeColors.textMuted, fontSize: 11 }} numberOfLines={1}>
-                                  {(r.permissionKeys || []).length} permissions
-                                </Text>
-                              </View>
-                              <Ionicons
-                                name={active ? 'checkbox' : 'square-outline'}
-                                size={22}
-                                color={active ? themeColors.primary : themeColors.textMuted}
-                              />
-                            </TouchableOpacity>
-                          );
-                        })
-                      )}
-                    </ScrollView>
-                    <TouchableOpacity
-                      style={[styles.primaryBtn, { backgroundColor: themeColors.primary, marginTop: 12, marginBottom: 0 }]}
-                      onPress={() => setStaffRolePickerOpen(false)}
-                    >
-                      <Text style={styles.primaryBtnText}>Done</Text>
-                    </TouchableOpacity>
-                  </View>
-                </TouchableOpacity>
-              </Modal>
-              {branches.length > 0 && (
+                  {branches.length > 0 && (
                 <View style={{ marginBottom: 14 }}>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: themeColors.textMuted, marginBottom: 6 }}>
                     Assign Branch / Yard (Optional)
@@ -6490,9 +6580,21 @@ export function MoreScreen({ route }) {
                     showAlert({ title: 'Invalid Mobile Number', message: 'Enter a valid 10-digit Indian mobile number (starts with 6-9).', type: 'error' });
                     return;
                   }
+                  const allowLogin = staffForm.canLogin !== false;
+                  if (allowLogin && (staffForm.roleIds || []).length === 0) {
+                    showAlert({ title: 'Role Required', message: 'Assign at least one role for app login staff.', type: 'error' });
+                    return;
+                  }
+                  if (allowLogin && !staffForm._editId && (!staffForm.password || staffForm.password.length < 6)) {
+                    showAlert({ title: 'Password Required', message: 'Enter an app password of at least 6 characters.', type: 'error' });
+                    return;
+                  }
+                  if (allowLogin && staffForm._editId && staffForm.password && staffForm.password.length < 6) {
+                    showAlert({ title: 'Invalid Password', message: 'New password must be at least 6 characters.', type: 'error' });
+                    return;
+                  }
                   setStaffSaving(true);
                   try {
-                    const allowLogin = staffForm.canLogin !== false;
                     if (staffForm._editId) {
                       await api.patch(`/employees/${staffForm._editId}`, {
                         name: staffForm.name.trim(),
@@ -6510,7 +6612,7 @@ export function MoreScreen({ route }) {
                         canLogin: allowLogin,
                         excludeFromBookingStaff: allowLogin ? !!staffForm.excludeFromBookingStaff : false,
                         branchIds: staffForm.branchIds || [],
-                        ...(allowLogin ? { email: staffForm.email.trim(), password: staffForm.password || 'Staff@123', roleIds: staffForm.roleIds || [] } : {}),
+                        ...(allowLogin ? { email: staffForm.email.trim(), password: staffForm.password, roleIds: staffForm.roleIds || [] } : {}),
                       });
                     }
                     closeStaffModal();
@@ -6525,7 +6627,96 @@ export function MoreScreen({ route }) {
               >
                 <Text style={styles.primaryBtnText}>{staffSaving ? 'Saving...' : staffForm._editId ? 'Update Staff' : 'Save Staff'}</Text>
               </TouchableOpacity>
-            </View>
+              </ScrollView>
+            </KeyboardAvoidingView>
+
+            {staffRolePickerOpen && (
+              <View style={[StyleSheet.absoluteFillObject, { zIndex: 999, elevation: 20 }]}>
+                <TouchableOpacity
+                  style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}
+                  activeOpacity={1}
+                  onPress={() => setStaffRolePickerOpen(false)}
+                >
+                  <View
+                    onStartShouldSetResponder={() => true}
+                    style={{ backgroundColor: themeColors.card, borderRadius: 14, maxHeight: 380, padding: 16 }}
+                  >
+                    <View style={[styles.rowBetween, { marginBottom: 10 }]}>
+                      <Text style={{ fontSize: 16, fontWeight: '800', color: themeColors.text }}>Select Staff Role</Text>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setStaffRolePickerOpen(false);
+                          setRoleForm({
+                            _editId: null,
+                            name: '',
+                            permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
+                          });
+                          reopenStaffAfterRoleRef.current = true;
+                          setOpenAddStaff(false);
+                          if (roleReopenTimerRef.current) clearTimeout(roleReopenTimerRef.current);
+                          roleReopenTimerRef.current = setTimeout(() => {
+                            roleReopenTimerRef.current = null;
+                            setOpenAddRole(true);
+                          }, 250);
+                        }}
+                      >
+                        <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 13 }}>+ New Role</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <ScrollView>
+                      {roles.length === 0 ? (
+                        <Text style={{ color: themeColors.textMuted, paddingVertical: 14 }}>
+                          No roles created yet. Tap "+ New Role" above to create one.
+                        </Text>
+                      ) : (
+                        roles.map((r) => {
+                          const active = (staffForm.roleIds || []).includes(r._id);
+                          return (
+                            <TouchableOpacity
+                              key={r._id}
+                              onPress={() => {
+                                setStaffForm((prev) => ({
+                                  ...prev,
+                                  roleIds: active
+                                    ? (prev.roleIds || []).filter((id) => id !== r._id)
+                                    : [...(prev.roleIds || []), r._id],
+                                }));
+                              }}
+                              style={{
+                                paddingVertical: 12,
+                                borderBottomWidth: 1,
+                                borderBottomColor: themeColors.border,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                              }}
+                            >
+                              <View style={{ flex: 1, paddingRight: 8 }}>
+                                <Text style={{ color: themeColors.text, fontWeight: '700', fontSize: 14 }}>{r.name}</Text>
+                                <Text style={{ color: themeColors.textMuted, fontSize: 11 }} numberOfLines={1}>
+                                  {(r.permissionKeys || []).length} permissions
+                                </Text>
+                              </View>
+                              <Ionicons
+                                name={active ? 'checkbox' : 'square-outline'}
+                                size={22}
+                                color={active ? themeColors.primary : themeColors.textMuted}
+                              />
+                            </TouchableOpacity>
+                          );
+                        })
+                      )}
+                    </ScrollView>
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, { backgroundColor: themeColors.primary, marginTop: 12, marginBottom: 0 }]}
+                      onPress={() => setStaffRolePickerOpen(false)}
+                    >
+                      <Text style={styles.primaryBtnText}>Done</Text>
+                    </TouchableOpacity>
+                  </View>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </Modal>
 
@@ -6680,9 +6871,13 @@ export function MoreScreen({ route }) {
                             confirmText: 'Delete',
                             danger: true,
                             onConfirm: async () => {
-                              await api.delete(`/roles/${target._id}`);
-                              setDetailRole(null);
-                              loadSection('team');
+                              try {
+                                await api.delete(`/roles/${target._id}`);
+                                setDetailRole(null);
+                                loadSection('team');
+                              } catch (err) {
+                                showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete role', type: 'error' });
+                              }
                             },
                           });
                         }}
@@ -7089,49 +7284,55 @@ export function MoreScreen({ route }) {
               );
               return (
                 <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
-                  <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
-                    <TouchableOpacity
-                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
-                      onPress={() => {
-                        const assignedIds = employeesLoadedForBranch
-                          ? employees
-                            .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(detailBranch?._id)))
-                            .map((m) => m._id)
-                          : [];
-                        setBranchForm({
-                          _editId: detailBranch._id,
-                          name: detailBranch.name || '',
-                          town: detailBranch.town || '',
-                          phone: detailBranch.phone || '',
-                          staffIds: assignedIds,
-                        });
-                        setDetailBranch(null);
-                        setOpenAddBranch(true);
-                      }}
-                    >
-                      <Text style={styles.primaryBtnText}>Edit Branch</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
-                      onPress={() => {
-                        const brId = detailBranch._id;
-                        const brName = detailBranch.name;
-                        showConfirm({
-                          title: 'Delete Branch?',
-                          message: `Delete branch "${brName}"?`,
-                          confirmText: 'Delete',
-                          danger: true,
-                          onConfirm: async () => {
-                            await api.delete(`/branches/${brId}`);
-                            setDetailBranch(null);
-                            loadSection('branches');
-                          },
-                        });
-                      }}
-                    >
-                      <Text style={styles.primaryBtnText}>Delete</Text>
-                    </TouchableOpacity>
-                  </View>
+                  {can(['branches.manage', 'settings.manage']) && (
+                    <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                      <TouchableOpacity
+                        style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
+                        onPress={() => {
+                          const assignedIds = employeesLoadedForBranch
+                            ? employees
+                              .filter((m) => !m.isOwner && (m.branchIds || []).some((b) => b && String(b?._id || b) === String(detailBranch?._id)))
+                              .map((m) => m._id)
+                            : [];
+                          setBranchForm({
+                            _editId: detailBranch._id,
+                            name: detailBranch.name || '',
+                            town: detailBranch.town || '',
+                            phone: detailBranch.phone || '',
+                            staffIds: assignedIds,
+                          });
+                          setDetailBranch(null);
+                          setOpenAddBranch(true);
+                        }}
+                      >
+                        <Text style={styles.primaryBtnText}>Edit Branch</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.danger, marginBottom: 0 }]}
+                        onPress={() => {
+                          const brId = detailBranch._id;
+                          const brName = detailBranch.name;
+                          showConfirm({
+                            title: 'Delete Branch?',
+                            message: `Delete branch "${brName}"?`,
+                            confirmText: 'Delete',
+                            danger: true,
+                            onConfirm: async () => {
+                              try {
+                                await api.delete(`/branches/${brId}`);
+                                setDetailBranch(null);
+                                loadSection('branches');
+                              } catch (err) {
+                                showAlert({ title: 'Delete Failed', message: err.response?.data?.error || 'Could not delete branch', type: 'error' });
+                              }
+                            },
+                          });
+                        }}
+                      >
+                        <Text style={styles.primaryBtnText}>Delete</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
 
                   <View style={cardStyle}>
                     <View style={[styles.rowBetween, { marginBottom: 10 }]}>
@@ -7201,7 +7402,7 @@ export function MoreScreen({ route }) {
                               {eq.assetSummary?.available ?? eq.totalQuantity ?? 0} / {eq.assetSummary?.total ?? eq.totalQuantity ?? 0} Avail
                             </Text>
                           </View>
-                          {branches.length > 1 && (
+                          {branches.length > 1 && can('equipment.edit') && (
                             <TouchableOpacity
                               onPress={() => setMoveEqTarget(eq)}
                               style={{ alignSelf: 'flex-start', marginTop: 6, backgroundColor: themeColors.primaryLight, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}
@@ -7271,7 +7472,11 @@ export function MoreScreen({ route }) {
                 <Ionicons name="close" size={26} color={themeColors.text} />
               </TouchableOpacity>
             </View>
-            <View style={{ padding: 18 }}>
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+              style={{ flex: 1 }}
+            >
+              <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
               <TextInput
                 style={inputStyle}
                 placeholderTextColor={themeColors.textMuted}
@@ -7291,7 +7496,7 @@ export function MoreScreen({ route }) {
                 placeholderTextColor={themeColors.textMuted}
                 placeholder="Contact Phone"
                 keyboardType="phone-pad"
-                maxLength={10}
+                maxLength={14}
                 value={branchForm.phone}
                 onChangeText={(v) => setBranchForm({ ...branchForm, phone: sanitizeIndianPhone(v) })}
               />
@@ -7370,7 +7575,8 @@ export function MoreScreen({ route }) {
               >
                 <Text style={styles.primaryBtnText}>{branchSaving ? 'Saving...' : branchForm._editId ? 'Update Branch' : 'Save Branch'}</Text>
               </TouchableOpacity>
-            </View>
+              </ScrollView>
+            </KeyboardAvoidingView>
           </View>
         </Modal>
       </View>

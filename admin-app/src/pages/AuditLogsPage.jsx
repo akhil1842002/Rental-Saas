@@ -18,6 +18,25 @@ import { adminApi } from '../api/client.js';
 import { exportToCsv } from '../utils/csvExport.js';
 import { AdminPagination } from '../components/AdminPagination.jsx';
 
+const formatDetailValue = (v) => {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'object') {
+    try {
+      return JSON.stringify(v);
+    } catch {
+      return String(v);
+    }
+  }
+  return String(v);
+};
+
+const formatDetails = (details) => {
+  if (!details || typeof details !== 'object') return '';
+  const entries = Object.entries(details);
+  if (!entries.length) return '';
+  return entries.map(([k, v]) => `${k}: ${formatDetailValue(v)}`).join(' • ');
+};
+
 export function AuditLogsPage() {
   const [logs, setLogs] = useState([]);
   const [total, setTotal] = useState(0);
@@ -27,21 +46,21 @@ export function AuditLogsPage() {
   const [search, setSearch] = useState('');
 
   useEffect(() => {
+    const trimmedSearch = search.trim();
     adminApi
       .get('/admin/audit-logs', {
-        params: { page: page + 1, limit: rowsPerPage, scope },
+        params: {
+          page: page + 1,
+          limit: rowsPerPage,
+          scope,
+          ...(trimmedSearch ? { search: trimmedSearch } : {}),
+        },
       })
       .then((res) => {
         setLogs(res.data.logs || []);
         setTotal(res.data.pagination?.total || 0);
       });
-  }, [page, rowsPerPage, scope]);
-
-  const filtered = search.trim()
-    ? logs.filter((l) =>
-        `${l.action} ${l.actorName} ${l.targetType}`.toLowerCase().includes(search.toLowerCase())
-      )
-    : logs;
+  }, [page, rowsPerPage, scope, search]);
 
   return (
     <Stack spacing={2.5}>
@@ -57,7 +76,10 @@ export function AuditLogsPage() {
               size="small"
               placeholder="Filter by action or actor..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setPage(0);
+                setSearch(e.target.value);
+              }}
               sx={{ minWidth: { sm: 240 } }}
             />
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
@@ -80,12 +102,14 @@ export function AuditLogsPage() {
                 onClick={() =>
                   exportToCsv(
                     'audit-logs.csv',
-                    ['Scope', 'Action', 'Actor', 'Target', 'Timestamp'],
-                    filtered.map((l) => [
+                    ['Scope', 'Action', 'Actor', 'Target', 'Target ID', 'Details', 'Timestamp'],
+                    logs.map((l) => [
                       l.scope,
                       l.action,
                       l.actorName || 'System',
                       l.targetType || '',
+                      l.targetId || '',
+                      formatDetails(l.details),
                       new Date(l.createdAt).toLocaleString('en-IN'),
                     ])
                   )
@@ -112,7 +136,7 @@ export function AuditLogsPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {filtered.map((log) => (
+              {logs.map((log) => (
                 <TableRow key={log._id} hover>
                   <TableCell>
                     <Chip
@@ -137,11 +161,7 @@ export function AuditLogsPage() {
                   </TableCell>
                   <TableCell>
                     <Typography variant="caption" color="text.secondary">
-                      {log.details && Object.keys(log.details).length
-                        ? Object.entries(log.details)
-                            .map(([k, v]) => `${k}: ${v}`)
-                            .join(' • ')
-                        : '-'}
+                      {formatDetails(log.details) || '-'}
                     </Typography>
                   </TableCell>
                   <TableCell align="right">
@@ -151,7 +171,7 @@ export function AuditLogsPage() {
                   </TableCell>
                 </TableRow>
               ))}
-              {filtered.length === 0 && (
+              {logs.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={6} align="center" sx={{ py: 5 }}>
                     <Typography variant="body2" color="text.secondary" fontWeight={600}>

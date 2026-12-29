@@ -20,6 +20,10 @@ import { SupportTicket } from '../models/SupportTicket.js';
 import { PlatformSettings } from '../models/PlatformSettings.js';
 
 async function seed() {
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PROD_SEED !== 'true') {
+    console.error('Refusing to run seed script in production without ALLOW_PROD_SEED=true.');
+    process.exit(1);
+  }
   await connectDB();
   console.log('Connected to MongoDB. Seeding initial data...');
 

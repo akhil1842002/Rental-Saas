@@ -46,10 +46,11 @@ export function SupportPage() {
   const [editTarget, setEditTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
 
-  const load = () => {
+  const load = (silent = false) => {
     adminApi
       .get('/admin/support', {
         params: { page: page + 1, limit: rowsPerPage, status: statusFilter, search },
+        ...(silent ? { silent: true } : {}),
       })
       .then((res) => {
         setTickets(res.data.tickets || []);
@@ -58,9 +59,13 @@ export function SupportPage() {
   };
 
   useEffect(() => {
-    load();
-    const timer = setInterval(load, 15000);
-    const onFocus = () => load();
+    setSelected([]);
+  }, [page, rowsPerPage, statusFilter, search]);
+
+  useEffect(() => {
+    load(false);
+    const timer = setInterval(() => load(true), 15000);
+    const onFocus = () => load(true);
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);

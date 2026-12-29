@@ -429,12 +429,26 @@ export function AuthProvider({ children }) {
     const next = order[(order.indexOf(lang) + 1) % order.length];
     setLang(next);
     await AsyncStorage.setItem('owner_lang', next);
+    if (user) {
+      try {
+        await api.patch('/users/me/language', { language: next });
+      } catch {
+        // best-effort sync until backend supports all locales
+      }
+    }
   };
 
   const setLanguage = async (nextLang) => {
     const next = strings[nextLang] ? nextLang : 'en';
     setLang(next);
     await AsyncStorage.setItem('owner_lang', next);
+    if (user) {
+      try {
+        await api.patch('/users/me/language', { language: next });
+      } catch {
+        // best-effort sync until backend supports all locales
+      }
+    }
   };
 
   const toggleTheme = async () => {

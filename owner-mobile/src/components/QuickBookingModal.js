@@ -65,7 +65,7 @@ function DropdownField({ label, valueLabel, placeholder, onPress, error, themeCo
 }
 
 export function QuickBookingModal({ visible, onClose, onCreated, initialStartDate }) {
-  const { themeColors, business, setBusiness } = useAuth();
+  const { themeColors, business, setBusiness, can } = useAuth();
   const [categoryList, setCategoryList] = useState([]);
   const { showAlert } = usePopup();
 
@@ -303,6 +303,24 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     return String(diffDays);
   };
 
+  const syncCartDurations = (sDate, sTime, eDate, eTime) => {
+    setCartItems((prev) =>
+      prev.length === 0
+        ? prev
+        : prev.map((it) => {
+          if (it.rentalUnit === 'fixed') return it;
+          if (it.rentalUnit === 'hour') {
+            const hrs = computeAutoHours(sDate, sTime, eDate, eTime);
+            return hrs ? { ...it, duration: Number(hrs) || it.duration } : it;
+          }
+          return {
+            ...it,
+            duration: Number(computeDurationFromDates(sDate, eDate, it.rentalUnit)) || it.duration,
+          };
+        })
+    );
+  };
+
   const applyRentalUnit = (unit, eq = selectedEquipment) => {
     setRentalUnit(unit);
     if (eq) {
@@ -314,9 +332,12 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       setEndDateStr(baseStart);
       const hrs = computeAutoHours(baseStart, startTimeStr, baseStart, endTimeStr);
       if (hrs) setDuration(hrs);
+      syncCartDurations(baseStart, startTimeStr, baseStart, endTimeStr);
     } else {
+      const nextEnd = computeEndDateForUnit(baseStart, unit, 1);
       setDuration('1');
-      setEndDateStr(computeEndDateForUnit(baseStart, unit, 1));
+      setEndDateStr(nextEnd);
+      syncCartDurations(baseStart, startTimeStr, nextEnd, endTimeStr);
     }
   };
 
@@ -442,6 +463,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
     } else {
       setDuration(computeDurationFromDates(sYmd, eYmd, rentalUnit));
     }
+    syncCartDurations(sYmd, startTimeStr, eYmd, endTimeStr);
     setErrors((prev) => ({ ...prev, startDate: '', endDate: '' }));
   };
 
@@ -538,12 +560,25 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
       return equipmentList
         .filter((e) => !q || e.name.toLowerCase().includes(q))
         .map((e) => {
+          const isSerialized = e.trackingType === 'serialized';
+          const assets = Array.isArray(e.assets) ? e.assets : [];
           const avail = e.assetSummary?.available ?? e.totalQuantity ?? 0;
+          const bookableAssets = isSerialized
+            ? assets.filter((a) => !['maintenance', 'inactive'].includes(a.status)).length
+            : (e.totalQuantity ?? 0);
+          const disabled = isSerialized
+            ? (assets.length > 0 ? bookableAssets <= 0 : (e.assetSummary?.total ?? 0) <= 0)
+            : bookableAssets <= 0;
+          const statusLabel = avail > 0
+            ? `Avail: ${avail}`
+            : !disabled
+              ? 'Rented / Reserved now'
+              : 'Unavailable / Inactive';
           return {
             id: e._id,
-            label: `${e.name} (${avail > 0 ? `Avail: ${avail}` : 'Unavailable / Inactive'})`,
+            label: `${e.name} (${statusLabel})`,
             selected: equipmentId === e._id,
-            disabled: avail <= 0,
+            disabled,
             raw: e,
           };
         });
@@ -651,7 +686,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 placeholderTextColor={themeColors.textMuted}
                 placeholder="10-digit Mobile (optional for walk-in)"
                 keyboardType="phone-pad"
-                maxLength={10}
+                maxLength={14}
                 value={newPhone}
                 onChangeText={(v) => {
                   setErrors({ ...errors, newPhone: '' });
@@ -950,8 +985,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               timeValue={startTimeStr}
               onTimeChange={(nextTime, nextDate) => {
                 setStartTimeStr(nextTime);
-                const hrs = computeAutoHours(nextDate || startDateStr, nextTime, endDateStr, endTimeStr);
+                const sDate = nextDate || startDateStr;
+                const hrs = computeAutoHours(sDate, nextTime, endDateStr, endTimeStr);
                 if (hrs) setDuration(hrs);
+                syncCartDurations(sDate, nextTime, endDateStr, endTimeStr);
               }}
               onChange={(v) => {
                 setErrors({ ...errors, startDate: '' });
@@ -964,6 +1001,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 } else {
                   setDuration(computeDurationFromDates(v, nextEnd, rentalUnit));
                 }
+                syncCartDurations(v, startTimeStr, nextEnd, endTimeStr);
               }}
               error={errors.startDate}
               themeColors={themeColors}
@@ -977,8 +1015,10 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
               timeValue={endTimeStr}
               onTimeChange={(nextTime, nextDate) => {
                 setEndTimeStr(nextTime);
-                const hrs = computeAutoHours(startDateStr, startTimeStr, nextDate || endDateStr, nextTime);
+                const eDate = nextDate || endDateStr;
+                const hrs = computeAutoHours(startDateStr, startTimeStr, eDate, nextTime);
                 if (hrs) setDuration(hrs);
+                syncCartDurations(startDateStr, startTimeStr, eDate, nextTime);
               }}
               onChange={(v) => {
                 setErrors({ ...errors, endDate: '' });
@@ -989,6 +1029,7 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 } else {
                   setDuration(computeDurationFromDates(startDateStr, v, rentalUnit));
                 }
+                syncCartDurations(startDateStr, startTimeStr, v, endTimeStr);
               }}
               error={errors.endDate}
               themeColors={themeColors}
@@ -1101,13 +1142,29 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                 setEditingCustomKey(null);
                 setNewCustomLabel('');
                 setNewCustomValue('');
+                if (!can('settings.manage')) {
+                  showAlert({
+                    title: 'Applied to This Booking',
+                    message: 'Saving permanent custom booking fields requires Settings permission. This change applies to this booking only.',
+                    type: 'info',
+                  });
+                  return;
+                }
                 try {
                   const res = await api.patch('/business/settings', { customBookingFields: updatedList });
                   if (res.data?.business) {
                     setBusiness?.(res.data.business);
                     setExtraOwnerFields([]);
                   }
-                } catch { }
+                } catch (err) {
+                  showAlert({
+                    title: 'Saved for This Booking Only',
+                    message: err.response?.status === 403
+                      ? 'You do not have permission to rename permanent booking fields.'
+                      : err.response?.data?.error || 'Could not persist field rename.',
+                    type: 'info',
+                  });
+                }
                 return;
               }
               const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
@@ -1122,13 +1179,29 @@ export function QuickBookingModal({ visible, onClose, onCreated, initialStartDat
                   ? allOwnerFields.map((x) => (x.key === key ? { ...x, label: lbl, enabled: true } : x))
                   : [...allOwnerFields, newField];
                 setExtraOwnerFields((prev) => (prev.some((x) => x.key === key) ? prev : [...prev, newField]));
-                try {
-                  const res = await api.patch('/business/settings', { customBookingFields: nextList });
-                  if (res.data?.business) {
-                    setBusiness?.(res.data.business);
-                    setExtraOwnerFields([]);
+                if (!can('settings.manage')) {
+                  showAlert({
+                    title: 'Applied to This Booking',
+                    message: 'Saving permanent custom booking fields requires Settings permission. This field is enabled for this booking only.',
+                    type: 'info',
+                  });
+                } else {
+                  try {
+                    const res = await api.patch('/business/settings', { customBookingFields: nextList });
+                    if (res.data?.business) {
+                      setBusiness?.(res.data.business);
+                      setExtraOwnerFields([]);
+                    }
+                  } catch (err) {
+                    showAlert({
+                      title: 'Saved for This Booking Only',
+                      message: err.response?.status === 403
+                        ? 'You do not have permission to save permanent booking fields.'
+                        : err.response?.data?.error || 'Could not persist custom field.',
+                      type: 'info',
+                    });
                   }
-                } catch { }
+                }
               }
               setNewCustomLabel('');
               setNewCustomValue('');

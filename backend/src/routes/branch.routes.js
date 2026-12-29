@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Branch } from '../models/Branch.js';
 import { BusinessMember } from '../models/BusinessMember.js';
+import { Equipment } from '../models/Equipment.js';
 import { requireAnyPermission } from '../middleware/auth.js';
 import { assertFound } from '../utils/errors.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
@@ -72,6 +73,10 @@ export async function branchRoutes(app) {
     await BusinessMember.updateMany(
       { businessId: req.businessId },
       { $pull: { branchIds: branch._id } }
+    );
+    await Equipment.updateMany(
+      { businessId: req.businessId, branchId: branch._id },
+      { $unset: { branchId: 1 } }
     );
     return { deleted: true, branchId: branch._id };
   });

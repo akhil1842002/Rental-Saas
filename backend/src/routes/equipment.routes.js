@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { Booking } from '../models/Booking.js';
+import { Branch } from '../models/Branch.js';
 import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
 import { Category } from '../models/Category.js';
 import { requirePermission } from '../middleware/auth.js';
@@ -10,6 +11,20 @@ import { checkAvailability } from '../utils/availability.js';
 import { assertPlanLimit } from '../utils/planLimits.js';
 import { bulkImportEquipment, deleteEquipmentSafely, getEffectiveAttributes, resolveUniqueAssetCode } from '../utils/equipmentImport.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
+
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const ratesPatchSchema = z.object({
+  hourlyPaise: z.number().int().min(0).optional(),
+  dailyPaise: z.number().int().min(0).optional(),
+  weeklyPaise: z.number().int().min(0).optional(),
+  monthlyPaise: z.number().int().min(0).optional(),
+  acrePaise: z.number().int().min(0).optional(),
+  quantityPaise: z.number().int().min(0).optional(),
+  customPaise: z.number().int().min(0).optional(),
+});
 
 const equipmentSchema = z.object({
   name: z.string().optional().default(''),
@@ -174,11 +189,12 @@ export async function equipmentRoutes(app) {
     if (category) filter.categorySlug = category;
     if (branchId && branchId !== 'all') filter.branchId = branchId;
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { brand: { $regex: search, $options: 'i' } },
-        { model: { $regex: search, $options: 'i' } },
-        { categorySlug: { $regex: search, $options: 'i' } },
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { brand: { $regex: safeSearch, $options: 'i' } },
+        { model: { $regex: safeSearch, $options: 'i' } },
+        { categorySlug: { $regex: safeSearch, $options: 'i' } },
       ];
     }
 
@@ -296,6 +312,12 @@ export async function equipmentRoutes(app) {
     await assertPlanLimit({ businessId: req.businessId, resource: 'equipment' });
     const body = equipmentSchema.parse(req.body);
     const { initialAssetCode, ...rest } = body;
+    if (rest.branchId) {
+      const branchExists = await Branch.exists({ _id: rest.branchId, businessId: req.businessId });
+      if (!branchExists) {
+        throw new AppError('Selected branch does not belong to this business', 400, 'INVALID_BRANCH');
+      }
+    }
 
     const filteredAttributes = await validateAndFilterAttributes(
       body.categorySlug,
@@ -395,16 +417,31 @@ export async function equipmentRoutes(app) {
   });
 
   app.patch('/equipment/:id', { preHandler: requirePermission('equipment.edit') }, async (req) => {
-    const body = equipmentSchema.partial().parse(req.body);
+    const patchSchema = equipmentSchema
+      .omit({ rates: true })
+      .partial()
+      .extend({ rates: ratesPatchSchema.optional() });
+    const body = patchSchema.parse(req.body);
     const existing = assertFound(
       await Equipment.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Equipment not found'
     );
+    if (body.branchId) {
+      const branchExists = await Branch.exists({ _id: body.branchId, businessId: req.businessId });
+      if (!branchExists) {
+        throw new AppError('Selected branch does not belong to this business', 400, 'INVALID_BRANCH');
+      }
+    }
+    const existingRates =
+      typeof existing.rates?.toObject === 'function' ? existing.rates.toObject() : (existing.rates || {});
+    if (body.rates !== undefined) {
+      body.rates = { ...existingRates, ...body.rates };
+    }
     if (body.attributes !== undefined) {
       const catSlug = body.categorySlug || existing.categorySlug;
       const subSlug = body.subcategorySlug !== undefined ? body.subcategorySlug : existing.subcategorySlug;
       body.attributes = await validateAndFilterAttributes(catSlug, body.attributes, subSlug);
-      body.rates = syncRatesFromAttributes(body.rates || existing.rates || {}, body.attributes, !req.body?.rates);
+      body.rates = syncRatesFromAttributes(body.rates || existingRates, body.attributes, !req.body?.rates);
       if (!body.name && (body.attributes.equipmentName || body.attributes.name)) {
         body.name = String(body.attributes.equipmentName || body.attributes.name).trim();
       }
@@ -449,13 +486,17 @@ export async function equipmentRoutes(app) {
 
   app.patch('/assets/:assetId', { preHandler: requirePermission('assets.manage') }, async (req) => {
     const body = assetSchema.partial().parse(req.body);
-    const asset = assertFound(
-      await EquipmentAsset.findOneAndUpdate(
-        { _id: req.params.assetId, businessId: req.businessId },
-        { $set: body },
-        { new: true }
-      ),
+    const existing = assertFound(
+      await EquipmentAsset.findOne({ _id: req.params.assetId, businessId: req.businessId }),
       'Asset not found'
+    );
+    if (existing.status === 'inactive' && body.status && body.status !== 'inactive') {
+      await assertPlanLimit({ businessId: req.businessId, resource: 'assets' });
+    }
+    const asset = await EquipmentAsset.findOneAndUpdate(
+      { _id: req.params.assetId, businessId: req.businessId },
+      { $set: body },
+      { new: true }
     );
     return { asset };
   });
@@ -537,7 +578,7 @@ export async function equipmentRoutes(app) {
       });
       return {
         available: true,
-        availableQuantity: result.availableQuantity,
+        availableQuantity: result.remaining ?? (result.asset ? 1 : 0),
         totalQuantity: result.equipment?.totalQuantity || 0,
         bookedSlots,
       };

@@ -49,10 +49,17 @@ export function ConfirmDeleteDialog({
 
   const cfg = palette[variant] || palette.danger;
 
+  const handleClose = (event, reason) => {
+    if (loading && (reason === 'backdropClick' || reason === 'escapeKeyDown')) return;
+    if (loading) return;
+    onClose?.(event, reason);
+  };
+
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
+      disableEscapeKeyDown={Boolean(loading)}
       fullWidth
       maxWidth="xs"
       PaperProps={{
@@ -90,7 +97,7 @@ export function ConfirmDeleteDialog({
         </Typography>
 
         <Stack direction="row" spacing={1.5}>
-          <Button fullWidth onClick={onClose} variant="outlined" size="large">
+          <Button fullWidth onClick={handleClose} variant="outlined" size="large" disabled={loading}>
             Cancel
           </Button>
           <Button

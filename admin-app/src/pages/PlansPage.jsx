@@ -249,7 +249,7 @@ export function PlansPage() {
           </Typography>
         </div>
         <Stack direction="row" spacing={1}>
-          {!plans.some((p) => (p.monthlyPricePaise || 0) === 0 && (p.annualPricePaise || 0) === 0) && (
+          {!plans.some((p) => p.isActive !== false && (p.monthlyPricePaise || 0) === 0 && (p.annualPricePaise || 0) === 0) && (
             <Button variant="outlined" color="success" startIcon={<AddIcon />} onClick={openCreateFreeTrial}>
               Add Free Trial Plan
             </Button>
@@ -304,8 +304,8 @@ export function PlansPage() {
                   </Typography>
 
                   <Stack spacing={0.6} mb={2.5}>
-                    {(p.features || []).map((f) => (
-                      <Typography key={f} variant="body2">• {f}</Typography>
+                    {(p.features || []).map((f, idx) => (
+                      <Typography key={`${idx}-${f}`} variant="body2">• {f}</Typography>
                     ))}
                   </Stack>
 

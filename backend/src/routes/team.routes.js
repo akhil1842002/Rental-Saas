@@ -25,6 +25,108 @@ import { assertPlanLimit } from '../utils/planLimits.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 import { indianPhoneRequired } from '../utils/validators.js';
 
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function timingSafeHexEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function assertValidBranchIds(businessId, branchIds = []) {
+  const uniqueIds = Array.from(new Set((branchIds || []).map(String).filter(Boolean)));
+  if (!uniqueIds.length) return;
+  const count = await Branch.countDocuments({ businessId, _id: { $in: uniqueIds } });
+  if (count !== uniqueIds.length) {
+    throw new AppError('One or more selected branches do not belong to this business', 400, 'INVALID_BRANCH');
+  }
+}
+
+async function assertAssignableRoles(businessId, req, roleIds = []) {
+  const uniqueIds = Array.from(new Set((roleIds || []).map(String).filter(Boolean)));
+  if (!uniqueIds.length) return;
+  const roles = await TenantRole.find({ businessId, _id: { $in: uniqueIds } }).select('permissionKeys').lean();
+  if (roles.length !== uniqueIds.length) {
+    throw new AppError('One or more selected roles do not belong to this business', 400, 'INVALID_ROLE');
+  }
+  if (!req.membership?.isOwner) {
+    const myPerms = new Set(req.permissions || []);
+    for (const r of roles) {
+      if ((r.permissionKeys || []).some((k) => !myPerms.has(k))) {
+        throw new AppError('Cannot assign a role with permissions you do not hold', 403, 'PRIVILEGE_ESCALATION');
+      }
+    }
+  }
+}
+
+async function assertCanManageMember(businessId, req, existingMember) {
+  if (req.membership?.isOwner) return;
+  if (!existingMember.roleIds?.length) return;
+  const roles = await TenantRole.find({ businessId, _id: { $in: existingMember.roleIds } })
+    .select('permissionKeys')
+    .lean();
+  const myPerms = new Set(req.permissions || []);
+  for (const r of roles) {
+    if ((r.permissionKeys || []).some((k) => !myPerms.has(k))) {
+      throw new AppError('Cannot modify a staff member with higher permissions than yours', 403, 'PRIVILEGE_ESCALATION');
+    }
+  }
+}
+
+async function verifyRazorpayPayment({
+  orderId,
+  paymentId,
+  signature,
+  expectedAmountPaise,
+  rzpKey,
+  rzpSecret,
+}) {
+  if (!orderId || !paymentId || !signature) {
+    throw new AppError('Razorpay payment verification required', 400, 'PAYMENT_VERIFICATION_REQUIRED');
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', rzpSecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+  if (!timingSafeHexEqual(expectedSig, signature)) {
+    throw new AppError('Invalid Razorpay payment signature', 400, 'INVALID_PAYMENT_SIGNATURE');
+  }
+  const existingPay = await SubscriptionPayment.findOne({
+    razorpayPaymentId: paymentId,
+    transactionType: 'payment',
+  });
+  if (existingPay) {
+    throw new AppError('This payment has already been redeemed', 409, 'PAYMENT_ALREADY_USED');
+  }
+  if (rzpKey && process.env.NODE_ENV !== 'test') {
+    const auth = Buffer.from(`${rzpKey}:${rzpSecret}`).toString('base64');
+    let payRes;
+    try {
+      payRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+        method: 'GET',
+        headers: { Authorization: `Basic ${auth}` },
+      });
+    } catch {
+      throw new AppError('Could not verify payment with Razorpay', 502, 'PAYMENT_FETCH_FAILED');
+    }
+    if (!payRes.ok) {
+      throw new AppError('Could not verify payment with Razorpay', 400, 'PAYMENT_VERIFICATION_FAILED');
+    }
+    const payData = await payRes.json();
+    const status = String(payData?.status || '').toLowerCase();
+    if (
+      String(payData?.order_id || '') !== String(orderId) ||
+      Number(payData?.amount) !== Number(expectedAmountPaise) ||
+      String(payData?.currency || '').toUpperCase() !== 'INR' ||
+      !['captured', 'authorized'].includes(status)
+    ) {
+      throw new AppError('Razorpay payment details do not match this order', 400, 'PAYMENT_MISMATCH');
+    }
+  }
+}
+
 export async function teamRoutes(app) {
   app.get('/permissions', { preHandler: requirePermission('roles.view') }, async () => {
     return { permissions: TENANT_PERMISSIONS };
@@ -49,6 +151,13 @@ export async function teamRoutes(app) {
     });
     const body = schema.parse(req.body);
     const validKeys = body.permissionKeys.filter((k) => TENANT_PERMISSIONS.includes(k));
+    if (!req.membership?.isOwner) {
+      const myPerms = new Set(req.permissions || []);
+      if (validKeys.some((k) => !myPerms.has(k))) {
+        throw new AppError('Cannot grant permissions you do not hold', 403, 'PRIVILEGE_ESCALATION');
+      }
+    }
+    await assertValidBranchIds(req.businessId, body.dataScope?.branchIds || []);
 
     const role = await TenantRole.create({
       businessId: req.businessId,
@@ -82,6 +191,20 @@ export async function teamRoutes(app) {
     const body = schema.parse(req.body);
     if (body.permissionKeys) {
       body.permissionKeys = body.permissionKeys.filter((k) => TENANT_PERMISSIONS.includes(k));
+    }
+
+    const existingRole = assertFound(
+      await TenantRole.findOne({ _id: req.params.id, businessId: req.businessId }),
+      'Role not found'
+    );
+    if (!req.membership?.isOwner) {
+      const myPerms = new Set(req.permissions || []);
+      if ((existingRole.permissionKeys || []).some((k) => !myPerms.has(k))) {
+        throw new AppError('Cannot modify a role with permissions you do not hold', 403, 'PRIVILEGE_ESCALATION');
+      }
+      if (body.permissionKeys && body.permissionKeys.some((k) => !myPerms.has(k))) {
+        throw new AppError('Cannot grant permissions you do not hold', 403, 'PRIVILEGE_ESCALATION');
+      }
     }
 
     const role = assertFound(
@@ -139,6 +262,10 @@ export async function teamRoutes(app) {
       branchIds: z.array(z.string()).default([]),
     });
     const body = schema.parse(req.body);
+    await assertValidBranchIds(req.businessId, body.branchIds || []);
+    if (body.canLogin) {
+      await assertAssignableRoles(req.businessId, req, body.roleIds || []);
+    }
 
     let user = await User.findOne({ phone: body.phone.trim() });
     if (user) {
@@ -217,6 +344,16 @@ export async function teamRoutes(app) {
     }
     if (body.canLogin === false && String(existing.userId) === String(req.user._id)) {
       throw new AppError('You cannot disable your own login', 400, 'SELF_PROTECTED');
+    }
+    await assertCanManageMember(req.businessId, req, existing);
+    if (body.status === 'active' && existing.status === 'inactive') {
+      await assertPlanLimit({ businessId: req.businessId, resource: 'staff' });
+    }
+    if (body.branchIds !== undefined) {
+      await assertValidBranchIds(req.businessId, body.branchIds);
+    }
+    if (body.roleIds !== undefined) {
+      await assertAssignableRoles(req.businessId, req, body.roleIds);
     }
 
     const update = {};
@@ -447,13 +584,21 @@ export async function teamRoutes(app) {
     let updatedUser = null;
     if (req.membership?.isOwner) {
       const userSet = {};
+      const userUnset = {};
       if (bizFields.phone !== undefined) userSet.phone = bizFields.phone.trim();
       if (typeof isWhatsappNumber === 'boolean') userSet.isWhatsappNumber = isWhatsappNumber;
-      if (email !== undefined) userSet.email = email ? email.trim().toLowerCase() : undefined;
-      const userUnset = {};
-      if (email === '') {
-        delete userSet.email;
-        userUnset.email = '';
+      if (email !== undefined) {
+        const cleanEmail = email ? email.trim().toLowerCase() : '';
+        const prevUser = await User.findById(req.user._id).select('email').lean();
+        const prevEmail = String(prevUser?.email || '').trim().toLowerCase();
+        if (cleanEmail) {
+          userSet.email = cleanEmail;
+        } else {
+          userUnset.email = 1;
+        }
+        if (prevEmail !== cleanEmail) {
+          userUnset.googleId = 1;
+        }
       }
       const userUpdateDoc = {
         ...(Object.keys(userSet).length ? { $set: userSet } : {}),
@@ -474,10 +619,11 @@ export async function teamRoutes(app) {
     const search = String(req.query?.search || '').trim();
     const filter = { businessId: req.businessId };
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { ticketNumber: { $regex: search, $options: 'i' } },
-        { subject: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
+        { ticketNumber: { $regex: safeSearch, $options: 'i' } },
+        { subject: { $regex: safeSearch, $options: 'i' } },
+        { description: { $regex: safeSearch, $options: 'i' } },
       ];
     }
     const baseQuery = SupportTicket.find(filter).sort({ createdAt: -1 });
@@ -544,11 +690,15 @@ export async function teamRoutes(app) {
       billingCycle: z.enum(['monthly', 'annual', 'trial']).default('monthly'),
     });
     const body = schema.parse(req.body || {});
-    const plan = assertFound(await SubscriptionPlan.findById(body.planId), 'Plan not found');
-    const isTrial = plan.monthlyPricePaise === 0 || body.billingCycle === 'trial';
+    const plan = await SubscriptionPlan.findById(body.planId);
+    if (!plan || plan.isActive === false) {
+      throw new AppError('Plan not found or inactive', 404, 'PLAN_NOT_FOUND');
+    }
+    const isTrial = plan.monthlyPricePaise === 0;
+    const effectiveCycle = isTrial ? 'trial' : (body.billingCycle === 'annual' ? 'annual' : 'monthly');
     const amountPaise = isTrial
       ? 0
-      : body.billingCycle === 'annual'
+      : effectiveCycle === 'annual'
       ? plan.annualPricePaise
       : plan.monthlyPricePaise;
 
@@ -559,7 +709,7 @@ export async function teamRoutes(app) {
         amountPaise: 0,
         currency: 'INR',
         planName: plan.name,
-        billingCycle: body.billingCycle,
+        billingCycle: effectiveCycle,
       };
     }
 
@@ -580,7 +730,7 @@ export async function teamRoutes(app) {
           notes: {
             businessId: String(req.businessId),
             planId: String(plan._id),
-            billingCycle: body.billingCycle,
+            billingCycle: effectiveCycle,
           },
         }),
       });
@@ -595,8 +745,12 @@ export async function teamRoutes(app) {
         amountPaise: order.amount,
         currency: order.currency || 'INR',
         planName: plan.name,
-        billingCycle: body.billingCycle,
+        billingCycle: effectiveCycle,
       };
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      throw new AppError('Payment gateway is not configured', 503, 'SERVICE_UNAVAILABLE');
     }
 
     return {
@@ -606,7 +760,7 @@ export async function teamRoutes(app) {
       amountPaise,
       currency: 'INR',
       planName: plan.name,
-      billingCycle: body.billingCycle,
+      billingCycle: effectiveCycle,
     };
   });
 
@@ -620,7 +774,10 @@ export async function teamRoutes(app) {
       paymentMethod: z.string().optional().default('upi'),
     });
     const body = schema.parse(req.body);
-    const plan = assertFound(await SubscriptionPlan.findById(body.planId), 'Plan not found');
+    const plan = await SubscriptionPlan.findById(body.planId);
+    if (!plan || plan.isActive === false) {
+      throw new AppError('Plan not found or inactive', 404, 'PLAN_NOT_FOUND');
+    }
 
     const [equipmentCount, assetCount, branchCount, staffCount] = await Promise.all([
       Equipment.countDocuments({ businessId: req.businessId, status: 'active' }),
@@ -650,27 +807,38 @@ export async function teamRoutes(app) {
       );
     }
 
-    const isTrial = plan.monthlyPricePaise === 0 || body.billingCycle === 'trial';
+    const isTrial = plan.monthlyPricePaise === 0;
+    const effectiveCycle = isTrial ? 'trial' : (body.billingCycle === 'annual' ? 'annual' : 'monthly');
     const now = new Date();
-    const renewal = new Date(now);
-    renewal.setDate(renewal.getDate() + (isTrial ? (plan.trialDays || 14) : body.billingCycle === 'annual' ? 365 : 30));
     const amountPaise = isTrial
       ? 0
-      : body.billingCycle === 'annual'
+      : effectiveCycle === 'annual'
       ? plan.annualPricePaise
       : plan.monthlyPricePaise;
 
+    const rzpKey = process.env.RAZORPAY_KEY_ID || '';
     const rzpSecret = process.env.RAZORPAY_KEY_SECRET || '';
-    if (amountPaise > 0 && rzpSecret) {
-      if (!body.razorpayOrderId || !body.razorpayPaymentId || !body.razorpaySignature) {
-        throw new AppError('Razorpay payment verification required', 400, 'PAYMENT_VERIFICATION_REQUIRED');
+    if (amountPaise > 0) {
+      if (process.env.NODE_ENV === 'production' && (!rzpKey || !rzpSecret)) {
+        throw new AppError('Payment gateway is not configured', 503, 'SERVICE_UNAVAILABLE');
       }
-      const expectedSig = crypto
-        .createHmac('sha256', rzpSecret)
-        .update(`${body.razorpayOrderId}|${body.razorpayPaymentId}`)
-        .digest('hex');
-      if (expectedSig !== body.razorpaySignature) {
-        throw new AppError('Invalid Razorpay payment signature', 400, 'INVALID_PAYMENT_SIGNATURE');
+      if (rzpSecret) {
+        await verifyRazorpayPayment({
+          orderId: body.razorpayOrderId,
+          paymentId: body.razorpayPaymentId,
+          signature: body.razorpaySignature,
+          expectedAmountPaise: amountPaise,
+          rzpKey,
+          rzpSecret,
+        });
+      } else if (body.razorpayPaymentId) {
+        const existingPay = await SubscriptionPayment.findOne({
+          razorpayPaymentId: body.razorpayPaymentId,
+          transactionType: 'payment',
+        });
+        if (existingPay) {
+          throw new AppError('This payment has already been redeemed', 409, 'PAYMENT_ALREADY_USED');
+        }
       }
     }
     const lockedEntitlements = {
@@ -682,11 +850,22 @@ export async function teamRoutes(app) {
 
     let sub = await Subscription.findOne({ businessId: req.businessId });
     const prevPlanId = sub?.planId;
+    const baseRenewalDate =
+      !isTrial &&
+      sub &&
+      sub.status === 'active' &&
+      String(sub.planId) === String(plan._id) &&
+      sub.renewalDate
+        ? new Date(Math.max(now.getTime(), new Date(sub.renewalDate).getTime()))
+        : new Date(now);
+    const renewal = new Date(baseRenewalDate);
+    renewal.setDate(renewal.getDate() + (isTrial ? (plan.trialDays || 14) : effectiveCycle === 'annual' ? 365 : 30));
+
     if (!sub) {
       sub = await Subscription.create({
         businessId: req.businessId,
         planId: plan._id,
-        billingCycle: isTrial ? 'trial' : body.billingCycle,
+        billingCycle: effectiveCycle,
         status: isTrial ? 'trialing' : 'active',
         startDate: now,
         renewalDate: renewal,
@@ -695,7 +874,7 @@ export async function teamRoutes(app) {
       });
     } else {
       sub.planId = plan._id;
-      sub.billingCycle = isTrial ? 'trial' : body.billingCycle;
+      sub.billingCycle = effectiveCycle;
       sub.status = isTrial ? 'trialing' : 'active';
       sub.startDate = now;
       sub.renewalDate = renewal;
@@ -715,10 +894,11 @@ export async function teamRoutes(app) {
         method: body.paymentMethod || 'upi',
         gateway: rzpSecret ? 'razorpay_live' : 'razorpay_demo',
         razorpayOrderId: body.razorpayOrderId || '',
-        razorpayPaymentId: body.razorpayPaymentId || `pay_demo_${Date.now()}`,
+        razorpayPaymentId:
+          body.razorpayPaymentId || `pay_demo_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
         razorpaySignature: body.razorpaySignature || '',
         status: 'succeeded',
-        notes: prevPlanId ? `Plan changed to ${plan.name} (${body.billingCycle})` : `Subscribed to ${plan.name}`,
+        notes: prevPlanId ? `Plan changed to ${plan.name} (${effectiveCycle})` : `Subscribed to ${plan.name}`,
         createdBy: req.user._id,
       });
     }
@@ -762,6 +942,12 @@ export async function teamRoutes(app) {
 
     let refund = null;
     if (body.requestRefund && prevAmount > 0 && sub.billingCycle !== 'trial') {
+      const latestPay = await SubscriptionPayment.findOne({
+        businessId: req.businessId,
+        subscriptionId: sub._id,
+        transactionType: 'payment',
+        status: 'succeeded',
+      }).sort({ createdAt: -1 });
       refund = await SubscriptionPayment.create({
         businessId: req.businessId,
         subscriptionId: sub._id,
@@ -769,6 +955,10 @@ export async function teamRoutes(app) {
         planName: sub.planId?.name || 'Plan',
         transactionType: 'refund',
         amountPaise: prevAmount,
+        method: latestPay?.method || 'upi',
+        gateway: latestPay?.gateway || 'razorpay_demo',
+        razorpayOrderId: latestPay?.razorpayOrderId || '',
+        razorpayPaymentId: latestPay?.razorpayPaymentId || '',
         status: 'pending',
         notes: `Refund requested by owner: ${body.reason}`,
         createdBy: req.user._id,
@@ -809,7 +999,8 @@ export async function teamRoutes(app) {
     const q = req.query || {};
     const keyId = String(q.keyId || process.env.RAZORPAY_KEY_ID || '').replace(/[<>"']/g, '');
     const orderId = String(q.orderId || '').replace(/[<>"']/g, '');
-    const amount = Math.max(0, Number(q.amount || 0));
+    const rawAmount = Number(q.amount);
+    const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
     const bizName = String(q.name || 'RentFlow Subscription').replace(/[<>"']/g, '');
     const planName = String(q.planName || 'Plan').replace(/[<>"']/g, '');
     const phone = String(q.phone || '').replace(/[<>"']/g, '');
@@ -897,9 +1088,26 @@ export async function teamRoutes(app) {
             const plan = await SubscriptionPlan.findById(notes.planId);
             if (plan) {
               const billingCycle = notes.billingCycle === 'annual' ? 'annual' : 'monthly';
+              const expectedAmountPaise =
+                billingCycle === 'annual' ? plan.annualPricePaise : plan.monthlyPricePaise;
               const amountPaise = Math.max(0, Number(pay.amount || 0));
+              if (
+                Number.isFinite(expectedAmountPaise) &&
+                expectedAmountPaise > 0 &&
+                amountPaise !== expectedAmountPaise
+              ) {
+                return reply.code(200).send({ received: true, ignored: 'amount_mismatch' });
+              }
               const now = new Date();
-              const renewalDate = new Date(now);
+              const existingSub = await Subscription.findOne({ businessId: notes.businessId });
+              const baseDate =
+                existingSub &&
+                existingSub.status === 'active' &&
+                String(existingSub.planId) === String(plan._id) &&
+                existingSub.renewalDate
+                  ? new Date(Math.max(now.getTime(), new Date(existingSub.renewalDate).getTime()))
+                  : new Date(now);
+              const renewalDate = new Date(baseDate);
               renewalDate.setDate(renewalDate.getDate() + (billingCycle === 'annual' ? 365 : 30));
               const sub = await Subscription.findOneAndUpdate(
                 { businessId: notes.businessId },
@@ -921,20 +1129,27 @@ export async function teamRoutes(app) {
                 },
                 { new: true, upsert: true }
               );
-              await SubscriptionPayment.create({
-                businessId: notes.businessId,
-                subscriptionId: sub._id,
-                planId: plan._id,
-                planName: plan.name,
-                transactionType: 'payment',
-                amountPaise,
-                method: pay.method || 'upi',
-                gateway: 'razorpay_live',
-                razorpayOrderId: orderId,
-                razorpayPaymentId: paymentId,
-                status: 'succeeded',
-                notes: `Activated via Razorpay webhook (${event}, ${billingCycle})`,
-              });
+              try {
+                await SubscriptionPayment.create({
+                  businessId: notes.businessId,
+                  subscriptionId: sub._id,
+                  planId: plan._id,
+                  planName: plan.name,
+                  transactionType: 'payment',
+                  amountPaise,
+                  method: pay.method || 'upi',
+                  gateway: 'razorpay_live',
+                  razorpayOrderId: orderId,
+                  razorpayPaymentId: paymentId,
+                  status: 'succeeded',
+                  notes: `Activated via Razorpay webhook (${event}, ${billingCycle})`,
+                });
+              } catch (err) {
+                if (err?.code === 11000) {
+                  return reply.code(200).send({ ok: true, received: true, duplicate: true });
+                }
+                throw err;
+              }
             }
           }
         }
@@ -982,17 +1197,39 @@ export async function teamRoutes(app) {
         const refundId = String(rf.id || '');
         const paymentId = String(rf.payment_id || '');
         if (refundId || paymentId) {
-          const existingRefund = await SubscriptionPayment.findOne({
-            transactionType: 'refund',
-            $or: [
-              ...(refundId ? [{ razorpayRefundId: refundId }] : []),
-              ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
-            ],
-          });
+          let existingRefund = null;
+          if (refundId) {
+            existingRefund = await SubscriptionPayment.findOne({
+              transactionType: 'refund',
+              razorpayRefundId: refundId,
+            });
+          }
+          if (!existingRefund && paymentId) {
+            existingRefund = await SubscriptionPayment.findOne({
+              transactionType: 'refund',
+              razorpayPaymentId: paymentId,
+            });
+          }
+          let origPay = null;
+          if (!existingRefund && paymentId) {
+            origPay = await SubscriptionPayment.findOne({
+              razorpayPaymentId: paymentId,
+              transactionType: 'payment',
+            });
+            if (origPay) {
+              existingRefund = await SubscriptionPayment.findOne({
+                businessId: origPay.businessId,
+                subscriptionId: origPay.subscriptionId,
+                transactionType: 'refund',
+                status: { $in: ['pending', 'processing'] },
+              }).sort({ createdAt: 1 });
+            }
+          }
           if (existingRefund) {
             if (existingRefund.status !== 'refunded') {
               existingRefund.status = 'refunded';
               if (refundId) existingRefund.razorpayRefundId = refundId;
+              if (paymentId && !existingRefund.razorpayPaymentId) existingRefund.razorpayPaymentId = paymentId;
               existingRefund.refundHistory = [
                 ...(existingRefund.refundHistory || []),
                 {
@@ -1011,14 +1248,11 @@ export async function teamRoutes(app) {
                 meta: { refundId: String(existingRefund._id) },
               }).catch(() => {});
             }
-          } else if (paymentId) {
-            const origPay = await SubscriptionPayment.findOne({
-              razorpayPaymentId: paymentId,
-              transactionType: 'payment',
-            });
-            if (origPay) {
-              const amountPaise = Math.max(0, Number(rf.amount || origPay.amountPaise || 0));
-              const createdRefund = await SubscriptionPayment.create({
+          } else if (origPay) {
+            const amountPaise = Math.max(0, Number(rf.amount || origPay.amountPaise || 0));
+            let createdRefund;
+            try {
+              createdRefund = await SubscriptionPayment.create({
                 businessId: origPay.businessId,
                 subscriptionId: origPay.subscriptionId,
                 planId: origPay.planId,
@@ -1041,14 +1275,19 @@ export async function teamRoutes(app) {
                   },
                 ],
               });
-              await createTenantNotification({
-                businessId: origPay.businessId,
-                title: 'Refund Credited',
-                body: `Your refund of ₹${Math.round(amountPaise / 100)} has been processed by Razorpay.`,
-                type: 'subscription_refund',
-                meta: { refundId: String(createdRefund._id) },
-              }).catch(() => {});
+            } catch (err) {
+              if (err?.code === 11000) {
+                return reply.code(200).send({ ok: true, received: true, duplicate: true });
+              }
+              throw err;
             }
+            await createTenantNotification({
+              businessId: origPay.businessId,
+              title: 'Refund Credited',
+              body: `Your refund of ₹${Math.round(amountPaise / 100)} has been processed by Razorpay.`,
+              type: 'subscription_refund',
+              meta: { refundId: String(createdRefund._id) },
+            }).catch(() => {});
           }
         }
       }

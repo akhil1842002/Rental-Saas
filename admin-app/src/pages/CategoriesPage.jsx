@@ -76,6 +76,7 @@ export function CategoriesPage() {
 
   const [openModal, setOpenModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [slugTouched, setSlugTouched] = useState(false);
   const [errors, setErrors] = useState({});
   const [form, setForm] = useState({
     name: '',
@@ -119,11 +120,16 @@ export function CategoriesPage() {
   };
 
   useEffect(() => {
+    setSelected([]);
+  }, [page, rowsPerPage, statusFilter, search]);
+
+  useEffect(() => {
     load();
   }, [page, rowsPerPage, statusFilter, search]);
 
   const openCreate = () => {
     setEditingId(null);
+    setSlugTouched(false);
     setErrors({});
     setEditingAttrIdx(null);
     setNewAttr({ ...EMPTY_ATTR });
@@ -145,6 +151,7 @@ export function CategoriesPage() {
 
   const openEdit = (cat) => {
     setEditingId(cat._id);
+    setSlugTouched(true);
     setErrors({});
     setEditingAttrIdx(null);
     setNewAttr({ ...EMPTY_ATTR });
@@ -215,6 +222,13 @@ export function CategoriesPage() {
             .map((s) => s.trim())
             .filter(Boolean)
         : [];
+    if ((newAttr.type === 'dropdown' || newAttr.type === 'multi_select') && options.length === 0) {
+      setErrors((prev) => ({
+        ...prev,
+        attrOptions: 'Enter at least one option (comma separated) for Dropdown / Multi-Select fields',
+      }));
+      return;
+    }
     const builtAttr = {
       key,
       label: trimmedLabel,
@@ -234,13 +248,13 @@ export function CategoriesPage() {
     } else {
       setScopedAttributes([...curAttrs, builtAttr]);
     }
-    setErrors((prev) => ({ ...prev, attrLabel: '' }));
+    setErrors((prev) => ({ ...prev, attrLabel: '', attrOptions: '' }));
     setNewAttr({ ...EMPTY_ATTR });
   };
 
   const editAttribute = (attr, idx) => {
     setEditingAttrIdx(idx);
-    setErrors((prev) => ({ ...prev, attrLabel: '' }));
+    setErrors((prev) => ({ ...prev, attrLabel: '', attrOptions: '' }));
     setNewAttr({
       label: attr.label || '',
       type: attr.type || 'text',
@@ -557,13 +571,15 @@ export function CategoriesPage() {
                     helperText={errors.name || 'Shown to rental owners in the mobile app'}
                     value={form.name}
                     onChange={(e) => {
+                      const nextName = e.target.value;
                       setErrors({ ...errors, name: '' });
                       setForm({
                         ...form,
-                        name: e.target.value,
-                        slug: editingId
-                          ? form.slug
-                          : e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+                        name: nextName,
+                        slug:
+                          editingId || slugTouched
+                            ? form.slug
+                            : nextName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
                       });
                     }}
                   />
@@ -584,6 +600,7 @@ export function CategoriesPage() {
                     helperText={errors.slug}
                     value={form.slug}
                     onChange={(e) => {
+                      setSlugTouched(true);
                       setErrors({ ...errors, slug: '' });
                       setForm({ ...form, slug: e.target.value });
                     }}
@@ -632,7 +649,7 @@ export function CategoriesPage() {
                   </Alert>
                 )}
                 <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                  {['hour', 'day', 'week', 'month', 'acre', 'fixed'].map((u) => (
+                  {['hour', 'day', 'week', 'month', 'acre', 'quantity', 'fixed', 'custom'].map((u) => (
                     <Chip
                       key={u}
                       label={u === 'fixed' ? 'LOAD / FIXED' : u.toUpperCase()}
@@ -769,7 +786,10 @@ export function CategoriesPage() {
                         size="small"
                         label="Field Type"
                         value={newAttr.type}
-                        onChange={(e) => setNewAttr({ ...newAttr, type: e.target.value })}
+                        onChange={(e) => {
+                          setErrors((prev) => ({ ...prev, attrOptions: '' }));
+                          setNewAttr({ ...newAttr, type: e.target.value });
+                        }}
                       >
                         <MenuItem value="text">Text</MenuItem>
                         <MenuItem value="number">Number</MenuItem>
@@ -798,8 +818,13 @@ export function CategoriesPage() {
                           size="small"
                           label="Options (comma separated)"
                           placeholder="Petrol, Diesel, EV"
+                          error={!!errors.attrOptions}
+                          helperText={errors.attrOptions}
                           value={newAttr.optionsText}
-                          onChange={(e) => setNewAttr({ ...newAttr, optionsText: e.target.value })}
+                          onChange={(e) => {
+                            setErrors((prev) => ({ ...prev, attrOptions: '' }));
+                            setNewAttr({ ...newAttr, optionsText: e.target.value });
+                          }}
                         />
                       </Grid>
                     )}
@@ -843,7 +868,7 @@ export function CategoriesPage() {
                             size="small"
                             onClick={() => {
                               setEditingAttrIdx(null);
-                              setErrors((prev) => ({ ...prev, attrLabel: '' }));
+                              setErrors((prev) => ({ ...prev, attrLabel: '', attrOptions: '' }));
                               setNewAttr({ ...EMPTY_ATTR });
                             }}
                           >

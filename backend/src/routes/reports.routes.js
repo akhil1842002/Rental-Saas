@@ -32,6 +32,22 @@ function resolveRange({ period = 'month', fromDate, toDate, clientDate }) {
   return { start: null, end: null };
 }
 
+function getBookingFeeTotals(b) {
+  const prs = Array.isArray(b.partialReturns) ? b.partialReturns : [];
+  if (prs.length > 0) {
+    const prDamage = prs.reduce((sum, r) => sum + (r.damageChargePaise || 0), 0);
+    const prLate = prs.reduce((sum, r) => sum + (r.lateFeePaise || 0), 0);
+    return {
+      damage: Math.max(prDamage, b.returnInfo?.damageChargePaise || 0),
+      late: Math.max(prLate, b.returnInfo?.lateFeePaise || 0),
+    };
+  }
+  return {
+    damage: b.returnInfo?.damageChargePaise || 0,
+    late: b.returnInfo?.lateFeePaise || 0,
+  };
+}
+
 export async function reportsRoutes(app) {
   app.get('/reports/summary', { preHandler: requirePermission('reports.view') }, async (req) => {
     const businessId = req.businessId;
@@ -53,9 +69,10 @@ export async function reportsRoutes(app) {
       Booking.find({
         businessId,
         ...bookingDateFilter,
-      }).select('customerId customerName customerPhone status startDate endDate pricing returnInfo additionalCharges items createdAt'),
+      }).select('customerId customerName customerPhone status startDate endDate pricing returnInfo partialReturns additionalCharges items createdAt'),
       Payment.find({
         businessId,
+        paymentType: { $nin: ['deposit', 'deposit_refund'] },
         ...dateFilter('paidAt'),
       }).select('amountPaise method paymentType paidAt createdAt'),
       Equipment.find({ businessId, status: 'active' }).select('name categorySlug'),
@@ -87,18 +104,18 @@ export async function reportsRoutes(app) {
     const pendingPaise = activeBookings.reduce((acc, b) => acc + (b.pricing?.balancePaise || 0), 0);
     const discountPaise = activeBookings.reduce((acc, b) => acc + (b.pricing?.discountPaise || 0), 0);
     const grossTotalPaise = totalRevenuePaise + discountPaise;
-    const damageChargesPaise = activeBookings.reduce((acc, b) => acc + (b.returnInfo?.damageChargePaise || 0), 0);
-    const lateChargesPaise = activeBookings.reduce((acc, b) => acc + (b.returnInfo?.lateFeePaise || 0), 0);
+    const damageChargesPaise = activeBookings.reduce((acc, b) => acc + getBookingFeeTotals(b).damage, 0);
+    const lateChargesPaise = activeBookings.reduce((acc, b) => acc + getBookingFeeTotals(b).late, 0);
     const extraChargesPaise = activeBookings.reduce((acc, b) => acc + (b.pricing?.extraChargesPaise || 0), 0);
 
     const collectedPaise = payments
-      .filter((p) => p.paymentType !== 'deposit_refund')
+      .filter((p) => p.paymentType !== 'deposit' && p.paymentType !== 'deposit_refund')
       .reduce((acc, p) => acc + (p.amountPaise || 0), 0);
     const maintenanceCostPaise = maintenance.reduce((acc, m) => acc + (m.costPaise || 0), 0);
 
     const byMethod = { upi: 0, cash: 0, bank_transfer: 0, card: 0, other: 0 };
     for (const p of payments) {
-      if (p.paymentType === 'deposit_refund') continue;
+      if (p.paymentType === 'deposit' || p.paymentType === 'deposit_refund') continue;
       byMethod[p.method] = (byMethod[p.method] || 0) + (p.amountPaise || 0);
     }
 
@@ -276,7 +293,7 @@ export async function reportsRoutes(app) {
       row.billedPaise += b.pricing?.totalAmountPaise || 0;
     }
     for (const p of payments) {
-      if (p.paymentType === 'deposit_refund') continue;
+      if (p.paymentType === 'deposit' || p.paymentType === 'deposit_refund') continue;
       const row = getBucket(p.paidAt || p.createdAt);
       row.collectedPaise += p.amountPaise || 0;
     }
@@ -291,6 +308,9 @@ export async function reportsRoutes(app) {
     for (const ex of expenses) {
       const row = getBucket(ex.expenseDate || ex.createdAt);
       row.expensesPaise += ex.amountPaise || 0;
+      if (ex.staffId || ex.category === 'staff') {
+        row.staffPaise += ex.amountPaise || 0;
+      }
     }
     const periodBreakdown = Array.from(bucketMap.values())
       .map((r) => ({ ...r, netPaise: r.collectedPaise - r.maintenancePaise - r.expensesPaise - r.salaryPaise }))

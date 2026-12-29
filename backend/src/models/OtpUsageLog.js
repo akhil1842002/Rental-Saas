@@ -4,7 +4,7 @@ const otpUsageLogSchema = new mongoose.Schema(
   {
     phone: { type: String, required: true, trim: true },
     channel: { type: String, enum: ['whatsapp', 'sms'], required: true },
-    purpose: { type: String, enum: ['login', 'register', 'reset_password'], default: 'login' },
+    purpose: { type: String, enum: ['login', 'register', 'reset_password', 'phone_change'], default: 'login' },
     provider: {
       type: String,
       enum: ['meta_whatsapp', '2factor', 'fast2sms', 'msg91', 'twilio', 'demo'],

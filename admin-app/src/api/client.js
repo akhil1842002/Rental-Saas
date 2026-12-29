@@ -6,11 +6,22 @@ export const adminApi = axios.create({
 
 let activeRequests = 0;
 let activeMutations = 0;
+let unauthorizedHandler = null;
+let handlingUnauthorized = false;
 const listeners = new Set();
 
 function emitState(toast = null) {
   const payload = { activeRequests, activeMutations, toast };
   listeners.forEach((fn) => fn(payload));
+}
+
+export function emitToast(severity, message) {
+  if (!message) return;
+  emitState({ id: Date.now() + Math.random(), severity, message });
+}
+
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = fn;
 }
 
 export function subscribeApiFeedback(listener) {
@@ -26,10 +37,10 @@ function isSilentUrl(url = '') {
 }
 
 function buildSuccessMessage(config, data) {
+  const url = config?.url || '';
+  if (url.includes('/auth/login')) return null;
   if (data?.message && typeof data.message === 'string') return data.message;
   const method = (config?.method || '').toLowerCase();
-  const url = config?.url || '';
-  if (url.includes('/auth/login')) return 'Signed in successfully';
   if (url.includes('/mark-paid')) return 'Marked as paid';
   if (url.includes('/reset-password')) return 'Password reset successfully';
   if (url.includes('/bulk')) return 'Bulk action completed';
@@ -45,7 +56,7 @@ adminApi.interceptors.request.use((config) => {
     config.headers.Authorization = `Bearer ${token}`;
   }
   const method = (config.method || 'get').toLowerCase();
-  const silent = isSilentUrl(config.url);
+  const silent = Boolean(config.silent) || isSilentUrl(config.url);
   if (!silent) {
     config._trackedReq = true;
     activeRequests += 1;
@@ -63,9 +74,13 @@ adminApi.interceptors.response.use(
     const cfg = res.config || {};
     if (cfg._trackedReq) activeRequests = Math.max(0, activeRequests - 1);
     if (cfg._trackedMut) activeMutations = Math.max(0, activeMutations - 1);
+    if ((cfg.url || '').includes('/auth/login')) {
+      handlingUnauthorized = false;
+    }
 
-    const toast = cfg._trackedMut
-      ? { id: Date.now() + Math.random(), severity: 'success', message: buildSuccessMessage(cfg, res.data) }
+    const successMsg = cfg._trackedMut ? buildSuccessMessage(cfg, res.data) : null;
+    const toast = successMsg
+      ? { id: Date.now() + Math.random(), severity: 'success', message: successMsg }
       : null;
     if (cfg._trackedReq || toast) emitState(toast);
     return res;
@@ -75,7 +90,33 @@ adminApi.interceptors.response.use(
     if (cfg._trackedReq) activeRequests = Math.max(0, activeRequests - 1);
     if (cfg._trackedMut) activeMutations = Math.max(0, activeMutations - 1);
 
+    const status = err.response?.status;
+    const url = cfg.url || '';
+    if (status === 401 && !url.includes('/auth/login')) {
+      const hadToken = Boolean(localStorage.getItem('admin_token'));
+      localStorage.removeItem('admin_token');
+      if (!handlingUnauthorized) {
+        handlingUnauthorized = true;
+        if (unauthorizedHandler) {
+          unauthorizedHandler();
+        } else if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+          window.location.href = '/';
+        }
+        const toast = hadToken && cfg._trackedReq
+          ? { id: Date.now() + Math.random(), severity: 'error', message: 'Session expired. Please sign in again.' }
+          : null;
+        if (cfg._trackedReq || toast) emitState(toast);
+      } else if (cfg._trackedReq) {
+        emitState(null);
+      }
+      return Promise.reject(err);
+    }
+
+    const firstDetail = Array.isArray(err.response?.data?.details)
+      ? err.response.data.details.find((d) => typeof d?.message === 'string' && d.message.trim())?.message
+      : null;
     const msg =
+      firstDetail ||
       err.response?.data?.error ||
       err.response?.data?.message ||
       err.message ||

@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   Alert,
+  Box,
   Button,
   Card,
   CardContent,
   CircularProgress,
   FormControlLabel,
   Grid2 as Grid,
+  LinearProgress,
   Stack,
   Switch,
   TextField,
@@ -21,18 +23,40 @@ export function PlatformSettingsPage() {
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const loadSettings = () => {
+    setLoadError('');
     adminApi
       .get('/admin/settings')
       .then((res) => setSettings(res.data.settings))
       .catch((err) => setLoadError(err.response?.data?.error || 'Could not load platform settings'));
+  };
+
+  useEffect(() => {
+    loadSettings();
   }, []);
 
   if (loadError) {
-    return <Alert severity="error">{loadError}</Alert>;
+    return (
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={loadSettings}>
+            Retry
+          </Button>
+        }
+      >
+        {loadError}
+      </Alert>
+    );
   }
 
-  if (!settings) return null;
+  if (!settings) {
+    return (
+      <Box sx={{ width: '100%', py: 2 }}>
+        <LinearProgress />
+      </Box>
+    );
+  }
 
   const updateField = (patch) => {
     setSaved(false);

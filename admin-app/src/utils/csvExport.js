@@ -1,7 +1,8 @@
 export function exportToCsv(filename, headers, rows) {
   const escapeCell = (val) => {
-    const str = val === null || val === undefined ? '' : String(val);
-    if (/[",\n]/.test(str)) {
+    const raw = val === null || val === undefined ? '' : String(val);
+    const str = typeof val === 'string' && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    if (/[",\r\n]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;

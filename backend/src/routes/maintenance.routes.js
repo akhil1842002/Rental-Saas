@@ -1,11 +1,17 @@
 import { z } from 'zod';
 import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
+import { Booking } from '../models/Booking.js';
+import { BusinessMember } from '../models/BusinessMember.js';
 import { Expense } from '../models/Expense.js';
 import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
-import { assertFound } from '../utils/errors.js';
+import { AppError, assertFound } from '../utils/errors.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
+
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 const createSchema = z.object({
   equipmentId: z.string(),
@@ -28,16 +34,18 @@ export async function maintenanceRoutes(app) {
     const search = String(req.query?.search || '').trim();
     const filter = { businessId: req.businessId };
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { serviceProvider: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
+        { title: { $regex: safeSearch, $options: 'i' } },
+        { serviceProvider: { $regex: safeSearch, $options: 'i' } },
+        { description: { $regex: safeSearch, $options: 'i' } },
       ];
     }
     const baseQuery = MaintenanceRecord.find(filter)
       .sort({ createdAt: -1 })
       .populate('equipmentId', 'name')
-      .populate('assetId', 'assetCode status');
+      .populate('assetId', 'assetCode status')
+      .populate('assetIds', 'assetCode status');
     const [records, total] = await Promise.all([
       hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
       MaintenanceRecord.countDocuments(filter),
@@ -50,49 +58,64 @@ export async function maintenanceRoutes(app) {
 
   app.post('/maintenance', { preHandler: requirePermission('maintenance.manage') }, async (req, reply) => {
     const body = createSchema.parse(req.body);
+    const eq = await Equipment.findOne({ _id: body.equipmentId, businessId: req.businessId });
+    if (!eq) {
+      throw new AppError('Equipment not found', 404, 'EQUIPMENT_NOT_FOUND');
+    }
+
+    const qty = Math.max(1, Number(body.quantity || 1));
+    let selectedAssetIds = [];
+    if (body.assetId) {
+      const asset = await EquipmentAsset.findOne({
+        _id: body.assetId,
+        equipmentId: eq._id,
+        businessId: req.businessId,
+      });
+      if (!asset) {
+        throw new AppError('Selected asset not found for this equipment', 404, 'ASSET_NOT_FOUND');
+      }
+      selectedAssetIds = [asset._id];
+    } else if (eq.trackingType === 'quantity') {
+      if (qty > (eq.totalQuantity || 0)) {
+        throw new AppError(
+          `Only ${eq.totalQuantity || 0} unit(s) of ${eq.name} available in stock for maintenance`,
+          400,
+          'INSUFFICIENT_STOCK'
+        );
+      }
+    } else if (eq.trackingType === 'serialized') {
+      const availAssets = await EquipmentAsset.find({
+        equipmentId: eq._id,
+        businessId: req.businessId,
+        status: 'available',
+      }).limit(qty);
+      selectedAssetIds = availAssets.map((a) => a._id);
+    }
+
     const record = await MaintenanceRecord.create({
       ...body,
-      assetId: body.assetId || undefined,
+      assetId: body.assetId || (selectedAssetIds.length === 1 ? selectedAssetIds[0] : undefined),
+      assetIds: selectedAssetIds,
       scheduledDate: body.scheduledDate ? new Date(body.scheduledDate) : new Date(),
       expectedReturnDate: body.expectedReturnDate ? new Date(body.expectedReturnDate) : undefined,
       businessId: req.businessId,
       createdBy: req.user._id,
     });
 
-    if (body.assetId) {
-      await EquipmentAsset.updateOne(
-        { _id: body.assetId, businessId: req.businessId },
+    if (selectedAssetIds.length > 0) {
+      await EquipmentAsset.updateMany(
+        { _id: { $in: selectedAssetIds }, businessId: req.businessId },
         { $set: { status: 'maintenance' } }
       );
-    } else if (body.equipmentId) {
-      const eq = await Equipment.findOne({ _id: body.equipmentId, businessId: req.businessId });
-      const qty = Math.max(1, Number(body.quantity || 1));
-      if (eq && eq.trackingType === 'quantity') {
-        eq.totalQuantity = Math.max(0, (eq.totalQuantity || 0) - qty);
-        await eq.save();
-      } else if (eq && eq.trackingType === 'serialized') {
-        const availAssets = await EquipmentAsset.find({
-          equipmentId: eq._id,
-          businessId: req.businessId,
-          status: 'available',
-        }).limit(qty);
-        if (availAssets.length > 0) {
-          const ids = availAssets.map((a) => a._id);
-          await EquipmentAsset.updateMany(
-            { _id: { $in: ids }, businessId: req.businessId },
-            { $set: { status: 'maintenance' } }
-          );
-          if (ids.length === 1) {
-            record.assetId = ids[0];
-            await record.save();
-          }
-        }
-      }
+    } else if (eq.trackingType === 'quantity') {
+      eq.totalQuantity = (eq.totalQuantity || 0) - qty;
+      await eq.save();
     }
 
     const populated = await MaintenanceRecord.findById(record._id)
       .populate('equipmentId', 'name')
-      .populate('assetId', 'assetCode status');
+      .populate('assetId', 'assetCode status')
+      .populate('assetIds', 'assetCode status');
     return reply.code(201).send({ record: populated });
   });
 
@@ -122,6 +145,31 @@ export async function maintenanceRoutes(app) {
       update.expectedReturnDate = body.expectedReturnDate ? new Date(body.expectedReturnDate) : null;
     }
 
+    const eqDoc = existing.equipmentId
+      ? await Equipment.findOne({ _id: existing.equipmentId, businessId: req.businessId })
+      : null;
+
+    if (
+      existing.status !== 'completed' &&
+      body.quantity !== undefined &&
+      !existing.assetId &&
+      (!existing.assetIds || existing.assetIds.length === 0) &&
+      eqDoc?.trackingType === 'quantity'
+    ) {
+      const qtyDelta = body.quantity - Math.max(1, Number(existing.quantity || 1));
+      if (qtyDelta > 0 && qtyDelta > (eqDoc.totalQuantity || 0)) {
+        throw new AppError(
+          `Only ${eqDoc.totalQuantity || 0} additional unit(s) of ${eqDoc.name} available in stock`,
+          400,
+          'INSUFFICIENT_STOCK'
+        );
+      }
+      if (qtyDelta !== 0) {
+        eqDoc.totalQuantity = Math.max(0, (eqDoc.totalQuantity || 0) - qtyDelta);
+        await eqDoc.save();
+      }
+    }
+
     let returnedNow = 0;
     const totalQty = Math.max(1, Number(body.quantity ?? existing.quantity ?? 1));
     const alreadyReturned = Math.max(0, Number(existing.returnedQuantity || 0));
@@ -135,7 +183,7 @@ export async function maintenanceRoutes(app) {
         update.status = 'completed';
         update.completedDate = new Date();
       } else {
-        update.status = 'in_progress';
+        update.status = body.status === 'waiting_parts' ? 'waiting_parts' : 'in_progress';
       }
     } else if (body.status === 'completed') {
       update.completedDate = new Date();
@@ -148,28 +196,38 @@ export async function maintenanceRoutes(app) {
     );
 
     if (returnedNow > 0 && record.equipmentId) {
-      if (record.assetId) {
-        await EquipmentAsset.updateOne(
-          { _id: record.assetId, businessId: req.businessId, status: 'maintenance' },
-          { $set: { status: 'available', condition: 'good' } }
-        );
-      } else {
-        const eq = await Equipment.findOne({ _id: record.equipmentId, businessId: req.businessId });
-        if (eq && eq.trackingType === 'quantity') {
-          eq.totalQuantity = (eq.totalQuantity || 0) + returnedNow;
-          await eq.save();
-        } else if (eq && eq.trackingType === 'serialized') {
-          const maintAssets = await EquipmentAsset.find({
-            equipmentId: eq._id,
-            businessId: req.businessId,
-            status: 'maintenance',
-          }).limit(returnedNow);
-          if (maintAssets.length > 0) {
-            await EquipmentAsset.updateMany(
-              { _id: { $in: maintAssets.map((a) => a._id) }, businessId: req.businessId },
-              { $set: { status: 'available', condition: 'good' } }
-            );
-          }
+      const trackedIds =
+        Array.isArray(record.assetIds) && record.assetIds.length > 0
+          ? record.assetIds
+          : record.assetId
+          ? [record.assetId]
+          : [];
+      if (trackedIds.length > 0) {
+        const assetsToRestore = await EquipmentAsset.find({
+          _id: { $in: trackedIds },
+          businessId: req.businessId,
+          status: 'maintenance',
+        }).limit(returnedNow);
+        if (assetsToRestore.length > 0) {
+          await EquipmentAsset.updateMany(
+            { _id: { $in: assetsToRestore.map((a) => a._id) }, businessId: req.businessId },
+            { $set: { status: 'available', condition: 'good' } }
+          );
+        }
+      } else if (eqDoc && eqDoc.trackingType === 'quantity') {
+        eqDoc.totalQuantity = (eqDoc.totalQuantity || 0) + returnedNow;
+        await eqDoc.save();
+      } else if (eqDoc && eqDoc.trackingType === 'serialized') {
+        const maintAssets = await EquipmentAsset.find({
+          equipmentId: eqDoc._id,
+          businessId: req.businessId,
+          status: 'maintenance',
+        }).limit(returnedNow);
+        if (maintAssets.length > 0) {
+          await EquipmentAsset.updateMany(
+            { _id: { $in: maintAssets.map((a) => a._id) }, businessId: req.businessId },
+            { $set: { status: 'available', condition: 'good' } }
+          );
         }
       }
     }
@@ -183,9 +241,15 @@ export async function maintenanceRoutes(app) {
       'Maintenance record not found'
     );
     if (record.status !== 'completed') {
-      if (record.assetId) {
-        await EquipmentAsset.updateOne(
-          { _id: record.assetId, businessId: req.businessId, status: 'maintenance' },
+      const trackedIds =
+        Array.isArray(record.assetIds) && record.assetIds.length > 0
+          ? record.assetIds
+          : record.assetId
+          ? [record.assetId]
+          : [];
+      if (trackedIds.length > 0) {
+        await EquipmentAsset.updateMany(
+          { _id: { $in: trackedIds }, businessId: req.businessId, status: 'maintenance' },
           { $set: { status: 'available', condition: 'good' } }
         );
       } else if (record.equipmentId) {
@@ -207,10 +271,11 @@ export async function maintenanceRoutes(app) {
     const filter = { businessId: req.businessId };
     if (req.query?.bookingId) filter.bookingId = req.query.bookingId;
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { category: { $regex: search, $options: 'i' } },
-        { notes: { $regex: search, $options: 'i' } },
+        { title: { $regex: safeSearch, $options: 'i' } },
+        { category: { $regex: safeSearch, $options: 'i' } },
+        { notes: { $regex: safeSearch, $options: 'i' } },
       ];
     }
     const baseQuery = Expense.find(filter)
@@ -238,6 +303,14 @@ export async function maintenanceRoutes(app) {
       staffName: z.string().optional().default(''),
     });
     const body = schema.parse(req.body || {});
+    if (body.bookingId) {
+      const bookingExists = await Booking.exists({ _id: body.bookingId, businessId: req.businessId });
+      if (!bookingExists) throw new AppError('Booking not found', 404, 'BOOKING_NOT_FOUND');
+    }
+    if (body.staffId) {
+      const staffExists = await BusinessMember.exists({ _id: body.staffId, businessId: req.businessId });
+      if (!staffExists) throw new AppError('Staff member not found', 404, 'STAFF_NOT_FOUND');
+    }
     const expense = await Expense.create({
       businessId: req.businessId,
       bookingId: body.bookingId || null,
@@ -264,6 +337,10 @@ export async function maintenanceRoutes(app) {
       staffName: z.string().optional(),
     });
     const body = schema.parse(req.body || {});
+    if (body.staffId) {
+      const staffExists = await BusinessMember.exists({ _id: body.staffId, businessId: req.businessId });
+      if (!staffExists) throw new AppError('Staff member not found', 404, 'STAFF_NOT_FOUND');
+    }
     const update = {};
     if (body.category !== undefined) update.category = body.category;
     if (body.title !== undefined) update.title = body.title.trim();

@@ -28,14 +28,36 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { LockReset as LockResetIcon, VisibilityOutlined as ViewIcon } from '@mui/icons-material';
+import { LockReset as LockResetIcon } from '@mui/icons-material';
 import { adminApi } from '../api/client.js';
+import { useAdminAuth } from '../context/AdminAuthContext.jsx';
 import { BulkActionBar } from '../components/BulkActionBar.jsx';
 import { ConfirmDeleteDialog } from '../components/ConfirmDeleteDialog.jsx';
 import { AdminPagination } from '../components/AdminPagination.jsx';
 import { SoftIconActions, StatusActionButtons, StatusPill } from '../components/StatusControls.jsx';
 
+const PLATFORM_PERMISSION_OPTIONS = [
+  { key: 'platform.dashboard.view', label: 'Dashboard, Support & Settings' },
+  { key: 'business.view', label: 'View Businesses' },
+  { key: 'business.verify', label: 'Verify & Edit Businesses' },
+  { key: 'business.suspend', label: 'Suspend / Delete Businesses' },
+  { key: 'users.view', label: 'View Users' },
+  { key: 'users.manage', label: 'Manage Users & Reset Passwords' },
+  { key: 'category.manage', label: 'Manage Categories' },
+  { key: 'subscription.manage', label: 'Manage Subscriptions, Plans & Reports' },
+  { key: 'audit.view', label: 'View Audit Logs' },
+];
+
+const DEFAULT_STAFF_PERMISSIONS = [
+  'platform.dashboard.view',
+  'business.view',
+  'business.verify',
+  'users.view',
+];
+
 export function UsersPage() {
+  const { user: currentUser } = useAdminAuth();
+  const isSuperAdmin = currentUser?.userType === 'super_admin';
   const [users, setUsers] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -52,7 +74,12 @@ export function UsersPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [statusConfirm, setStatusConfirm] = useState(null);
   const [openStaff, setOpenStaff] = useState(false);
-  const [staffForm, setStaffForm] = useState({ name: '', phone: '', password: '' });
+  const [staffForm, setStaffForm] = useState({
+    name: '',
+    phone: '',
+    password: '',
+    platformPermissions: [...DEFAULT_STAFF_PERMISSIONS],
+  });
   const [staffError, setStaffError] = useState('');
   const [staffSaving, setStaffSaving] = useState(false);
   const [userDetails, setUserDetails] = useState(null);
@@ -89,7 +116,12 @@ export function UsersPage() {
   };
 
   const resetStaffForm = () => {
-    setStaffForm({ name: '', phone: '', password: '' });
+    setStaffForm({
+      name: '',
+      phone: '',
+      password: '',
+      platformPermissions: [...DEFAULT_STAFF_PERMISSIONS],
+    });
     setStaffError('');
   };
 
@@ -198,7 +230,7 @@ export function UsersPage() {
         name,
         phone,
         password,
-        platformPermissions: ['platform.dashboard.view', 'business.view', 'business.verify', 'users.view'],
+        platformPermissions: staffForm.platformPermissions || [],
       });
       setOpenStaff(false);
       resetStaffForm();
@@ -226,6 +258,10 @@ export function UsersPage() {
         setTotal(res.data.pagination?.total || 0);
       });
   };
+
+  useEffect(() => {
+    setSelected([]);
+  }, [page, rowsPerPage, typeFilter, statusFilter, search]);
 
   useEffect(() => {
     load();
@@ -332,16 +368,18 @@ export function UsersPage() {
                   }}
                 />
               ))}
-              <Button
-                variant="contained"
-                size="small"
-                onClick={() => {
-                  resetStaffForm();
-                  setOpenStaff(true);
-                }}
-              >
-                + Platform Staff
-              </Button>
+              {isSuperAdmin && (
+                <Button
+                  variant="contained"
+                  size="small"
+                  onClick={() => {
+                    resetStaffForm();
+                    setOpenStaff(true);
+                  }}
+                >
+                  + Platform Staff
+                </Button>
+              )}
             </Stack>
           </Stack>
         </CardContent>
@@ -591,6 +629,34 @@ export function UsersPage() {
                   setStaffForm({ ...staffForm, password: e.target.value });
                 }}
               />
+              <Box>
+                <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ mb: 0.75, display: 'block' }}>
+                  Platform Permissions
+                </Typography>
+                <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                  {PLATFORM_PERMISSION_OPTIONS.map((perm) => {
+                    const checked = (staffForm.platformPermissions || []).includes(perm.key);
+                    return (
+                      <Chip
+                        key={perm.key}
+                        size="small"
+                        label={perm.label}
+                        clickable
+                        color={checked ? 'primary' : 'default'}
+                        variant={checked ? 'filled' : 'outlined'}
+                        onClick={() =>
+                          setStaffForm((prev) => ({
+                            ...prev,
+                            platformPermissions: checked
+                              ? (prev.platformPermissions || []).filter((p) => p !== perm.key)
+                              : [...(prev.platformPermissions || []), perm.key],
+                          }))
+                        }
+                      />
+                    );
+                  })}
+                </Stack>
+              </Box>
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
@@ -952,9 +1018,11 @@ export function UsersPage() {
                           sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 140 } }}
                         >
                           <MenuItem value="all">All Status</MenuItem>
+                          <MenuItem value="quotation">Quotation</MenuItem>
                           <MenuItem value="confirmed">Confirmed</MenuItem>
                           <MenuItem value="dispatched">Dispatched</MenuItem>
                           <MenuItem value="active">Active</MenuItem>
+                          <MenuItem value="returned">Returned</MenuItem>
                           <MenuItem value="completed">Completed</MenuItem>
                           <MenuItem value="cancelled">Cancelled</MenuItem>
                         </TextField>

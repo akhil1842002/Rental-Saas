@@ -5,6 +5,7 @@ const maintenanceRecordSchema = new mongoose.Schema(
     businessId: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true },
     equipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Equipment', required: true },
     assetId: { type: mongoose.Schema.Types.ObjectId, ref: 'EquipmentAsset' },
+    assetIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'EquipmentAsset' }], default: [] },
     quantity: { type: Number, default: 1, min: 1 },
     returnedQuantity: { type: Number, default: 0, min: 0 },
     customFields: { type: mongoose.Schema.Types.Mixed, default: {} },

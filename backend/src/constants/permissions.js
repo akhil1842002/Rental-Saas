@@ -50,6 +50,7 @@ export const PLATFORM_PERMISSIONS = [
   'category.manage',
   'subscription.manage',
   'users.view',
+  'users.manage',
   'audit.view',
 ];
 

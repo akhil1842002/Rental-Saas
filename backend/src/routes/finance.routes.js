@@ -7,6 +7,10 @@ import { requirePermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export async function financeRoutes(app) {
   app.get('/invoices', { preHandler: requirePermission('invoices.view') }, async (req) => {
     const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
@@ -17,10 +21,11 @@ export async function financeRoutes(app) {
       filter.status = status;
     }
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { invoiceNumber: { $regex: search, $options: 'i' } },
-        { customerName: { $regex: search, $options: 'i' } },
-        { customerPhone: { $regex: search, $options: 'i' } },
+        { invoiceNumber: { $regex: safeSearch, $options: 'i' } },
+        { customerName: { $regex: safeSearch, $options: 'i' } },
+        { customerPhone: { $regex: safeSearch, $options: 'i' } },
       ];
     }
     const baseQuery = Invoice.find(filter)
@@ -93,6 +98,33 @@ export async function financeRoutes(app) {
     );
     if (booking.status === 'cancelled') {
       throw new AppError('Cannot record payment for a cancelled booking', 400, 'BOOKING_CANCELLED');
+    }
+    if (booking.status === 'quotation') {
+      throw new AppError(
+        'Cannot record payment for a quotation. Please confirm the booking first.',
+        400,
+        'QUOTATION_PAYMENT_NOT_ALLOWED'
+      );
+    }
+    if (body.paymentType === 'deposit_refund') {
+      const heldDeposit = Math.max(
+        0,
+        (booking.pricing?.securityDepositPaise || 0) - (booking.returnInfo?.depositDeductedPaise || 0)
+      );
+      const priorRefunds = await Payment.find({
+        businessId: req.businessId,
+        bookingId: booking._id,
+        paymentType: 'deposit_refund',
+      }).select('amountPaise');
+      const alreadyRefunded = priorRefunds.reduce((sum, p) => sum + (p.amountPaise || 0), 0);
+      const refundableRemaining = Math.max(0, heldDeposit - alreadyRefunded);
+      if (body.amountPaise > refundableRemaining) {
+        throw new AppError(
+          `Refund exceeds remaining refundable security deposit (₹${Math.round(refundableRemaining / 100)})`,
+          400,
+          'REFUND_EXCEEDS_DEPOSIT'
+        );
+      }
     }
     const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });
 

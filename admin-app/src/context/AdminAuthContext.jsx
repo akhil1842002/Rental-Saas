@@ -1,11 +1,18 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import { adminApi } from '../api/client.js';
+import { adminApi, emitToast, setUnauthorizedHandler } from '../api/client.js';
 
 const AdminAuthContext = createContext(null);
 
 export function AdminAuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setUser(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   useEffect(() => {
     const token = localStorage.getItem('admin_token');
@@ -33,6 +40,7 @@ export function AdminAuthProvider({ children }) {
     }
     localStorage.setItem('admin_token', res.data.accessToken);
     setUser(res.data.user);
+    emitToast('success', 'Signed in successfully');
     return res.data;
   };
 

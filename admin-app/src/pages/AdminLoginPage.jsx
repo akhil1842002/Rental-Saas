@@ -90,7 +90,7 @@ export function AdminLoginPage() {
     if (forgotLoading) return;
     const target = forgotPhone.trim();
     const otp = forgotOtp.trim();
-    const pwd = newPassword.trim();
+    const pwd = newPassword;
     if (!target) {
       setForgotErr('Admin phone or email is required');
       return;
@@ -190,72 +190,82 @@ export function AdminLoginPage() {
               >
                 Forgot Password?
               </Button>
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => {
-                  setPhoneOrEmail('9000000000');
-                  setPassword('Admin@123');
-                }}
-              >
-                Use Demo Super Admin (9000000000 / Admin@123)
-              </Button>
+              {import.meta.env.DEV && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => {
+                    setPhoneOrEmail('9000000000');
+                    setPassword('Admin@123');
+                  }}
+                >
+                  Use Demo Super Admin (9000000000 / Admin@123)
+                </Button>
+              )}
             </Stack>
           </form>
         </CardContent>
       </Card>
 
       <Dialog open={forgotOpen} onClose={closeForgotModal} maxWidth="xs" fullWidth>
-        <DialogTitle fontWeight={800}>Reset Admin Password</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            {forgotErr && <Alert severity="error">{forgotErr}</Alert>}
-            {forgotMsg && <Alert severity="info">{forgotMsg}</Alert>}
-            <TextField
-              fullWidth
-              label="Admin Phone or Email"
-              value={forgotPhone}
-              onChange={(e) => setForgotPhone(e.target.value)}
-              disabled={forgotStep === 2 || forgotLoading}
-            />
-            {forgotStep === 2 && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (forgotStep === 1) handleSendOtp();
+            else handleResetPassword();
+          }}
+        >
+          <DialogTitle fontWeight={800}>Reset Admin Password</DialogTitle>
+          <DialogContent>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              {forgotErr && <Alert severity="error">{forgotErr}</Alert>}
+              {forgotMsg && <Alert severity="info">{forgotMsg}</Alert>}
+              <TextField
+                fullWidth
+                label="Admin Phone or Email"
+                value={forgotPhone}
+                onChange={(e) => setForgotPhone(e.target.value)}
+                disabled={forgotStep === 2 || forgotLoading}
+              />
+              {forgotStep === 2 && (
+                <>
+                  <TextField
+                    fullWidth
+                    label="6-Digit OTP"
+                    value={forgotOtp}
+                    disabled={forgotLoading}
+                    onChange={(e) => setForgotOtp(e.target.value)}
+                  />
+                  <TextField
+                    fullWidth
+                    type="password"
+                    label="New Password (min 6 chars)"
+                    value={newPassword}
+                    disabled={forgotLoading}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                </>
+              )}
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={closeForgotModal} disabled={forgotLoading}>Cancel</Button>
+            {forgotStep === 1 ? (
+              <Button type="submit" variant="contained" disabled={forgotLoading || !forgotPhone.trim() || forgotCooldown > 0}>
+                {forgotLoading ? 'Sending...' : forgotCooldown > 0 ? `Wait ${forgotCooldown}s` : 'Send OTP'}
+              </Button>
+            ) : (
               <>
-                <TextField
-                  fullWidth
-                  label="6-Digit OTP"
-                  value={forgotOtp}
-                  disabled={forgotLoading}
-                  onChange={(e) => setForgotOtp(e.target.value)}
-                />
-                <TextField
-                  fullWidth
-                  type="password"
-                  label="New Password (min 6 chars)"
-                  value={newPassword}
-                  disabled={forgotLoading}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                />
+                <Button variant="text" onClick={handleSendOtp} disabled={forgotLoading || forgotCooldown > 0}>
+                  {forgotCooldown > 0 ? `Resend (${forgotCooldown}s)` : 'Resend OTP'}
+                </Button>
+                <Button type="submit" variant="contained" disabled={forgotLoading}>
+                  {forgotLoading ? 'Resetting...' : 'Reset Password'}
+                </Button>
               </>
             )}
-          </Stack>
-        </DialogContent>
-        <DialogActions sx={{ p: 2 }}>
-          <Button onClick={closeForgotModal} disabled={forgotLoading}>Cancel</Button>
-          {forgotStep === 1 ? (
-            <Button variant="contained" onClick={handleSendOtp} disabled={forgotLoading || !forgotPhone.trim() || forgotCooldown > 0}>
-              {forgotLoading ? 'Sending...' : forgotCooldown > 0 ? `Wait ${forgotCooldown}s` : 'Send OTP'}
-            </Button>
-          ) : (
-            <>
-              <Button variant="text" onClick={handleSendOtp} disabled={forgotLoading || forgotCooldown > 0}>
-                {forgotCooldown > 0 ? `Resend (${forgotCooldown}s)` : 'Resend OTP'}
-              </Button>
-              <Button variant="contained" onClick={handleResetPassword} disabled={forgotLoading}>
-                {forgotLoading ? 'Resetting...' : 'Reset Password'}
-              </Button>
-            </>
-          )}
-        </DialogActions>
+          </DialogActions>
+        </form>
       </Dialog>
     </Box>
   );

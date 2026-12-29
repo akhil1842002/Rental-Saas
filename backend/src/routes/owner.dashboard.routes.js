@@ -97,7 +97,6 @@ export async function ownerDashboardRoutes(app) {
         openMaintenance,
         subDoc,
         periodMaintenanceRecords,
-        periodChargeBookings,
         periodSalaries,
         periodExpenses,
       ] = await Promise.all([
@@ -168,19 +167,6 @@ export async function ownerDashboardRoutes(app) {
           businessId,
           ...(since ? { scheduledDate: { $gte: since } } : {}),
         }).select('costPaise'),
-        Booking.find({
-          businessId,
-          status: { $nin: ['cancelled', 'quotation'] },
-          ...(since
-            ? {
-                $or: [
-                  { createdAt: { $gte: since } },
-                  { startDate: { $gte: since } },
-                  { 'returnInfo.returnedAt': { $gte: since } },
-                ],
-              }
-            : {}),
-        }).select('additionalCharges'),
         StaffSalary.find({
           businessId,
           ...(since ? { paidDate: { $gte: since } } : {}),
@@ -198,8 +184,10 @@ export async function ownerDashboardRoutes(app) {
         maintenance: 0,
         inactive: 0,
       };
+      const activeEquipIdSet = new Set(activeEquipment.map((eq) => String(eq._id)));
+      const activeAssets = assets.filter((a) => activeEquipIdSet.has(String(a.equipmentId)));
       const assetsByEquipment = new Map();
-      for (const a of assets) {
+      for (const a of activeAssets) {
         const eqKey = String(a.equipmentId);
         if (!assetsByEquipment.has(eqKey)) {
           assetsByEquipment.set(eqKey, { total: 0, available: 0, reserved: 0, rented: 0, maintenance: 0, inactive: 0 });
@@ -261,6 +249,7 @@ export async function ownerDashboardRoutes(app) {
       let totalQtyMaint = 0;
       for (const m of openMaintenance || []) {
         const k = String(m.equipmentId);
+        if (!qtyEquipIds.has(k)) continue;
         const q = Math.max(0, Number(m.quantity || 1) - Number(m.returnedQuantity || 0));
         qtyMaintByEquip.set(k, (qtyMaintByEquip.get(k) || 0) + q);
         totalQtyMaint += q;
@@ -305,7 +294,7 @@ export async function ownerDashboardRoutes(app) {
         })
         .sort((a, b) => b.rented - a.rented || b.total - a.total || a.name.localeCompare(b.name));
 
-      const totalAssets = assets.length + qtyTotal + totalQtyMaint;
+      const totalAssets = activeAssets.length + qtyTotal + totalQtyMaint;
       const availableAssets = assetCounts.available + Math.max(0, qtyTotal - qtyRented - qtyReservedToday);
 
       const outstandingPaise = unpaidBookings.reduce(

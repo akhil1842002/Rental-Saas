@@ -666,25 +666,23 @@ test('POST /bookings/:id/return matches by assetId, releases asset immediately, 
   });
   assert.equal(finalRes.statusCode, 200);
   assert.equal(fakeBooking.status, 'completed');
-  // total = 100000 + 6000 + 6000 = 112000; paid = 80000; due = 32000 => deposit deducted capped at 32000
+  // total = 100000 + 6000 + 6000 = 112000; paid = 80000; rental balance remains 32000
+  // deposit deduction is tracked separately from rental payments (capped only at heldDepositPaise = 50000)
   assert.equal(fakeBooking.returnInfo.damageChargePaise, 9000);
   assert.equal(fakeBooking.returnInfo.lateFeePaise, 3000);
-  assert.equal(fakeBooking.returnInfo.depositDeductedPaise, 32000);
-  assert.equal(fakeBooking.returnInfo.depositRefundedPaise, 18000);
-  assert.equal(fakeBooking.pricing.balancePaise, 0);
-  assert.equal(createdPayments.length, 2);
+  assert.equal(fakeBooking.returnInfo.depositDeductedPaise, 50000);
+  assert.equal(fakeBooking.returnInfo.depositRefundedPaise, 0);
+  assert.equal(fakeBooking.pricing.balancePaise, 32000);
+  assert.equal(createdPayments.length, 1);
   assert.equal(createdPayments[0].paymentType, 'deposit_adjustment');
-  assert.equal(createdPayments[0].amountPaise, 32000);
+  assert.equal(createdPayments[0].amountPaise, 50000);
   assert.equal(createdPayments[0].method, 'upi');
-  assert.equal(createdPayments[1].paymentType, 'deposit_refund');
-  assert.equal(createdPayments[1].amountPaise, 18000);
-  assert.equal(createdPayments[1].method, 'cash');
   // Validate enum acceptance on Payment schema
   const sampleAdj = new Payment({
     businessId: ctx.businessId,
     bookingId,
     customerId: fakeBooking.customerId,
-    amountPaise: 32000,
+    amountPaise: 50000,
     paymentType: 'deposit_adjustment',
     method: 'upi',
   });
@@ -753,4 +751,93 @@ test('POST /maintenance rejects insufficient bulk stock and DELETE /customers/:i
   });
   assert.equal(custRes.statusCode, 400);
   assert.equal(custRes.json().code, 'CUSTOMER_HAS_OUTSTANDING_BALANCE');
+});
+
+test('POST /bookings/:id/return keeps security deposit deduction separate from rental payment and balance', async (t) => {
+  const app = await buildApp();
+  t.after(() => app.close());
+  const ctx = makeOwnerContext(t);
+  const bookingId = new mongoose.Types.ObjectId();
+  const eqId = new mongoose.Types.ObjectId();
+  const customerId = new mongoose.Types.ObjectId();
+
+  // Example: Rental ₹11,000, Security deposit ₹200 collected separately, Rental unpaid initially
+  const fakeBooking = {
+    _id: bookingId,
+    businessId: ctx.businessId,
+    customerId,
+    status: 'active',
+    items: [{ equipmentId: eqId, equipmentName: 'Chair', quantity: 100, returnedQuantity: 0 }],
+    pricing: {
+      rentalSubtotalPaise: 1100000,
+      deliveryChargePaise: 0,
+      operatorChargePaise: 0,
+      discountPaise: 0,
+      taxPaise: 0,
+      extraChargesPaise: 0,
+      totalAmountPaise: 1100000,
+      securityDepositPaise: 20000,
+      paidAmountPaise: 0,
+      balancePaise: 1100000,
+    },
+    dispatchInfo: {},
+    partialReturns: [],
+    save: async () => {},
+  };
+
+  const paymentsLedger = [
+    { paymentType: 'deposit', amountPaise: 20000, method: 'upi' },
+  ];
+  t.mock.method(Booking, 'findOne', async () => fakeBooking);
+  t.mock.method(EquipmentAsset, 'updateOne', async () => {});
+  t.mock.method(Customer, 'updateOne', async () => {});
+  t.mock.method(Invoice, 'findOne', async () => null);
+  t.mock.method(Payment, 'findOne', () => ({
+    sort: () => ({
+      select: async () => ({ method: 'upi' }),
+    }),
+  }));
+  t.mock.method(Payment, 'create', async (doc) => {
+    paymentsLedger.push(doc);
+    return doc;
+  });
+
+  // Deduct ₹100 from ₹200 deposit; ₹100 should be refunded, rental balance must stay ₹11,000
+  const retRes = await app.inject({
+    method: 'POST',
+    url: `/api/v1/bookings/${bookingId}/return`,
+    headers: ctx.headers,
+    payload: { condition: 'good', damageChargePaise: 0, lateFeePaise: 0, depositDeductedPaise: 10000 },
+  });
+  assert.equal(retRes.statusCode, 200);
+  assert.equal(fakeBooking.pricing.balancePaise, 1100000);
+  assert.equal(fakeBooking.returnInfo.depositDeductedPaise, 10000);
+  assert.equal(fakeBooking.returnInfo.depositRefundedPaise, 10000);
+
+  // Customer pays full ₹11,000 rental bill separately
+  const payRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/payments',
+    headers: ctx.headers,
+    payload: { bookingId: String(bookingId), amountPaise: 1100000, paymentType: 'final', method: 'upi' },
+  });
+  assert.equal(payRes.statusCode, 201);
+  assert.equal(fakeBooking.pricing.paidAmountPaise, 1100000);
+  assert.equal(fakeBooking.pricing.balancePaise, 0);
+
+  // Verify no double-counting in settlement totals
+  const totalCollected = paymentsLedger
+    .filter((p) => ['advance', 'rental', 'final', 'deposit'].includes(p.paymentType))
+    .reduce((sum, p) => sum + p.amountPaise, 0);
+  const totalRefunded = paymentsLedger
+    .filter((p) => ['deposit_refund', 'rental_refund'].includes(p.paymentType))
+    .reduce((sum, p) => sum + p.amountPaise, 0);
+  const revenuePayments = paymentsLedger
+    .filter((p) => !['deposit', 'deposit_refund'].includes(p.paymentType))
+    .reduce((sum, p) => sum + (p.paymentType === 'rental_refund' ? -p.amountPaise : p.amountPaise), 0);
+
+  assert.equal(totalCollected, 1120000); // ₹11,000 rental + ₹200 deposit
+  assert.equal(totalRefunded, 10000); // ₹100 deposit refund
+  assert.equal(totalCollected - totalRefunded, 1110000); // ₹11,100 net amount retained
+  assert.equal(revenuePayments, 1110000); // ₹11,000 rental + ₹100 deposit_adjustment (no double-count)
 });

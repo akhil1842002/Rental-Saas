@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import {
   ActivityIndicator,
@@ -33,7 +33,7 @@ function getBookingStatusStyle(status, themeColors) {
   }
 }
 
-export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcomingBookings, onViewAllEquipment, refreshKey }) {
+export const HomeScreen = memo(function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcomingBookings, onViewAllEquipment, refreshKey }) {
   const navigation = useNavigation();
   const { business, can, lang, t, themeColors, fs, setLanguage } = useAuth();
   const [langMenuOpen, setLangMenuOpen] = useState(false);
@@ -325,8 +325,8 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
             icon: 'build-outline',
           },
           {
-            label: 'Expenses',
-            value: formatINR(stats.expensesCostPaise ?? 0),
+            label: 'Other Expenses',
+            value: formatINR(Math.max(0, (stats.expensesCostPaise ?? 0) - (stats.staffBookingPayoutPaise ?? 0))),
             color: '#EA580C',
             bg: '#FFEDD5',
             icon: 'wallet-outline',
@@ -863,7 +863,7 @@ export function HomeScreen({ onOpenNewBooking, onViewAllBookings, onViewUpcoming
       </Modal>
     </ScrollView>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },

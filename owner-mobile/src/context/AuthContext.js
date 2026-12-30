@@ -313,6 +313,7 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [business, setBusiness] = useState(null);
   const [planFeatures, setPlanFeatures] = useState(null);
+  const [subscriptionExpired, setSubscriptionExpired] = useState(false);
   const [loading, setLoading] = useState(true);
   const [lang, setLang] = useState('en');
   const [themeMode, setThemeMode] = useState('light');
@@ -332,6 +333,7 @@ export function AuthProvider({ children }) {
   };
 
   const hasFeature = (featureKey) => {
+    if (subscriptionExpired) return false;
     if (!planFeatures) return true;
     return Boolean(planFeatures[featureKey]);
   };
@@ -340,7 +342,14 @@ export function AuthProvider({ children }) {
     try {
       const subRes = await api.get('/subscriptions/current');
       const feats = subRes?.data?.features || null;
+      const sub = subRes?.data?.subscription || null;
+      const isExpired = Boolean(
+        sub &&
+          (['expired', 'cancelled', 'suspended'].includes(sub.status) ||
+            (sub.renewalDate && new Date(sub.renewalDate) < new Date()))
+      );
       setPlanFeatures(feats);
+      setSubscriptionExpired(isExpired);
       return feats;
     } catch {
       return null;
@@ -352,6 +361,7 @@ export function AuthProvider({ children }) {
       setUser(null);
       setBusiness(null);
       setPlanFeatures(null);
+      setSubscriptionExpired(false);
     });
     return () => setSessionExpiredHandler(null);
   }, []);
@@ -449,6 +459,7 @@ export function AuthProvider({ children }) {
     setUser(null);
     setBusiness(null);
     setPlanFeatures(null);
+    setSubscriptionExpired(false);
   };
 
   const toggleLanguage = async () => {
@@ -499,6 +510,8 @@ export function AuthProvider({ children }) {
         setBusiness,
         planFeatures,
         setPlanFeatures,
+        subscriptionExpired,
+        setSubscriptionExpired,
         hasFeature,
         refreshPlanFeatures,
         isOwner,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ReqStar } from '../components/ReqStar';
 import { useFocusEffect } from '@react-navigation/native';
 import {
@@ -8,9 +8,7 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -20,28 +18,22 @@ import { useAuth } from '../context/AuthContext';
 import { usePopup } from '../context/PopupContext';
 import { colors, shadow } from '../theme';
 import { formatDate, formatDateTime, formatINR, shareBookingBySms, shareBookingOnWhatsApp } from '../utils/format';
-import { printBookingPdf, shareBookingPdf } from '../utils/invoicePdf';
+import { computeBookingSettlement, getPaymentTypeDisplay, printBookingPdf, shareBookingPdf } from '../utils/invoicePdf';
 import { DatePickerField, toYMD } from '../components/DatePickerField';
-
-const METER_FUEL_CATEGORIES = new Set([
-  'vehicles-car-rental',
-  'construction-equipment',
-  'agricultural-equipment',
-  'power-energy',
-  'logistics-material-handling',
-  'marine-water-equipment',
-  'mining-quarry-equipment',
-]);
-
-function needsMeterAndFuel(booking, categoryMap = {}) {
-  return (booking?.items || []).some((i) => {
-    const eq = i.equipmentId;
-    if (!eq || eq.trackingType === 'quantity') return false;
-    const cat = categoryMap[eq.categorySlug];
-    if (cat) return !!cat.requiresMeterFuel;
-    return METER_FUEL_CATEGORIES.has(eq.categorySlug);
-  });
-}
+import { FastTextInput, flushAllFastInputs } from '../components/FastInput';
+import {
+  BookingCancelModal,
+  BookingDispatchModal,
+  BookingEditModal,
+  BookingFilterModal,
+  BookingPayModal,
+  BookingReturnModal,
+  formatPaiseForInput,
+  getEffectiveElapsedMs,
+  getRangeForPreset,
+  needsMeterAndFuel,
+  parseOptionalNonNegRupees,
+} from '../components/BookingsModals';
 
 function getBookingStatusStyle(status, themeColors) {
   switch (status) {
@@ -60,25 +52,331 @@ function getBookingStatusStyle(status, themeColors) {
   }
 }
 
-export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, onMutated }) {
+function formatDurationSpan(ms) {
+  const totalMins = Math.max(0, Math.floor(ms / 60000));
+  const days = Math.floor(totalMins / 1440);
+  const hrs = Math.floor((totalMins % 1440) / 60);
+  const mins = totalMins % 60;
+  if (days >= 7) {
+    const wks = Math.floor(days / 7);
+    const remD = days % 7;
+    return remD > 0 ? `${wks}w ${remD}d ${hrs}h` : `${wks}w ${hrs}h`;
+  }
+  if (days > 0) return `${days}d ${hrs}h`;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  return `${mins}m`;
+}
+
+function getLivePeriodInfo(b, tickMs) {
+  if (!b || !['active', 'dispatched'].includes(b.status)) return null;
+  if ((b.items || []).some((it) => it.rentalUnit === 'hour')) return null;
+  const primaryUnit = b.items?.[0]?.rentalUnit || 'day';
+  if (['fixed', 'custom'].includes(primaryUnit)) return null;
+  const startRef = b.dispatchInfo?.dispatchedAt || b.startDate;
+  if (!startRef || !b.endDate) return null;
+  const startMs = new Date(startRef).getTime();
+  const endMs = new Date(b.endDate).getTime();
+  const elapsedMs = Math.max(0, tickMs - startMs);
+  const isOverdue = tickMs > endMs;
+  const diffMs = Math.abs(endMs - tickMs);
+  return {
+    unit: primaryUnit,
+    elapsedLabel: formatDurationSpan(elapsedMs),
+    statusLabel: isOverdue
+      ? `Late by ${formatDurationSpan(diffMs)}`
+      : `Due in ${formatDurationSpan(diffMs)}`,
+    isOverdue,
+    startedAt: startRef,
+  };
+}
+
+function getLiveHourlyInfo(b, tickMs) {
+  if (!b || !['active', 'dispatched'].includes(b.status) || !b.dispatchInfo?.dispatchedAt) return null;
+  const hourlyItems = (b.items || []).filter((it) => it.rentalUnit === 'hour');
+  if (hourlyItems.length === 0) return null;
+  const isPaused = Boolean(b.dispatchInfo?.isTimerPaused);
+  const elapsedMs = getEffectiveElapsedMs(b, tickMs);
+  const totalSecs = Math.floor(elapsedMs / 1000);
+  const hrs = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  const decimalHrs = Math.max(0.25, Math.round((elapsedMs / 3600000) * 100) / 100);
+  const bookedHrs = hourlyItems[0]?.duration || 0;
+  const overtimeHrs =
+    bookedHrs > 0 && decimalHrs > bookedHrs ? Math.round((decimalHrs - bookedHrs) * 100) / 100 : 0;
+  const estPaise = hourlyItems.reduce(
+    (acc, it) => acc + Math.round((it.unitRatePaise || 0) * decimalHrs * (it.quantity || 1)),
+    0
+  );
+  return {
+    label: `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s (${decimalHrs} hrs)`,
+    decimalHrs,
+    overtimeHrs,
+    isPaused,
+    estPaise,
+  };
+}
+
+const BookingCard = memo(function BookingCard({
+  b,
+  nowTick,
+  user,
+  business,
+  can,
+  isOwner,
+  t,
+  themeColors,
+  fs,
+  onOpenDetail,
+  onToggleTimer,
+  onConfirmQuotation,
+  onQuickDispatch,
+  onOpenReturn,
+  onOpenPay,
+  onCancelBooking,
+}) {
+  const stStyle = getBookingStatusStyle(b.status, themeColors);
+  const live = getLiveHourlyInfo(b, nowTick);
+  const period = !live ? getLivePeriodInfo(b, nowTick) : null;
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.85}
+      onPress={() => onOpenDetail(b)}
+      style={[
+        styles.card,
+        shadow,
+        { backgroundColor: themeColors.card, borderColor: themeColors.border },
+      ]}
+    >
+      <View style={styles.rowBetween}>
+        <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(15) }]}>
+          {b.bookingNumber}
+        </Text>
+        <View style={[styles.statusPill, { backgroundColor: stStyle.bg }]}>
+          <Text style={[styles.statusText, { color: stStyle.text, fontSize: fs(11) }]}>
+            {b.status.toUpperCase()}
+          </Text>
+        </View>
+      </View>
+      <Text style={[styles.custName, { color: themeColors.text, fontSize: fs(16) }]}>
+        {b.customerName}
+        {b.customerPhone ? ` • ${b.customerPhone}` : ''}
+      </Text>
+      <Text style={[styles.itemsText, { color: themeColors.textMuted, fontSize: fs(13) }]} numberOfLines={2}>
+        {(b.items || [])
+          .map((i) => `${i.equipmentName}${i.assetCode ? ` (${i.assetCode})` : ''} × ${i.quantity}`)
+          .join(', ')}
+      </Text>
+      {live ? (
+        (() => {
+          const bg = live.isPaused ? '#FEF3C7' : live.overtimeHrs > 0 ? '#FEE2E2' : themeColors.primaryLight;
+          const fg = live.isPaused ? '#B45309' : live.overtimeHrs > 0 ? colors.danger : themeColors.primary;
+          return (
+            <View
+              style={{
+                marginTop: 8,
+                backgroundColor: bg,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: 10,
+                gap: 6,
+              }}
+            >
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <Text style={{ color: fg, fontSize: fs(12), fontWeight: '800', flex: 1 }}>
+                  {live.isPaused ? 'PAUSED • ' : '⏱ '}
+                  {live.label}
+                  {live.overtimeHrs > 0 ? ` (+${live.overtimeHrs}h)` : ''}
+                </Text>
+                <Text style={{ color: fg, fontSize: fs(13), fontWeight: '800' }}>
+                  Est. {formatINR(live.estPaise)}
+                </Text>
+              </View>
+              {can(['dispatch.manage', 'bookings.edit']) && (
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+                  <TouchableOpacity
+                    onPress={(e) => {
+                      e?.stopPropagation?.();
+                      onToggleTimer(b);
+                    }}
+                    style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, backgroundColor: fg }}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                      {live.isPaused ? 'Resume Timer' : 'Pause Timer'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          );
+        })()
+      ) : period ? (
+        <View
+          style={{
+            marginTop: 6,
+            backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 8,
+            flexDirection: 'row',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <Text
+            style={{
+              color: period.isOverdue ? colors.danger : themeColors.primary,
+              fontSize: fs(12),
+              fontWeight: '800',
+            }}
+          >
+            {period.isOverdue ? '⚠' : '⏱'} Out: {period.elapsedLabel}
+          </Text>
+          <Text
+            style={{
+              color: period.isOverdue ? colors.danger : themeColors.primary,
+              fontSize: fs(12),
+              fontWeight: '800',
+            }}
+          >
+            {period.statusLabel}
+          </Text>
+        </View>
+      ) : null}
+
+      <View
+        style={[
+          styles.rowBetween,
+          { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border },
+        ]}
+      >
+        <View style={{ flex: 1, paddingRight: 8 }}>
+          <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(12) }]}>
+            {(b.items || []).some((it) => it.rentalUnit === 'hour')
+              ? `${formatDateTime(b.startDate)} → ${formatDateTime(b.endDate)}`
+              : `${formatDate(b.startDate)} → ${formatDate(b.endDate)}`}
+          </Text>
+          {['active', 'dispatched'].includes(b.status) &&
+            !(b.items || []).some((it) => it.rentalUnit === 'hour') &&
+            b.endDate && (
+              <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
+                Return due: {formatDateTime(b.endDate)}
+              </Text>
+            )}
+          <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
+            Created: {formatDateTime(b.createdAt)}
+          </Text>
+        </View>
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text style={[styles.total, { color: themeColors.text, fontSize: fs(17) }]}>
+            {formatINR(b.pricing?.totalAmountPaise)}
+          </Text>
+          {(b.pricing?.discountPaise || 0) > 0 && (
+            <Text style={{ fontSize: fs(11), fontWeight: '700', color: themeColors.warning, marginTop: 1 }}>
+              Booking: {formatINR((b.pricing?.totalAmountPaise || 0) + (b.pricing?.discountPaise || 0))} • Disc: -
+              {formatINR(b.pricing?.discountPaise)}
+            </Text>
+          )}
+          <Text
+            style={{
+              fontSize: fs(12),
+              fontWeight: '700',
+              color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success,
+            }}
+          >
+            Bal {formatINR(b.pricing?.balancePaise)}
+          </Text>
+          {b.status !== 'quotation' &&
+            b.status !== 'cancelled' &&
+            (isOwner || can('reports.view')) &&
+            (() => {
+              const netPaise =
+                b.netProfitPaise ??
+                (b.pricing?.paidAmountPaise || 0) +
+                  (b.returnInfo?.depositDeductedPaise || 0) -
+                  (b.bookingExpensePaise || 0);
+              return (
+                <Text
+                  style={{
+                    fontSize: fs(11),
+                    fontWeight: '800',
+                    color: netPaise >= 0 ? themeColors.success : themeColors.danger,
+                    marginTop: 2,
+                  }}
+                >
+                  Net Profit: {formatINR(netPaise)}
+                </Text>
+              );
+            })()}
+        </View>
+      </View>
+
+      <View style={styles.actions}>
+        {b.status === 'quotation' && can('bookings.confirm') && (
+          <TouchableOpacity
+            style={[styles.actBtn, { backgroundColor: colors.primary }]}
+            onPress={() => onConfirmQuotation(b)}
+          >
+            <Text style={styles.actText}>Confirm</Text>
+          </TouchableOpacity>
+        )}
+        {b.status === 'confirmed' && can('dispatch.manage') && (
+          <TouchableOpacity
+            style={[styles.actBtn, { backgroundColor: colors.secondary }]}
+            onPress={() => onQuickDispatch(b)}
+          >
+            <Text style={styles.actText}>{t.dispatch}</Text>
+          </TouchableOpacity>
+        )}
+        {(b.status === 'active' || b.status === 'dispatched') && can('returns.manage') && (
+          <TouchableOpacity
+            style={[styles.actBtn, { backgroundColor: colors.warning }]}
+            onPress={() => onOpenReturn(b)}
+          >
+            <Text style={styles.actText}>{t.returnItem}</Text>
+          </TouchableOpacity>
+        )}
+        {b.pricing?.balancePaise > 0 && b.status !== 'cancelled' && can('payments.record') && (
+          <TouchableOpacity
+            style={[styles.actBtn, { backgroundColor: colors.primary }]}
+            onPress={() => onOpenPay(b)}
+          >
+            <Text style={styles.actText}>{t.pay}</Text>
+          </TouchableOpacity>
+        )}
+        {user?.isWhatsappNumber === false ||
+        (b.customerPhone && b.customerId?.isWhatsappNumber === false) ? (
+          <TouchableOpacity
+            style={[styles.actBtn, { backgroundColor: '#0284C7' }]}
+            onPress={() => shareBookingBySms(b, business?.name)}
+          >
+            <Text style={styles.actText}>SMS</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={[styles.actBtn, { backgroundColor: '#16A34A' }]}
+            onPress={() => shareBookingOnWhatsApp(b, business?.name)}
+          >
+            <Text style={styles.actText}>{t.whatsapp}</Text>
+          </TouchableOpacity>
+        )}
+        {!['completed', 'cancelled'].includes(b.status) && can('bookings.cancel') && (
+          <TouchableOpacity
+            style={[styles.actBtn, { backgroundColor: themeColors.danger }]}
+            onPress={() => onCancelBooking(b)}
+          >
+            <Text style={styles.actText}>Cancel</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    </TouchableOpacity>
+  );
+});
+
+export const BookingsScreen = memo(function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, onMutated }) {
   const { user, business, can, isOwner, t, themeColors, fs } = useAuth();
   const { showAlert, showConfirm } = usePopup();
-  const getRangeForPreset = (preset) => {
-    const now = new Date();
-    const today = toYMD(now);
-    if (preset === 'today') return { from: today, to: today };
-    if (preset === 'week') {
-      const start = new Date(now);
-      start.setDate(now.getDate() - 6);
-      return { from: toYMD(start), to: today };
-    }
-    if (preset === 'month') {
-      const first = new Date(now.getFullYear(), now.getMonth(), 1);
-      const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-      return { from: toYMD(first), to: toYMD(last) };
-    }
-    return { from: '', to: '' };
-  };
 
   const [bookings, setBookings] = useState([]);
   const [categoryMap, setCategoryMap] = useState({});
@@ -105,287 +403,51 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   bkPageRef.current = bkPagination?.page || 1;
 
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const hasRunningHourly = bookings.some(
-    (b) =>
-      ['active', 'dispatched'].includes(b.status) &&
-      b.dispatchInfo?.dispatchedAt &&
-      !b.dispatchInfo?.isTimerPaused &&
-      (b.items || []).some((it) => it.rentalUnit === 'hour')
+  const hasRunningHourly = useMemo(
+    () =>
+      bookings.some(
+        (b) =>
+          ['active', 'dispatched'].includes(b.status) &&
+          b.dispatchInfo?.dispatchedAt &&
+          !b.dispatchInfo?.isTimerPaused &&
+          (b.items || []).some((it) => it.rentalUnit === 'hour')
+      ),
+    [bookings]
   );
-  const hasRunningPeriod = bookings.some(
-    (b) =>
-      ['active', 'dispatched'].includes(b.status) &&
-      !(b.items || []).some((it) => it.rentalUnit === 'hour') &&
-      !['fixed', 'custom'].includes(b.items?.[0]?.rentalUnit || 'day') &&
-      b.endDate
+  const hasRunningPeriod = useMemo(
+    () =>
+      bookings.some(
+        (b) =>
+          ['active', 'dispatched'].includes(b.status) &&
+          !(b.items || []).some((it) => it.rentalUnit === 'hour') &&
+          !['fixed', 'custom'].includes(b.items?.[0]?.rentalUnit || 'day') &&
+          b.endDate
+      ),
+    [bookings]
   );
-  useEffect(() => {
-    if (!hasRunningHourly && !hasRunningPeriod) return undefined;
-    setNowTick(Date.now());
-    const intervalMs = hasRunningHourly ? 1000 : 15000;
-    const timer = setInterval(() => setNowTick(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [hasRunningHourly, hasRunningPeriod]);
+  const filteredBookings = useMemo(() => bookings.filter(Boolean), [bookings]);
 
-  const formatTime12 = (dt) => {
-    const d = dt ? new Date(dt) : new Date();
-    const h24 = d.getHours();
-    const ampm = h24 >= 12 ? 'PM' : 'AM';
-    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-    return `${String(h12).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} ${ampm}`;
-  };
-
-  const applyAmPm = (str, targetAmPm) => {
-    const cleaned = String(str || '').replace(/\s*(AM|PM)\s*$/i, '').trim() || '09:00';
-    return `${cleaned} ${targetAmPm}`;
-  };
-
-  const time12To24 = (str) => {
-    const dt = buildDateWithTime(new Date(), str);
-    return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-  };
-
-  const getAmPm = (str) => (/\bPM\b/i.test(str || '') ? 'PM' : 'AM');
-
-  const buildDateWithTime = (baseDate, timeStr) => {
-    const d = baseDate ? new Date(baseDate) : new Date();
-    const m = /^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i.exec((timeStr || '').trim());
-    if (m) {
-      let hr = Number(m[1]);
-      const min = Math.min(59, Math.max(0, Number(m[2])));
-      const mer = m[3] ? m[3].toUpperCase() : null;
-      if (mer === 'PM' && hr < 12) hr += 12;
-      else if (mer === 'AM' && hr === 12) hr = 0;
-      else if (mer === 'AM' && hr > 12) hr = hr % 12;
-      d.setHours(Math.min(23, Math.max(0, hr)), min, 0, 0);
-    }
-    return d;
-  };
-
-  const formatDurationSpan = (ms) => {
-    const totalMins = Math.max(0, Math.floor(ms / 60000));
-    const days = Math.floor(totalMins / 1440);
-    const hrs = Math.floor((totalMins % 1440) / 60);
-    const mins = totalMins % 60;
-    if (days >= 7) {
-      const wks = Math.floor(days / 7);
-      const remD = days % 7;
-      return remD > 0 ? `${wks}w ${remD}d ${hrs}h` : `${wks}w ${hrs}h`;
-    }
-    if (days > 0) return `${days}d ${hrs}h`;
-    if (hrs > 0) return `${hrs}h ${mins}m`;
-    return `${mins}m`;
-  };
-
-  const getLivePeriodInfo = (b, tickMs) => {
-    if (!b || !['active', 'dispatched'].includes(b.status)) return null;
-    if ((b.items || []).some((it) => it.rentalUnit === 'hour')) return null;
-    const primaryUnit = b.items?.[0]?.rentalUnit || 'day';
-    if (['fixed', 'custom'].includes(primaryUnit)) return null;
-    const startRef = b.dispatchInfo?.dispatchedAt || b.startDate;
-    if (!startRef || !b.endDate) return null;
-    const startMs = new Date(startRef).getTime();
-    const endMs = new Date(b.endDate).getTime();
-    const elapsedMs = Math.max(0, tickMs - startMs);
-    const isOverdue = tickMs > endMs;
-    const diffMs = Math.abs(endMs - tickMs);
-    return {
-      unit: primaryUnit,
-      elapsedLabel: formatDurationSpan(elapsedMs),
-      statusLabel: isOverdue
-        ? `Late by ${formatDurationSpan(diffMs)}`
-        : `Due in ${formatDurationSpan(diffMs)}`,
-      isOverdue,
-      startedAt: startRef,
-    };
-  };
-
-  const getEffectiveElapsedMs = (b, endMs) => {
-    const startMs = new Date(b.dispatchInfo.dispatchedAt).getTime();
-    const basePaused = b.dispatchInfo?.totalPausedMs || 0;
-    const activePause =
-      b.dispatchInfo?.isTimerPaused && b.dispatchInfo?.pausedAt
-        ? Math.max(0, endMs - new Date(b.dispatchInfo.pausedAt).getTime())
-        : 0;
-    return Math.max(0, endMs - startMs - basePaused - activePause);
-  };
-
-  const getLiveHourlyInfo = (b, tickMs) => {
-    if (!b || !['active', 'dispatched'].includes(b.status) || !b.dispatchInfo?.dispatchedAt) return null;
-    const hourlyItems = (b.items || []).filter((it) => it.rentalUnit === 'hour');
-    if (hourlyItems.length === 0) return null;
-    const isPaused = Boolean(b.dispatchInfo?.isTimerPaused);
-    const elapsedMs = getEffectiveElapsedMs(b, tickMs);
-    const totalSecs = Math.floor(elapsedMs / 1000);
-    const hrs = Math.floor(totalSecs / 3600);
-    const mins = Math.floor((totalSecs % 3600) / 60);
-    const secs = totalSecs % 60;
-    const decimalHrs = Math.max(0.25, Math.round((elapsedMs / 3600000) * 100) / 100);
-    const bookedHrs = hourlyItems[0]?.duration || 0;
-    const overtimeHrs = bookedHrs > 0 && decimalHrs > bookedHrs ? Math.round((decimalHrs - bookedHrs) * 100) / 100 : 0;
-    const estPaise = hourlyItems.reduce(
-      (acc, it) => acc + Math.round((it.unitRatePaise || 0) * decimalHrs * (it.quantity || 1)),
-      0
-    );
-    return {
-      label: `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s (${decimalHrs} hrs)`,
-      decimalHrs,
-      overtimeHrs,
-      isPaused,
-      estPaise,
-    };
-  };
-
-  const parseYMD = (ymd) => {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((ymd || '').trim());
-    if (!m) return new Date();
-    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    return Number.isNaN(d.getTime()) ? new Date() : d;
-  };
-
-  const computeReturnAutoHours = (bk, endDateStr, endTimeStr, endMeterStr) => {
-    if (!bk) return '';
-    const hasHourly = (bk.items || []).some((it) => it.rentalUnit === 'hour');
-    if (!hasHourly) return '';
-    const startMeter = bk.dispatchInfo?.startMeterReading;
-    const endMeter = Number(endMeterStr);
-    if (startMeter !== undefined && startMeter !== null && endMeterStr !== '' && Number.isFinite(endMeter) && endMeter > startMeter) {
-      return String(Math.round((endMeter - startMeter) * 100) / 100);
-    }
-    if (bk.dispatchInfo?.dispatchedAt) {
-      const now = new Date();
-      const endDt = buildDateWithTime(parseYMD(endDateStr), endTimeStr);
-      const isLiveNow =
-        (!endDateStr || endDateStr === toYMD(now)) && endTimeStr === formatTime12(now);
-      const effectiveEndMs = Math.max(endDt.getTime(), isLiveNow ? Date.now() : endDt.getTime());
-      const diffMs = getEffectiveElapsedMs(bk, effectiveEndMs);
-      return String(Math.max(0.25, Math.round((diffMs / 3600000) * 100) / 100));
-    }
-    const firstHourly = (bk.items || []).find((it) => it.rentalUnit === 'hour');
-    return firstHourly?.duration ? String(firstHourly.duration) : '1';
-  };
-
-  const toggleBookingTimer = async (bk) => {
+  const toggleBookingTimer = useCallback(async (bk) => {
     try {
       const res = await api.post(`/bookings/${bk._id}/toggle-timer`);
       const updated = res.data?.booking;
-      if (updated && detailData?.booking?._id === bk._id) {
-        setDetailData((prev) => (prev ? { ...prev, booking: updated } : prev));
+      if (updated) {
+        setDetailData((prev) => (prev?.booking?._id === bk._id ? { ...prev, booking: updated } : prev));
       }
       onMutated?.();
       load(true);
     } catch (err) {
       showAlert({ title: 'Failed', message: err.response?.data?.error || 'Could not update timer', type: 'error' });
     }
-  };
-
-  const openDispatchModal = (b) => {
-    setDispatchForm({
-      startMeter: '',
-      fuelLevel: 'Full',
-      notes: '',
-      startTimeStr: formatTime12(new Date()),
-      showMeterFuel: needsMeterAndFuel(b, categoryMap),
-    });
-    setDispatchTarget(b);
-  };
-
-  const formatPaiseForInput = (paise) => (paise > 0 ? String(Number((paise / 100).toFixed(2))) : '');
-
-  const getReturnItemKey = (it, idx) =>
-    String(it._id || it.assetId?._id || it.assetId || `${it.equipmentId?._id || it.equipmentId}-${idx}`);
-
-  const parseOptionalNonNegRupees = (str) => {
-    const trimmed = String(str ?? '').trim();
-    if (trimmed === '') return { ok: true, value: 0 };
-    if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) return { ok: false, value: 0 };
-    const n = Number(trimmed);
-    if (!Number.isFinite(n) || n < 0) return { ok: false, value: 0 };
-    return { ok: true, value: n };
-  };
-
-  const parseOptionalMeter = (str) => {
-    const trimmed = String(str ?? '').trim();
-    if (trimmed === '') return { ok: true, value: undefined };
-    if (!/^\d+(\.\d+)?$/.test(trimmed)) return { ok: false, value: undefined };
-    const n = Number(trimmed);
-    if (!Number.isFinite(n) || n < 0) return { ok: false, value: undefined };
-    return { ok: true, value: n };
-  };
-
-  const getBookedItemHoursMap = (items) => {
-    const next = {};
-    (items || []).forEach((it, idx) => {
-      if (it.rentalUnit === 'hour') {
-        next[getReturnItemKey(it, idx)] = String(it.duration || 1);
-      }
-    });
-    return next;
-  };
-
-  const applyAllItemHours = (items, val) => {
-    const next = {};
-    (items || []).forEach((it, idx) => {
-      if (it.rentalUnit === 'hour') {
-        next[getReturnItemKey(it, idx)] = val;
-      }
-    });
-    return next;
-  };
-
-  const openReturnModal = (b) => {
-    const initQty = {};
-    (b.items || []).forEach((it, idx) => {
-      const rem = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
-      initQty[getReturnItemKey(it, idx)] = String(rem);
-    });
-    const nowDate = toYMD(new Date());
-    const nowTime = formatTime12(new Date());
-    const firstHourly = (b.items || []).find((it) => it.rentalUnit === 'hour');
-    const bookedHrs = firstHourly?.duration ? String(firstHourly.duration) : '1';
-    const hadStartMeter =
-      b.dispatchInfo?.startMeterReading !== undefined && b.dispatchInfo?.startMeterReading !== null;
-    setReturnQtyMap(initQty);
-    setItemHoursMap(getBookedItemHoursMap(b.items));
-    setReturnForm({
-      endMeter: '',
-      condition: 'good',
-      damageRupees: '',
-      lateRupees: '',
-      depositDeductRupees: '',
-      endDateStr: nowDate,
-      endTimeStr: nowTime,
-      billingMode: 'booked',
-      finalHours: bookedHrs,
-      showMeterFuel: needsMeterAndFuel(b, categoryMap) || hadStartMeter,
-    });
-    setReturnTarget(b);
-  };
+  }, [onMutated, showAlert]);
 
   const [dispatchTarget, setDispatchTarget] = useState(null);
-  const [dispatchForm, setDispatchForm] = useState({ startMeter: '', fuelLevel: 'Full', notes: '', startTimeStr: '', showMeterFuel: false });
-
   const [returnTarget, setReturnTarget] = useState(null);
-  const [returnQtyMap, setReturnQtyMap] = useState({});
-  const [itemHoursMap, setItemHoursMap] = useState({});
   const [cancelTarget, setCancelTarget] = useState(null);
-  const [cancelForm, setCancelForm] = useState({ refundDeposit: true, refundAdvance: false, refundMethod: 'cash' });
   const [submitting, setSubmitting] = useState(false);
   const [invoicePreviewBk, setInvoicePreviewBk] = useState(null);
   const [pdfBusy, setPdfBusy] = useState(false);
-  const [returnForm, setReturnForm] = useState({
-    endMeter: '',
-    condition: 'good',
-    damageRupees: '',
-    lateRupees: '',
-    depositDeductRupees: '',
-    endDateStr: '',
-    endTimeStr: '',
-    finalHours: '',
-  });
-
   const [payTarget, setPayTarget] = useState(null);
-  const [payForm, setPayForm] = useState({ amountRupees: '', method: 'upi', ref: '' });
   const [detailData, setDetailData] = useState(null);
   const [showAddCharge, setShowAddCharge] = useState(false);
   const [editingChargeId, setEditingChargeId] = useState(null);
@@ -411,14 +473,34 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   const [showExtend, setShowExtend] = useState(false);
   const [extendForm, setExtendForm] = useState({ newEndDateStr: '', extraRupees: '' });
   const [editBookingTarget, setEditBookingTarget] = useState(null);
-  const [editBookingForm, setEditBookingForm] = useState({
-    siteLocation: '',
-    startDateStr: '',
-    endDateStr: '',
-    depositRupees: '',
-  });
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
 
-  const openBookingDetail = async (b) => {
+  // Pause background live-timer ticks and 15s polling while any modal or inline form is open
+  const hasFormModalOpen = Boolean(
+    dispatchTarget ||
+      returnTarget ||
+      payTarget ||
+      cancelTarget ||
+      editBookingTarget ||
+      showAddCharge ||
+      showAddExpense ||
+      showEditTotal ||
+      showExtend
+  );
+  const hasAnyModalOpen = Boolean(
+    hasFormModalOpen || detailData || invoicePreviewBk || filterModalOpen
+  );
+  const hasAnyModalOpenRef = useRef(hasAnyModalOpen);
+  hasAnyModalOpenRef.current = hasAnyModalOpen;
+  useEffect(() => {
+    if (hasFormModalOpen || (!hasRunningHourly && !hasRunningPeriod)) return undefined;
+    setNowTick(Date.now());
+    const intervalMs = hasRunningHourly ? 1000 : 15000;
+    const timer = setInterval(() => setNowTick(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [hasFormModalOpen, hasRunningHourly, hasRunningPeriod]);
+
+  const openBookingDetail = useCallback(async (b) => {
     setShowAddCharge(false);
     setShowEditTotal(false);
     setEditTotalRupees('');
@@ -460,122 +542,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     } catch {
       setDetailData({ booking: b, payments: [], invoice: null, expenses: [] });
     }
-  };
-
-  const openEditBooking = (bk) => {
-    setEditBookingForm({
-      siteLocation: bk.siteLocation || '',
-      startDateStr: bk.startDate ? toYMD(new Date(bk.startDate)) : '',
-      endDateStr: bk.endDate ? toYMD(new Date(bk.endDate)) : '',
-      depositRupees: formatPaiseForInput(bk.pricing?.securityDepositPaise),
-      deliveryRupees: formatPaiseForInput(bk.pricing?.deliveryChargePaise),
-      discountRupees: formatPaiseForInput(bk.pricing?.discountPaise),
-      taxRupees: formatPaiseForInput(bk.pricing?.taxPaise),
-      items: (bk.items || []).map((it) => ({
-        equipmentId: String(it.equipmentId?._id || it.equipmentId),
-        equipmentName: it.equipmentName || 'Equipment',
-        assetId: it.assetId ? String(it.assetId?._id || it.assetId) : null,
-        assetCode: it.assetCode || '',
-        isSerialized: Boolean(it.assetId || it.equipmentId?.trackingType === 'serialized'),
-        quantity: String(it.quantity || 1),
-        rentalUnit: it.rentalUnit || 'day',
-        duration: String(it.duration || 1),
-        rateRupees: it.unitRatePaise != null ? String(Number(((it.unitRatePaise || 0) / 100).toFixed(2))) : '0',
-      })),
-      customAttributes: { ...(bk.customAttributes || {}) },
-    });
-    setEditBookingTarget(bk);
-  };
-
-  const submitEditBooking = async () => {
-    if (!editBookingTarget || submitting) return;
-    if (
-      editBookingForm.startDateStr &&
-      editBookingForm.endDateStr &&
-      editBookingForm.endDateStr < editBookingForm.startDateStr
-    ) {
-      showAlert({ title: 'Invalid Dates', message: 'End date cannot be before start date', type: 'error' });
-      return;
-    }
-    const depositRes = parseOptionalNonNegRupees(editBookingForm.depositRupees);
-    const deliveryRes = parseOptionalNonNegRupees(editBookingForm.deliveryRupees);
-    const discountRes = parseOptionalNonNegRupees(editBookingForm.discountRupees);
-    const taxRes = parseOptionalNonNegRupees(editBookingForm.taxRupees);
-    if (!depositRes.ok || !deliveryRes.ok || !discountRes.ok || !taxRes.ok) {
-      showAlert({ title: 'Invalid Amount', message: 'Enter valid non-negative numbers for Delivery, Discount, Tax, and Deposit.', type: 'error' });
-      return;
-    }
-    const itemsPayload = [];
-    for (const it of editBookingForm.items || []) {
-      const qtyStr = String(it.quantity ?? '').trim();
-      const qtyVal = Number(qtyStr);
-      if (!qtyStr || !/^\d+$/.test(qtyStr) || !Number.isFinite(qtyVal) || qtyVal < 1) {
-        showAlert({ title: 'Invalid Quantity', message: `Quantity for ${it.equipmentName} must be a whole number of at least 1.`, type: 'error' });
-        return;
-      }
-      let durVal = 1;
-      if (it.rentalUnit !== 'fixed') {
-        const durStr = String(it.duration ?? '').trim();
-        durVal = Number(durStr);
-        if (!durStr || !/^\d+(\.\d+)?$/.test(durStr) || !Number.isFinite(durVal) || durVal <= 0) {
-          showAlert({ title: 'Invalid Duration', message: `Duration for ${it.equipmentName} must be greater than 0.`, type: 'error' });
-          return;
-        }
-      }
-      const rateStr = String(it.rateRupees ?? '').trim();
-      const rateVal = Number(rateStr);
-      if (!rateStr || !/^\d+(\.\d{1,2})?$/.test(rateStr) || !Number.isFinite(rateVal) || rateVal < 0) {
-        showAlert({ title: 'Invalid Rate', message: `Rate for ${it.equipmentName} must be a valid non-negative amount.`, type: 'error' });
-        return;
-      }
-      itemsPayload.push({
-        equipmentId: it.equipmentId,
-        assetId: it.assetId || null,
-        quantity: Math.floor(qtyVal),
-        rentalUnit: it.rentalUnit || 'day',
-        duration: it.rentalUnit === 'fixed' ? 1 : durVal,
-        unitRatePaise: Math.round(rateVal * 100),
-      });
-    }
-    setSubmitting(true);
-    try {
-      const payload = {
-        siteLocation: editBookingForm.siteLocation,
-        securityDepositPaise: Math.round(depositRes.value * 100),
-        deliveryChargePaise: Math.round(deliveryRes.value * 100),
-        discountPaise: Math.round(discountRes.value * 100),
-        taxPaise: Math.round(taxRes.value * 100),
-        ...(itemsPayload.length > 0 ? { items: itemsPayload } : {}),
-        customAttributes: editBookingForm.customAttributes || {},
-      };
-      if (/^\d{4}-\d{2}-\d{2}$/.test(editBookingForm.startDateStr)) {
-        const [y, m, d] = editBookingForm.startDateStr.split('-').map(Number);
-        const origStart = editBookingTarget.startDate ? new Date(editBookingTarget.startDate) : null;
-        const sh = origStart && !Number.isNaN(origStart.getTime()) ? origStart.getHours() : 9;
-        const sm = origStart && !Number.isNaN(origStart.getTime()) ? origStart.getMinutes() : 0;
-        payload.startDate = new Date(y, m - 1, d, sh, sm, 0, 0).toISOString();
-      }
-      if (/^\d{4}-\d{2}-\d{2}$/.test(editBookingForm.endDateStr)) {
-        const [y, m, d] = editBookingForm.endDateStr.split('-').map(Number);
-        const origEnd = editBookingTarget.endDate ? new Date(editBookingTarget.endDate) : null;
-        const eh = origEnd && !Number.isNaN(origEnd.getTime()) ? origEnd.getHours() : 18;
-        const em = origEnd && !Number.isNaN(origEnd.getTime()) ? origEnd.getMinutes() : 0;
-        payload.endDate = new Date(y, m - 1, d, eh, em, 0, 0).toISOString();
-      }
-      await api.patch(`/bookings/${editBookingTarget._id}`, payload);
-      const editedId = editBookingTarget._id;
-      setEditBookingTarget(null);
-      await openBookingDetail({ _id: editedId });
-      onMutated?.();
-      load(true);
-    } catch (err) {
-      showAlert({ title: 'Update Failed', message: err.response?.data?.error || 'Could not update booking', type: 'error' });
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  }, []);
 
   const submitExtend = async () => {
+    flushAllFastInputs();
     const bk = detailData?.booking;
     if (!bk || submitting) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(extendForm.newEndDateStr.trim())) {
@@ -616,6 +586,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   };
 
   const submitExtraCharge = async () => {
+    flushAllFastInputs();
     const bk = detailData?.booking;
     if (!bk || submitting) return;
     if (!chargeForm.label.trim() || chargeForm.label.trim().length < 2) {
@@ -769,9 +740,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   useFocusEffect(
     useCallback(() => {
-      setNowTick(Date.now());
-      load(true, 1, false);
+      if (!hasAnyModalOpenRef.current) {
+        setNowTick(Date.now());
+        load(true, 1, false);
+      }
       const timer = setInterval(() => {
+        if (hasAnyModalOpenRef.current) return;
         setNowTick(Date.now());
         if (bkPageRef.current <= 1) load(true, 1, false);
       }, 15000);
@@ -780,7 +754,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         setDetailData(null);
         setDispatchTarget(null);
         setReturnTarget(null);
-        setItemHoursMap({});
         setCancelTarget(null);
         setPayTarget(null);
         setEditBookingTarget(null);
@@ -792,10 +765,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     }, [load])
   );
 
-  const handleQuickDispatch = (b) => {
+  const handleQuickDispatch = useCallback((b) => {
     const hasHourly = (b.items || []).some((it) => it.rentalUnit === 'hour');
     if (needsMeterAndFuel(b, categoryMap) || hasHourly) {
-      openDispatchModal(b);
+      setDispatchTarget(b);
       return;
     }
     showConfirm({
@@ -815,163 +788,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         }
       },
     });
-  };
+  }, [categoryMap, load, onMutated, showAlert, showConfirm]);
 
-  const submitDispatch = async () => {
-    if (submitting) return;
-    const startMeterRes = dispatchForm.showMeterFuel
-      ? parseOptionalMeter(dispatchForm.startMeter)
-      : { ok: true, value: undefined };
-    if (!startMeterRes.ok) {
-      showAlert({ title: 'Invalid Reading', message: 'Enter a valid non-negative starting meter reading.', type: 'error' });
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const dispatchDt = buildDateWithTime(new Date(), dispatchForm.startTimeStr);
-      await api.post(`/bookings/${dispatchTarget._id}/dispatch`, {
-        dispatchedAt: dispatchDt.toISOString(),
-        startMeterReading: startMeterRes.value,
-        fuelLevel: dispatchForm.showMeterFuel ? dispatchForm.fuelLevel : undefined,
-        checklistPassed: true,
-        notes: dispatchForm.notes,
-      });
-      setDispatchTarget(null);
-      showAlert({ title: 'Dispatched', message: 'Equipment marked as active rental', type: 'success' });
-      onMutated?.();
-      load();
-    } catch (err) {
-      showAlert({ title: 'Dispatch Failed', message: err.response?.data?.error || 'Could not dispatch', type: 'error' });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const submitReturn = async () => {
-    if (submitting) return;
-    const damageRes = parseOptionalNonNegRupees(returnForm.damageRupees);
-    const lateRes = parseOptionalNonNegRupees(returnForm.lateRupees);
-    const depositDeductRes = parseOptionalNonNegRupees(returnForm.depositDeductRupees);
-    if (!damageRes.ok || !lateRes.ok || !depositDeductRes.ok) {
-      showAlert({ title: 'Invalid Amount', message: 'Enter valid non-negative amounts for Damage, Late Fee, and Deposit Deduction.', type: 'error' });
-      return;
-    }
-    const endMeterRes = returnForm.showMeterFuel
-      ? parseOptionalMeter(returnForm.endMeter)
-      : { ok: true, value: undefined };
-    if (!endMeterRes.ok) {
-      showAlert({ title: 'Invalid Reading', message: 'Enter a valid non-negative ending meter reading.', type: 'error' });
-      return;
-    }
-    const hourlyEntries = (returnTarget?.items || [])
-      .map((it, idx) => ({ it, idx, key: getReturnItemKey(it, idx) }))
-      .filter((e) => e.it.rentalUnit === 'hour');
-    const hasHourly = hourlyEntries.length > 0;
-    const isMultiHourly = hourlyEntries.length >= 2;
-    const rawFinalHrs = String(returnForm.finalHours ?? '').trim();
-    const parsedFinalHrs = Number(rawFinalHrs);
-    let itemHoursPayload = null;
-    if (isMultiHourly) {
-      itemHoursPayload = [];
-      for (const { it, key } of hourlyEntries) {
-        const rawH = String(itemHoursMap[key] ?? it.duration ?? '').trim();
-        const numH = Number(rawH);
-        if (!rawH || !/^\d+(\.\d+)?$/.test(rawH) || !Number.isFinite(numH) || numH <= 0) {
-          showAlert({
-            title: 'Invalid Hours',
-            message: `Enter a valid positive number of hours for ${it.equipmentName || 'item'}.`,
-            type: 'error',
-          });
-          return;
-        }
-        itemHoursPayload.push({
-          equipmentId: String(it.equipmentId?._id || it.equipmentId),
-          assetId: it.assetId ? String(it.assetId?._id || it.assetId) : null,
-          hours: numH,
-        });
-      }
-    } else if (hasHourly && rawFinalHrs !== '' && (!/^\d+(\.\d+)?$/.test(rawFinalHrs) || !Number.isFinite(parsedFinalHrs) || parsedFinalHrs <= 0)) {
-      showAlert({ title: 'Invalid Hours', message: 'Enter a valid positive number of billable hours.', type: 'error' });
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const itemReturns = (returnTarget?.items || [])
-        .map((it, idx) => {
-          const itemKey = getReturnItemKey(it, idx);
-          const eqKey = String(it.equipmentId?._id || it.equipmentId);
-          const remaining = Math.max(0, (it.quantity || 1) - (it.returnedQuantity || 0));
-          const val = returnQtyMap[itemKey];
-          const raw = val !== undefined ? String(val).trim() : String(remaining);
-          const qty = raw === '' ? 0 : Number(raw);
-          return {
-            equipmentId: eqKey,
-            ...(it.assetId ? { assetId: String(it.assetId?._id || it.assetId) } : {}),
-            quantityReturned: Number.isFinite(qty) ? Math.max(0, Math.floor(qty)) : 0,
-          };
-        })
-        .filter((r) => r.quantityReturned > 0);
-
-      const returnDt = buildDateWithTime(parseYMD(returnForm.endDateStr), returnForm.endTimeStr);
-      const res = await api.post(`/bookings/${returnTarget._id}/return`, {
-        returnedAt: returnDt.toISOString(),
-        ...(isMultiHourly && itemHoursPayload
-          ? { itemHours: itemHoursPayload }
-          : hasHourly && rawFinalHrs !== '' && Number.isFinite(parsedFinalHrs) && parsedFinalHrs > 0
-            ? { finalHours: parsedFinalHrs }
-            : {}),
-        endMeterReading: endMeterRes.value,
-        condition: returnForm.condition,
-        damageChargePaise: Math.round(damageRes.value * 100),
-        lateFeePaise: Math.round(lateRes.value * 100),
-        depositDeductedPaise: Math.round(depositDeductRes.value * 100),
-        checklistPassed: true,
-        ...(itemReturns.length > 0 ? { itemReturns } : {}),
-      });
-      const returnedId = returnTarget._id;
-      setReturnTarget(null);
-      if (detailData?.booking?._id === returnedId) {
-        openBookingDetail({ _id: returnedId });
-      }
-      onMutated?.();
-      load();
-    } catch (err) {
-      showAlert({ title: 'Return Failed', message: err.response?.data?.error || 'Could not complete return', type: 'error' });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const submitPayment = async () => {
-    if (submitting) return;
-    const amountPaise = Math.round(Number(payForm.amountRupees || 0) * 100);
-    if (!amountPaise || amountPaise < 100) {
-      showAlert({ title: 'Invalid Amount', message: 'Please enter an amount of at least ₹1', type: 'error' });
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await api.post('/payments', {
-        bookingId: payTarget._id,
-        amountPaise,
-        method: payForm.method,
-        referenceNumber: payForm.ref,
-      });
-      const paidBkId = payTarget._id;
-      setPayTarget(null);
-      if (detailData?.booking?._id === paidBkId) {
-        openBookingDetail({ _id: paidBkId });
-      }
-      onMutated?.();
-      load();
-    } catch (err) {
-      showAlert({ title: 'Payment Failed', message: err.response?.data?.error || 'Could not record payment', type: 'error' });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const confirmQuotation = (b) => {
+  const confirmQuotation = useCallback((b) => {
     showConfirm({
       title: 'Confirm Quotation',
       message: `Convert ${b.bookingNumber} for ${b.customerName} into a confirmed booking?`,
@@ -986,17 +805,12 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         }
       },
     });
-  };
+  }, [load, onMutated, showAlert, showConfirm]);
 
-  const cancelBooking = (b) => {
+  const cancelBooking = useCallback((b) => {
     const depositPaise = b?.pricing?.securityDepositPaise || 0;
     const paidPaise = b?.pricing?.paidAmountPaise || 0;
     if (depositPaise > 0 || paidPaise > 0) {
-      setCancelForm({
-        refundDeposit: depositPaise > 0,
-        refundAdvance: false,
-        refundMethod: 'cash',
-      });
       setCancelTarget(b);
       return;
     }
@@ -1015,37 +829,13 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         }
       },
     });
-  };
+  }, [load, onMutated, showAlert, showConfirm]);
 
-  const submitCancelBooking = async () => {
-    if (!cancelTarget || submitting) return;
-    const depositPaise = cancelTarget?.pricing?.securityDepositPaise || 0;
-    const paidPaise = cancelTarget?.pricing?.paidAmountPaise || 0;
-    setSubmitting(true);
-    try {
-      await api.post(`/bookings/${cancelTarget._id}/cancel`, {
-        refundDeposit: depositPaise > 0 ? Boolean(cancelForm.refundDeposit) : false,
-        refundAdvance: paidPaise > 0 ? Boolean(cancelForm.refundAdvance) : false,
-        refundMethod: cancelForm.refundMethod,
-      });
-      const cancelledId = cancelTarget._id;
-      setCancelTarget(null);
-      if (detailData?.booking?._id === cancelledId) {
-        openBookingDetail({ _id: cancelledId });
-      }
-      onMutated?.();
-      load();
-    } catch (err) {
-      showAlert({ title: 'Cancel Failed', message: err.response?.data?.error || 'Could not cancel booking', type: 'error' });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const handleOpenReturn = useCallback((b) => setReturnTarget(b), []);
+  const handleOpenPay = useCallback((b) => setPayTarget(b), []);
 
   const statuses = ['all', 'active', 'unpaid', 'upcoming', 'confirmed', 'completed', 'quotation', 'cancelled'];
-  const statusLabelMap = {
+  const statusLabelMap = useMemo(() => ({
     all: t.allFilter,
     active: t.activeFilter,
     unpaid: 'Unpaid',
@@ -1054,19 +844,73 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     completed: t.completedFilter,
     quotation: t.quotations,
     cancelled: 'Cancelled',
-  };
+  }), [t]);
   const activeFilterCount = (status !== 'all' ? 1 : 0) + (dateMode !== 'month' ? 1 : 0);
+
+  const renderBookingItem = useCallback(
+    ({ item: b }) => (
+      <BookingCard
+        b={b}
+        nowTick={nowTick}
+        user={user}
+        business={business}
+        can={can}
+        isOwner={isOwner}
+        t={t}
+        themeColors={themeColors}
+        fs={fs}
+        onOpenDetail={openBookingDetail}
+        onToggleTimer={toggleBookingTimer}
+        onConfirmQuotation={confirmQuotation}
+        onQuickDispatch={handleQuickDispatch}
+        onOpenReturn={handleOpenReturn}
+        onOpenPay={handleOpenPay}
+        onCancelBooking={cancelBooking}
+      />
+    ),
+    [
+      nowTick,
+      user,
+      business,
+      can,
+      isOwner,
+      t,
+      themeColors,
+      fs,
+      openBookingDetail,
+      toggleBookingTimer,
+      confirmQuotation,
+      handleQuickDispatch,
+      handleOpenReturn,
+      handleOpenPay,
+      cancelBooking,
+    ]
+  );
+
+  const keyExtractor = useCallback((item, idx) => String(item?._id || idx), []);
+
+  const handleModalActionSuccess = useCallback(
+    async (targetId) => {
+      if (targetId && detailData?.booking?._id === targetId) {
+        await openBookingDetail({ _id: targetId });
+      }
+      onMutated?.();
+      load(true);
+    },
+    [detailData?.booking?._id, openBookingDetail, onMutated, load]
+  );
 
   return (
     <View style={[styles.container, { backgroundColor: themeColors.bg }]}>
       <View style={styles.topBar}>
-        <TextInput
+        <FastTextInput
           style={[
             styles.searchInput,
             { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text },
           ]}
           placeholderTextColor={themeColors.textMuted}
           placeholder={t.searchBookings}
+          debounceMs={150}
           value={search}
           onChangeText={setSearch}
         />
@@ -1131,150 +975,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         </View>
       )}
 
-      <Modal
-        visible={filterModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setFilterModalOpen(false)}
-      >
-        <TouchableOpacity
-          activeOpacity={1}
-          onPress={() => setFilterModalOpen(false)}
-          style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)', justifyContent: 'flex-end' }}
-        >
-          <TouchableOpacity
-            activeOpacity={1}
-            onPress={() => { }}
-            style={{
-              backgroundColor: themeColors.card,
-              borderTopLeftRadius: 22,
-              borderTopRightRadius: 22,
-              padding: 18,
-              paddingBottom: 28,
-              borderTopWidth: 1,
-              borderColor: themeColors.border,
-            }}
-          >
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: themeColors.text }}>Filter Bookings</Text>
-              <TouchableOpacity onPress={() => setFilterModalOpen(false)}>
-                <Ionicons name="close" size={24} color={themeColors.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Status</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
-              {statuses.map((st) => {
-                const active = status === st;
-                return (
-                  <TouchableOpacity
-                    key={st}
-                    onPress={() => setStatus(st)}
-                    style={[
-                      styles.chip,
-                      { marginRight: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border },
-                      active && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: themeColors.text }, active && styles.chipTextActive]}>
-                      {(statusLabelMap[st] || st).toUpperCase()}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Date Period</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: dateMode === 'custom' ? 12 : 18 }}>
-              {[
-                { key: 'month', label: 'This Month' },
-                { key: 'today', label: 'Today' },
-                { key: 'week', label: '7 Days' },
-                { key: 'all', label: 'All' },
-                { key: 'custom', label: 'Custom Date' },
-              ].map((dm) => {
-                const active = dateMode === dm.key;
-                return (
-                  <TouchableOpacity
-                    key={dm.key}
-                    onPress={() => {
-                      setDateMode(dm.key);
-                      if (dm.key !== 'custom') {
-                        const r = getRangeForPreset(dm.key);
-                        setFromDate(r.from);
-                        setToDate(r.to);
-                      }
-                    }}
-                    style={[
-                      styles.chip,
-                      {
-                        marginRight: 0,
-                        backgroundColor: active ? themeColors.secondary : themeColors.bg,
-                        borderColor: active ? themeColors.secondary : themeColors.border,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.chipText, { color: active ? '#fff' : themeColors.text }]}>
-                      {dm.label}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            {dateMode === 'custom' && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-                <DatePickerField
-                  value={fromDate}
-                  onChange={(v) => {
-                    setFromDate(v);
-                    if (toDate && v > toDate) setToDate(v);
-                  }}
-                  themeColors={themeColors}
-                  style={{ flex: 1 }}
-                />
-                <DatePickerField
-                  value={toDate}
-                  onChange={(v) => {
-                    if (fromDate && v < fromDate) {
-                      showAlert({ title: 'Invalid Date Range', message: 'To date cannot be before From date', type: 'error' });
-                      return;
-                    }
-                    setToDate(v);
-                  }}
-                  themeColors={themeColors}
-                  style={{ flex: 1 }}
-                />
-              </View>
-            )}
-
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <TouchableOpacity
-                onPress={() => {
-                  setStatus('all');
-                  setDateMode('month');
-                  const r = getRangeForPreset('month');
-                  setFromDate(r.from);
-                  setToDate(r.to);
-                }}
-                style={[styles.submitBtn, { flex: 1, marginTop: 0, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }]}
-              >
-                <Text style={[styles.submitText, { color: themeColors.text }]}>Reset</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setFilterModalOpen(false)}
-                style={[styles.submitBtn, { flex: 2, marginTop: 0, backgroundColor: themeColors.primary }]}
-              >
-                <Text style={styles.submitText}>Apply Filters</Text>
-              </TouchableOpacity>
-            </View>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
-
       <FlatList
-        data={bookings.filter(Boolean)}
-        keyExtractor={(item, idx) => String(item?._id || idx)}
+        data={filteredBookings}
+        keyExtractor={keyExtractor}
+        renderItem={renderBookingItem}
         initialNumToRender={8}
         maxToRenderPerBatch={8}
         windowSize={5}
@@ -1298,184 +1002,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             </View>
           )
         }
-        renderItem={({ item: b }) => {
-          const stStyle = getBookingStatusStyle(b.status, themeColors);
-          return (
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => openBookingDetail(b)}
-              style={[
-                styles.card,
-                shadow,
-                { backgroundColor: themeColors.card, borderColor: themeColors.border },
-              ]}
-            >
-              <View style={styles.rowBetween}>
-                <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(15) }]}>{b.bookingNumber}</Text>
-                <View style={[styles.statusPill, { backgroundColor: stStyle.bg }]}>
-                  <Text style={[styles.statusText, { color: stStyle.text, fontSize: fs(11) }]}>{b.status.toUpperCase()}</Text>
-                </View>
-              </View>
-              <Text style={[styles.custName, { color: themeColors.text, fontSize: fs(16) }]}>
-                {b.customerName}{b.customerPhone ? ` • ${b.customerPhone}` : ''}
-              </Text>
-              <Text style={[styles.itemsText, { color: themeColors.textMuted, fontSize: fs(13) }]} numberOfLines={2}>
-                {(b.items || [])
-                  .map((i) => `${i.equipmentName}${i.assetCode ? ` (${i.assetCode})` : ''} × ${i.quantity}`)
-                  .join(', ')}
-              </Text>
-              {(() => {
-                const live = getLiveHourlyInfo(b, nowTick);
-                if (live) {
-                  const bg = live.isPaused ? '#FEF3C7' : live.overtimeHrs > 0 ? '#FEE2E2' : themeColors.primaryLight;
-                  const fg = live.isPaused ? '#B45309' : live.overtimeHrs > 0 ? colors.danger : themeColors.primary;
-                  return (
-                    <View style={{ marginTop: 8, backgroundColor: bg, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, gap: 6 }}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <Text style={{ color: fg, fontSize: fs(12), fontWeight: '800', flex: 1 }}>
-                          {live.isPaused ? 'PAUSED • ' : '⏱ '}{live.label}{live.overtimeHrs > 0 ? ` (+${live.overtimeHrs}h)` : ''}
-                        </Text>
-                        <Text style={{ color: fg, fontSize: fs(13), fontWeight: '800' }}>
-                          Est. {formatINR(live.estPaise)}
-                        </Text>
-                      </View>
-                      {can(['dispatch.manage', 'bookings.edit']) && (
-                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                          <TouchableOpacity
-                            onPress={(e) => {
-                              e?.stopPropagation?.();
-                              toggleBookingTimer(b);
-                            }}
-                            style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, backgroundColor: fg }}
-                          >
-                            <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
-                              {live.isPaused ? 'Resume Timer' : 'Pause Timer'}
-                            </Text>
-                          </TouchableOpacity>
-                        </View>
-                      )}
-                    </View>
-                  );
-                }
-                const period = getLivePeriodInfo(b, nowTick);
-                if (!period) return null;
-                return (
-                  <View style={{ marginTop: 6, backgroundColor: period.isOverdue ? '#FEE2E2' : themeColors.primaryLight, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                      {period.isOverdue ? '⚠' : '⏱'} Out: {period.elapsedLabel}
-                    </Text>
-                    <Text style={{ color: period.isOverdue ? colors.danger : themeColors.primary, fontSize: fs(12), fontWeight: '800' }}>
-                      {period.statusLabel}
-                    </Text>
-                  </View>
-                );
-              })()}
-              <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: themeColors.border }]}>
-                <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(12) }]}>
-                    {(b.items || []).some((it) => it.rentalUnit === 'hour')
-                      ? `${formatDateTime(b.startDate)} → ${formatDateTime(b.endDate)}`
-                      : `${formatDate(b.startDate)} → ${formatDate(b.endDate)}`}
-                  </Text>
-                  {['active', 'dispatched'].includes(b.status) && !(b.items || []).some((it) => it.rentalUnit === 'hour') && b.endDate && (
-                    <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
-                      Return due: {formatDateTime(b.endDate)}
-                    </Text>
-                  )}
-                  <Text style={[styles.meta, { color: themeColors.textMuted, fontSize: fs(11), marginTop: 2 }]}>
-                    Created: {formatDateTime(b.createdAt)}
-                  </Text>
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={[styles.total, { color: themeColors.text, fontSize: fs(17) }]}>
-                    {formatINR(b.pricing?.totalAmountPaise)}
-                  </Text>
-                  {(b.pricing?.discountPaise || 0) > 0 && (
-                    <Text style={{ fontSize: fs(11), fontWeight: '700', color: themeColors.warning, marginTop: 1 }}>
-                      Booking: {formatINR((b.pricing?.totalAmountPaise || 0) + (b.pricing?.discountPaise || 0))} • Disc: -{formatINR(b.pricing?.discountPaise)}
-                    </Text>
-                  )}
-                  <Text style={{ fontSize: fs(12), fontWeight: '700', color: b.pricing?.balancePaise > 0 ? themeColors.danger : themeColors.success }}>
-                    Bal {formatINR(b.pricing?.balancePaise)}
-                  </Text>
-                  {b.status !== 'quotation' && b.status !== 'cancelled' && (isOwner || can('reports.view')) && (() => {
-                    const netPaise = b.netProfitPaise ?? (((b.pricing?.paidAmountPaise || 0) + (b.returnInfo?.depositDeductedPaise || 0)) - (b.bookingExpensePaise || 0));
-                    return (
-                      <Text style={{ fontSize: fs(11), fontWeight: '800', color: netPaise >= 0 ? themeColors.success : themeColors.danger, marginTop: 2 }}>
-                        Net Profit: {formatINR(netPaise)}
-                      </Text>
-                    );
-                  })()}
-                </View>
-              </View>
-
-              <View style={styles.actions}>
-                {b.status === 'quotation' && can('bookings.confirm') && (
-                  <TouchableOpacity
-                    style={[styles.actBtn, { backgroundColor: colors.primary }]}
-                    onPress={() => confirmQuotation(b)}
-                  >
-                    <Text style={styles.actText}>Confirm</Text>
-                  </TouchableOpacity>
-                )}
-                {b.status === 'confirmed' && can('dispatch.manage') && (
-                  <TouchableOpacity
-                    style={[styles.actBtn, { backgroundColor: colors.secondary }]}
-                    onPress={() => handleQuickDispatch(b)}
-                  >
-                    <Text style={styles.actText}>{t.dispatch}</Text>
-                  </TouchableOpacity>
-                )}
-                {(b.status === 'active' || b.status === 'dispatched') && can('returns.manage') && (
-                  <TouchableOpacity
-                    style={[styles.actBtn, { backgroundColor: colors.warning }]}
-                    onPress={() => openReturnModal(b)}
-                  >
-                    <Text style={styles.actText}>{t.returnItem}</Text>
-                  </TouchableOpacity>
-                )}
-                {b.pricing?.balancePaise > 0 && b.status !== 'cancelled' && can('payments.record') && (
-                  <TouchableOpacity
-                    style={[styles.actBtn, { backgroundColor: colors.primary }]}
-                    onPress={() => {
-                      setPayForm({
-                        amountRupees: formatPaiseForInput(b.pricing?.balancePaise),
-                        method: 'upi',
-                        ref: '',
-                      });
-                      setPayTarget(b);
-                    }}
-                  >
-                    <Text style={styles.actText}>{t.pay}</Text>
-                  </TouchableOpacity>
-                )}
-                {user?.isWhatsappNumber === false || (b.customerPhone && b.customerId?.isWhatsappNumber === false) ? (
-                  <TouchableOpacity
-                    style={[styles.actBtn, { backgroundColor: '#0284C7' }]}
-                    onPress={() => shareBookingBySms(b, business?.name)}
-                  >
-                    <Text style={styles.actText}>SMS</Text>
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity
-                    style={[styles.actBtn, { backgroundColor: '#16A34A' }]}
-                    onPress={() => shareBookingOnWhatsApp(b, business?.name)}
-                  >
-                    <Text style={styles.actText}>{t.whatsapp}</Text>
-                  </TouchableOpacity>
-                )}
-                {!['completed', 'cancelled'].includes(b.status) && can('bookings.cancel') && (
-                  <TouchableOpacity
-                    style={[styles.actBtn, { backgroundColor: themeColors.danger }]}
-                    onPress={() => cancelBooking(b)}
-                  >
-                    <Text style={styles.actText}>Cancel</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </TouchableOpacity>
-          );
-        }}
         ListFooterComponent={
           bkPagination?.hasMore ? (
             <TouchableOpacity
@@ -1498,572 +1024,48 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         }
       />
 
-      {/* Dispatch Modal */}
-      <Modal visible={!!dispatchTarget} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDispatchTarget(null)}>
-        <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
-          <View
-            style={[
-              styles.modalHeader,
-              { backgroundColor: themeColors.card, borderColor: themeColors.border },
-            ]}
-          >
-            <Text style={[styles.modalTitle, { color: themeColors.text }]}>
-              Dispatch {dispatchTarget?.bookingNumber}
-            </Text>
-            <TouchableOpacity onPress={() => setDispatchTarget(null)}>
-              <Ionicons name="close" size={26} color={themeColors.text} />
-            </TouchableOpacity>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 18 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 0 }]}>
-                Dispatch Start Time (12-Hour)
-              </Text>
-              <TouchableOpacity
-                onPress={() => setDispatchForm((p) => ({ ...p, startTimeStr: formatTime12(new Date()) }))}
-              >
-                <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700' }}>Set Now</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 12 }}>
-              <TextInput
-                style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                placeholderTextColor={themeColors.textMuted}
-                placeholder="09:00 AM"
-                value={dispatchForm.startTimeStr}
-                onChangeText={(v) => setDispatchForm({ ...dispatchForm, startTimeStr: v })}
-              />
-              {['AM', 'PM'].map((mer) => {
-                const active = getAmPm(dispatchForm.startTimeStr) === mer;
-                return (
-                  <TouchableOpacity
-                    key={mer}
-                    onPress={() => setDispatchForm((p) => ({ ...p, startTimeStr: applyAmPm(p.startTimeStr, mer) }))}
-                    style={{
-                      paddingHorizontal: 12,
-                      paddingVertical: 12,
-                      borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: active ? themeColors.primary : themeColors.border,
-                      backgroundColor: active ? themeColors.primary : themeColors.card,
-                    }}
-                  >
-                    <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '800', fontSize: 12 }}>{mer}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                paddingVertical: 10,
-                paddingHorizontal: 12,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: themeColors.border,
-                backgroundColor: themeColors.card,
-                marginBottom: 12,
-              }}
-            >
-              <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
-                  Track Meter & Fuel
-                </Text>
-                <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
-                  Optional odometer / hour-meter & fuel check
-                </Text>
-              </View>
-              <Switch
-                value={!!dispatchForm.showMeterFuel}
-                onValueChange={(v) => setDispatchForm((p) => ({ ...p, showMeterFuel: v }))}
-                trackColor={{ false: themeColors.border, true: themeColors.primary }}
-                thumbColor="#fff"
-              />
-            </View>
-            {dispatchForm.showMeterFuel && (
-              <>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Starting Meter Reading (optional)</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  keyboardType="numeric"
-                  placeholder="e.g. 1420"
-                  value={dispatchForm.startMeter}
-                  onChangeText={(v) => setDispatchForm({ ...dispatchForm, startMeter: v })}
-                />
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Fuel Level</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  value={dispatchForm.fuelLevel}
-                  onChangeText={(v) => setDispatchForm({ ...dispatchForm, fuelLevel: v })}
-                />
-              </>
-            )}
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Checklist / Handover Notes</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="Condition & accessories checked"
-              value={dispatchForm.notes}
-              onChangeText={(v) => setDispatchForm({ ...dispatchForm, notes: v })}
-            />
-            <TouchableOpacity
-              disabled={submitting}
-              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
-              onPress={submitDispatch}
-            >
-              {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.submitText}>Confirm Dispatch</Text>}
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
-      </Modal>
+      <BookingFilterModal
+        visible={filterModalOpen}
+        statuses={statuses}
+        statusLabelMap={statusLabelMap}
+        status={status}
+        setStatus={setStatus}
+        dateMode={dateMode}
+        setDateMode={setDateMode}
+        fromDate={fromDate}
+        setFromDate={setFromDate}
+        toDate={toDate}
+        setToDate={setToDate}
+        onClose={() => setFilterModalOpen(false)}
+        showAlert={showAlert}
+        themeColors={themeColors}
+      />
 
-      {/* Return Modal */}
-      <Modal visible={!!returnTarget} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReturnTarget(null)}>
-        <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
-          <View
-            style={[
-              styles.modalHeader,
-              { backgroundColor: themeColors.card, borderColor: themeColors.border },
-            ]}
-          >
-            <Text style={[styles.modalTitle, { color: themeColors.text }]}>
-              Return {returnTarget?.bookingNumber}
-            </Text>
-            <TouchableOpacity onPress={() => setReturnTarget(null)}>
-              <Ionicons name="close" size={26} color={themeColors.text} />
-            </TouchableOpacity>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 18 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-              <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 0 }]}>
-                Return Date & Time
-              </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  const nowD = toYMD(new Date());
-                  const nowT = formatTime12(new Date());
-                  const nextEst = computeReturnAutoHours(returnTarget, nowD, nowT, returnForm.endMeter);
-                  setReturnForm((p) => ({
-                    ...p,
-                    endDateStr: nowD,
-                    endTimeStr: nowT,
-                    ...(p.billingMode === 'estimated' && nextEst
-                      ? { finalHours: nextEst }
-                      : {}),
-                  }));
-                  if (returnForm.billingMode === 'estimated' && nextEst) {
-                    setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
-                  }
-                }}
-              >
-                <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700' }}>Set Now</Text>
-              </TouchableOpacity>
-            </View>
-            <DatePickerField
-              value={returnForm.endDateStr}
-              showTime
-              timeValue={time12To24(returnForm.endTimeStr)}
-              onTimeChange={(nextTime24, nextDate) => {
-                const nextT12 = formatTime12(buildDateWithTime(new Date(), nextTime24));
-                const dStr = nextDate || returnForm.endDateStr;
-                const nextEst = computeReturnAutoHours(returnTarget, dStr, nextT12, returnForm.endMeter);
-                setReturnForm((p) => ({
-                  ...p,
-                  endDateStr: dStr,
-                  endTimeStr: nextT12,
-                  ...(p.billingMode === 'estimated' && nextEst
-                    ? { finalHours: nextEst }
-                    : {}),
-                }));
-                if (returnForm.billingMode === 'estimated' && nextEst) {
-                  setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
-                }
-              }}
-              onChange={(v) => {
-                const nextEst = computeReturnAutoHours(returnTarget, v, returnForm.endTimeStr, returnForm.endMeter);
-                setReturnForm((p) => ({
-                  ...p,
-                  endDateStr: v,
-                  ...(p.billingMode === 'estimated' && nextEst
-                    ? { finalHours: nextEst }
-                    : {}),
-                }));
-                if (returnForm.billingMode === 'estimated' && nextEst) {
-                  setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
-                }
-              }}
-              themeColors={themeColors}
-            />
-            {(returnTarget?.items || []).some((it) => it.rentalUnit === 'hour') && (() => {
-              const hourlyEntries = (returnTarget?.items || [])
-                .map((it, idx) => ({ it, idx, key: getReturnItemKey(it, idx) }))
-                .filter((e) => e.it.rentalUnit === 'hour');
-              const hourlyItems = hourlyEntries.map((e) => e.it);
-              const isMultiHourly = hourlyEntries.length >= 2;
-              const bookedHrs = hourlyItems[0]?.duration ? String(hourlyItems[0].duration) : '1';
-              const bookedPaise = hourlyItems.reduce(
-                (acc, it) => acc + (it.lineTotalPaise || Math.round((it.unitRatePaise || 0) * (it.duration || 1) * (it.quantity || 1))),
-                0
-              );
-              const estHrs = computeReturnAutoHours(returnTarget, returnForm.endDateStr, returnForm.endTimeStr, returnForm.endMeter) || bookedHrs;
-              const estPaise = hourlyItems.reduce(
-                (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(estHrs || 0) * (it.quantity || 1)),
-                0
-              );
-              const finalPaise = isMultiHourly
-                ? hourlyEntries.reduce((acc, { it, key }) => {
-                    const h = Number(itemHoursMap[key] ?? it.duration ?? 0);
-                    return acc + (Number.isFinite(h) && h > 0 ? Math.round((it.unitRatePaise || 0) * h * (it.quantity || 1)) : 0);
-                  }, 0)
-                : Number(returnForm.finalHours) > 0
-                  ? hourlyItems.reduce(
-                      (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(returnForm.finalHours) * (it.quantity || 1)),
-                      0
-                    )
-                  : bookedPaise;
-              return (
-                <View style={{ backgroundColor: themeColors.primaryLight, padding: 12, borderRadius: 12, marginBottom: 12 }}>
-                  <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '800', marginBottom: 4 }}>
-                    Choose Final Hourly Amount
-                  </Text>
-                  {returnTarget?.dispatchInfo?.dispatchedAt && (
-                    <Text style={{ color: themeColors.textMuted, fontSize: 11, marginBottom: 8 }}>
-                      Started: {formatDateTime(returnTarget.dispatchInfo.dispatchedAt)}
-                    </Text>
-                  )}
-                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
-                    <TouchableOpacity
-                      onPress={() => {
-                        setReturnForm((p) => ({ ...p, billingMode: 'booked', finalHours: bookedHrs }));
-                        if (isMultiHourly) setItemHoursMap(getBookedItemHoursMap(returnTarget?.items));
-                      }}
-                      style={{
-                        flex: 1,
-                        padding: 10,
-                        borderRadius: 10,
-                        borderWidth: returnForm.billingMode === 'booked' ? 2 : 1,
-                        borderColor: returnForm.billingMode === 'booked' ? themeColors.primary : themeColors.border,
-                        backgroundColor: themeColors.card,
-                      }}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted }}>Booked Amount</Text>
-                      <Text style={{ fontSize: 14, fontWeight: '800', color: themeColors.text, marginTop: 2 }}>
-                        {formatINR(bookedPaise)}
-                      </Text>
-                      <Text style={{ fontSize: 11, color: themeColors.primary, fontWeight: '600' }}>
-                        {isMultiHourly ? 'Per item booked' : `${bookedHrs} hrs`}
-                      </Text>
-                    </TouchableOpacity>
+      <BookingDispatchModal
+        dispatchTarget={dispatchTarget}
+        categoryMap={categoryMap}
+        onClose={() => setDispatchTarget(null)}
+        onSuccess={handleModalActionSuccess}
+        showAlert={showAlert}
+        themeColors={themeColors}
+      />
 
-                    <TouchableOpacity
-                      onPress={() => {
-                        setReturnForm((p) => ({ ...p, billingMode: 'estimated', finalHours: estHrs }));
-                        if (isMultiHourly) setItemHoursMap(applyAllItemHours(returnTarget?.items, estHrs));
-                      }}
-                      style={{
-                        flex: 1,
-                        padding: 10,
-                        borderRadius: 10,
-                        borderWidth: returnForm.billingMode === 'estimated' ? 2 : 1,
-                        borderColor: returnForm.billingMode === 'estimated' ? themeColors.primary : themeColors.border,
-                        backgroundColor: themeColors.card,
-                      }}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted }}>Time Estimated</Text>
-                      <Text style={{ fontSize: 14, fontWeight: '800', color: themeColors.text, marginTop: 2 }}>
-                        {formatINR(estPaise)}
-                      </Text>
-                      <Text style={{ fontSize: 11, color: themeColors.primary, fontWeight: '600' }}>
-                        {estHrs} hrs
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                  {isMultiHourly ? (
-                    <View style={{ marginBottom: 6 }}>
-                      <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 6 }]}>
-                        Final Hours per Item (editable)
-                      </Text>
-                      {hourlyEntries.map(({ it, key }) => {
-                        const rawVal = itemHoursMap[key] ?? String(it.duration || 1);
-                        const hNum = Number(rawVal);
-                        const linePaise = Number.isFinite(hNum) && hNum > 0
-                          ? Math.round((it.unitRatePaise || 0) * hNum * (it.quantity || 1))
-                          : 0;
-                        return (
-                          <View
-                            key={key}
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: 10,
-                              paddingVertical: 8,
-                              paddingHorizontal: 10,
-                              borderRadius: 10,
-                              backgroundColor: themeColors.card,
-                              borderWidth: 1,
-                              borderColor: themeColors.border,
-                              marginBottom: 8,
-                            }}
-                          >
-                            <View style={{ flex: 1 }}>
-                              <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
-                                {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
-                              </Text>
-                              <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
-                                {formatINR(it.unitRatePaise || 0)}/hr{(it.quantity || 1) > 1 ? ` × ${it.quantity}` : ''} • {formatINR(linePaise)}
-                              </Text>
-                            </View>
-                            <View style={{ width: 84 }}>
-                              <TextInput
-                                style={[
-                                  styles.input,
-                                  {
-                                    marginBottom: 0,
-                                    textAlign: 'center',
-                                    paddingVertical: 8,
-                                    paddingHorizontal: 8,
-                                    backgroundColor: themeColors.bg,
-                                    borderColor: themeColors.primary,
-                                    color: themeColors.text,
-                                  },
-                                ]}
-                                keyboardType="decimal-pad"
-                                value={String(rawVal)}
-                                onChangeText={(v) => {
-                                  setReturnForm((p) => ({ ...p, billingMode: 'custom' }));
-                                  setItemHoursMap((prev) => ({ ...prev, [key]: v }));
-                                }}
-                              />
-                              <Text style={{ fontSize: 10, textAlign: 'center', color: themeColors.textMuted, marginTop: 2 }}>
-                                hrs
-                              </Text>
-                            </View>
-                          </View>
-                        );
-                      })}
-                    </View>
-                  ) : (
-                    <>
-                      <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>
-                        Final Billable Hours (editable)
-                      </Text>
-                      <TextInput
-                        style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.primary, color: themeColors.text, marginBottom: 4 }]}
-                        keyboardType="decimal-pad"
-                        value={returnForm.finalHours}
-                        onChangeText={(v) => setReturnForm((p) => ({ ...p, billingMode: 'custom', finalHours: v }))}
-                      />
-                    </>
-                  )}
-                  <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '800' }}>
-                    Selected Hourly Charge: {formatINR(finalPaise)}
-                  </Text>
-                </View>
-              );
-            })()}
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                paddingVertical: 10,
-                paddingHorizontal: 12,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: themeColors.border,
-                backgroundColor: themeColors.card,
-                marginBottom: 12,
-              }}
-            >
-              <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
-                  Track Meter & Fuel
-                </Text>
-                <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
-                  {returnTarget?.dispatchInfo?.startMeterReading !== undefined &&
-                    returnTarget?.dispatchInfo?.startMeterReading !== null
-                    ? `Start Meter: ${returnTarget.dispatchInfo.startMeterReading}`
-                    : 'Optional ending meter reading'}
-                </Text>
-              </View>
-              <Switch
-                value={!!returnForm.showMeterFuel}
-                onValueChange={(v) => setReturnForm((p) => ({ ...p, showMeterFuel: v }))}
-                trackColor={{ false: themeColors.border, true: themeColors.primary }}
-                thumbColor="#fff"
-              />
-            </View>
-            {returnForm.showMeterFuel && (
-              <>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Ending Meter Reading</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  keyboardType="numeric"
-                  placeholder="e.g. 1428"
-                  value={returnForm.endMeter}
-                  onChangeText={(v) => {
-                    const nextEst = computeReturnAutoHours(returnTarget, returnForm.endDateStr, returnForm.endTimeStr, v);
-                    setReturnForm((p) => ({
-                      ...p,
-                      endMeter: v,
-                      ...(p.billingMode === 'estimated' && nextEst
-                        ? { finalHours: nextEst }
-                        : {}),
-                    }));
-                    if (returnForm.billingMode === 'estimated' && nextEst) {
-                      setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
-                    }
-                  }}
-                />
-              </>
-            )}
-            {(returnTarget?.items || []).some((it) => (it.quantity || 1) > 1) && (
-              <View style={{ marginBottom: 10 }}>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Return Quantities (Partial Return Supported)</Text>
-                {(returnTarget?.items || []).map((it, idx) => {
-                  const total = it.quantity || 1;
-                  const returned = it.returnedQuantity || 0;
-                  const remaining = Math.max(0, total - returned);
-                  if (remaining === 0) return null;
-                  const itemKey = getReturnItemKey(it, idx);
-                  return (
-                    <View key={itemKey} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                      <Text style={{ flex: 1, color: themeColors.text, fontSize: 13, fontWeight: '600' }}>
-                        {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''} (Remaining: {remaining}/{total})
-                      </Text>
-                      <TextInput
-                        style={[styles.input, { width: 84, marginBottom: 0, textAlign: 'center', backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                        keyboardType="number-pad"
-                        value={returnQtyMap[itemKey] ?? String(remaining)}
-                        onChangeText={(v) => setReturnQtyMap((prev) => ({ ...prev, [itemKey]: v }))}
-                      />
-                    </View>
-                  );
-                })}
-              </View>
-            )}
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Return Condition</Text>
-            <View style={styles.condRow}>
-              {['good', 'fair', 'needs_repair'].map((c) => (
-                <TouchableOpacity
-                  key={c}
-                  onPress={() => setReturnForm({ ...returnForm, condition: c })}
-                  style={[
-                    styles.condPill,
-                    { backgroundColor: themeColors.card, borderColor: themeColors.border },
-                    returnForm.condition === c && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
-                  ]}
-                >
-                  <Text style={[styles.condText, { color: themeColors.textMuted }, returnForm.condition === c && styles.condTextActive]}>
-                    {c.replace('_', ' ').toUpperCase()}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Damage Charge (₹)</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="0"
-              keyboardType="numeric"
-              value={returnForm.damageRupees}
-              onChangeText={(v) => setReturnForm({ ...returnForm, damageRupees: v })}
-            />
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Late Fee (₹)</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="0"
-              keyboardType="numeric"
-              value={returnForm.lateRupees}
-              onChangeText={(v) => setReturnForm({ ...returnForm, lateRupees: v })}
-            />
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>
-              Deduct from Security Deposit (₹) • Held: {formatINR(returnTarget?.pricing?.securityDepositPaise || 0)}
-            </Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="0"
-              keyboardType="numeric"
-              value={returnForm.depositDeductRupees}
-              onChangeText={(v) => setReturnForm({ ...returnForm, depositDeductRupees: v })}
-            />
-            <TouchableOpacity
-              disabled={submitting}
-              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
-              onPress={submitReturn}
-            >
-              {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.submitText}>Complete Return</Text>}
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
-      </Modal>
+      <BookingReturnModal
+        returnTarget={returnTarget}
+        categoryMap={categoryMap}
+        onClose={() => setReturnTarget(null)}
+        onSuccess={handleModalActionSuccess}
+        showAlert={showAlert}
+        themeColors={themeColors}
+      />
 
-      {/* Payment Modal */}
-      <Modal visible={!!payTarget} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setPayTarget(null)}>
-        <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
-          <View
-            style={[
-              styles.modalHeader,
-              { backgroundColor: themeColors.card, borderColor: themeColors.border },
-            ]}
-          >
-            <Text style={[styles.modalTitle, { color: themeColors.text }]}>
-              Record Payment — {payTarget?.bookingNumber}
-            </Text>
-            <TouchableOpacity onPress={() => setPayTarget(null)}>
-              <Ionicons name="close" size={26} color={themeColors.text} />
-            </TouchableOpacity>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 18 }}>
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Amount (₹)<ReqStar /></Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              keyboardType="numeric"
-              value={payForm.amountRupees}
-              onChangeText={(v) => setPayForm({ ...payForm, amountRupees: v })}
-            />
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Method</Text>
-            <View style={styles.condRow}>
-              {['upi', 'cash', 'bank_transfer'].map((m) => (
-                <TouchableOpacity
-                  key={m}
-                  onPress={() => setPayForm({ ...payForm, method: m })}
-                  style={[
-                    styles.condPill,
-                    { backgroundColor: themeColors.card, borderColor: themeColors.border },
-                    payForm.method === m && { backgroundColor: themeColors.primary, borderColor: themeColors.primary },
-                  ]}
-                >
-                  <Text style={[styles.condText, { color: themeColors.textMuted }, payForm.method === m && styles.condTextActive]}>
-                    {m.toUpperCase()}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>UPI / Reference No. (optional)</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              value={payForm.ref}
-              onChangeText={(v) => setPayForm({ ...payForm, ref: v })}
-            />
-            <TouchableOpacity
-              disabled={submitting}
-              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
-              onPress={submitPayment}
-            >
-              {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.submitText}>Save Payment</Text>}
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
-      </Modal>
+      <BookingPayModal
+        payTarget={payTarget}
+        onClose={() => setPayTarget(null)}
+        onSuccess={handleModalActionSuccess}
+        showAlert={showAlert}
+        themeColors={themeColors}
+      />
 
       {/* Booking Details Modal */}
       <Modal
@@ -2092,7 +1094,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             const ri = bk.returnInfo || {};
             const stStyle = getBookingStatusStyle(bk.status, themeColors);
             return (
-              <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+              <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
                 <View style={[styles.card, shadow, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
                   <View style={styles.rowBetween}>
                     <Text style={[styles.bkNum, { color: themeColors.text, fontSize: fs(16), flex: 1, paddingRight: 8 }]}>{bk.customerName}</Text>
@@ -2346,18 +1348,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         </Text>
                         <Ionicons name="chevron-down" size={16} color={themeColors.textMuted} />
                       </TouchableOpacity>
-                      <TextInput
+                      <FastTextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
                         placeholder="Charge Name (e.g. Manpower / Helper)"
                         placeholderTextColor={themeColors.textMuted}
                         value={chargeForm.label}
                         onChangeText={(v) => setChargeForm((p) => ({ ...p, label: v }))}
                       />
-                      <TextInput
+                      <FastTextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
-                        placeholder="Customer Charge Amount (₹) *"
+                        placeholder="Charge Amount (₹) *"
                         placeholderTextColor={themeColors.textMuted}
-                        keyboardType="numeric"
+                        keyboardType="decimal-pad"
                         value={chargeForm.amountRupees}
                         onChangeText={(v) => setChargeForm((p) => ({ ...p, amountRupees: v }))}
                       />
@@ -2382,28 +1384,49 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     </View>
                   )}
 
-                  {[
-                    { label: 'Rental Subtotal', val: formatINR(p.rentalSubtotalPaise) },
-                    ...(p.deliveryChargePaise > 0 ? [{ label: 'Delivery Charge', val: formatINR(p.deliveryChargePaise) }] : []),
-                    ...(p.operatorChargePaise > 0 ? [{ label: 'Operator Charge', val: formatINR(p.operatorChargePaise) }] : []),
-                    ...(p.taxPaise > 0 ? [{ label: 'GST / Tax', val: formatINR(p.taxPaise) }] : []),
-                    ...(bk.additionalCharges || []).map((c, idx) => ({
-                      key: `chg-${c._id || idx}`,
-                      label: `+ ${c.label}${c.staffName ? ` (${c.staffName})` : ''}`,
-                      val: formatINR(c.amountPaise),
-                      color: themeColors.primary,
-                      charge: c,
-                    })),
-                    ...(ri.damageChargePaise > 0 ? [{ label: 'Damage Charge', val: formatINR(ri.damageChargePaise), color: themeColors.danger }] : []),
-                    ...(ri.lateFeePaise > 0 ? [{ label: 'Late Fee', val: formatINR(ri.lateFeePaise), color: themeColors.danger }] : []),
-                    ...(p.discountPaise > 0 ? [{ label: 'Discount', val: `-${formatINR(p.discountPaise)}`, color: themeColors.success }] : []),
-                    { label: 'Total Bill', val: formatINR(p.totalAmountPaise), bold: true, isTotalRow: true },
-                    { label: 'Total Paid', val: formatINR(p.paidAmountPaise), color: themeColors.success },
-                    { label: 'Security Deposit Held', val: formatINR(p.securityDepositPaise) },
-                    ...(ri.depositDeductedPaise > 0 ? [{ label: 'Deposit Deducted', val: formatINR(ri.depositDeductedPaise), color: themeColors.warning }] : []),
-                    ...(ri.depositRefundedPaise > 0 ? [{ label: 'Deposit Refunded', val: formatINR(ri.depositRefundedPaise), color: themeColors.secondary }] : []),
-                    { label: 'Balance Due', val: formatINR(p.balancePaise), bold: true, color: p.balancePaise > 0 ? themeColors.danger : themeColors.success },
-                  ].map((row, idx) => (
+                  {(() => {
+                    const settlement = computeBookingSettlement(bk, detailData?.payments || []);
+                    const showSettlementBlock =
+                      settlement.depositCollectedPaise > 0 ||
+                      settlement.depositDeductedPaise > 0 ||
+                      settlement.depositRefundedPaise > 0 ||
+                      settlement.totalRefundedPaise > 0;
+                    return [
+                      { label: 'Rental Subtotal', val: formatINR(p.rentalSubtotalPaise) },
+                      ...(p.deliveryChargePaise > 0 ? [{ label: 'Delivery Charge', val: formatINR(p.deliveryChargePaise) }] : []),
+                      ...(p.operatorChargePaise > 0 ? [{ label: 'Operator Charge', val: formatINR(p.operatorChargePaise) }] : []),
+                      ...(p.taxPaise > 0 ? [{ label: 'GST / Tax', val: formatINR(p.taxPaise) }] : []),
+                      ...(bk.additionalCharges || []).map((c, idx) => ({
+                        key: `chg-${c._id || idx}`,
+                        label: `+ ${c.label}${c.staffName ? ` (${c.staffName})` : ''}`,
+                        val: formatINR(c.amountPaise),
+                        color: themeColors.primary,
+                        charge: c,
+                      })),
+                      ...(ri.damageChargePaise > 0 ? [{ label: 'Damage Charge', val: formatINR(ri.damageChargePaise), color: themeColors.danger }] : []),
+                      ...(ri.lateFeePaise > 0 ? [{ label: 'Late Fee', val: formatINR(ri.lateFeePaise), color: themeColors.danger }] : []),
+                      ...(p.discountPaise > 0 ? [{ label: 'Discount', val: `-${formatINR(p.discountPaise)}`, color: themeColors.success }] : []),
+                      { label: 'Total Bill', val: formatINR(p.totalAmountPaise), bold: true, isTotalRow: true },
+                      { label: 'Rental Paid (Cash/UPI)', val: formatINR(settlement.rentalPaidPaise), color: themeColors.success },
+                      { label: 'Balance Due', val: formatINR(p.balancePaise), bold: true, color: p.balancePaise > 0 ? themeColors.danger : themeColors.success },
+                      ...(showSettlementBlock
+                        ? [
+                            ...(settlement.depositCollectedPaise > 0
+                              ? [{ label: 'Security Deposit Collected', val: formatINR(settlement.depositCollectedPaise), bold: true, color: themeColors.primary }]
+                              : []),
+                            ...(settlement.depositDeductedPaise > 0
+                              ? [{ label: 'Deposit Deducted (Retained)', val: formatINR(settlement.depositDeductedPaise), color: themeColors.warning }]
+                              : []),
+                            ...(settlement.depositRefundedPaise > 0
+                              ? [{ label: 'Deposit Refunded', val: formatINR(settlement.depositRefundedPaise), color: themeColors.secondary }]
+                              : []),
+                            { label: 'Total Collected', val: formatINR(settlement.totalCollectedPaise), bold: true },
+                            { label: 'Total Refunded', val: formatINR(settlement.totalRefundedPaise), color: themeColors.warning },
+                            { label: 'Net Amount Retained', val: formatINR(settlement.netRetainedPaise), bold: true, color: themeColors.success },
+                          ]
+                        : []),
+                    ];
+                  })().map((row, idx) => (
                     <View
                       key={row.key || `${row.label}-${idx}`}
                       style={[
@@ -2477,9 +1500,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         Adjust Final Total Bill (₹)
                       </Text>
                       <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                        <TextInput
+                        <FastTextInput
                           style={[styles.input, { flex: 1, marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                          keyboardType="numeric"
+                          keyboardType="decimal-pad"
                           placeholder="e.g. 2200"
                           placeholderTextColor={themeColors.textMuted}
                           value={editTotalRupees}
@@ -2489,6 +1512,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           disabled={totalSaving}
                           style={[styles.submitBtn, { backgroundColor: themeColors.primary, marginTop: 0, paddingHorizontal: 16, paddingVertical: 11, opacity: totalSaving ? 0.6 : 1 }]}
                           onPress={async () => {
+                            flushAllFastInputs();
                             const rawTotal = String(editTotalRupees ?? '').trim();
                             if (!rawTotal || !/^\d+(\.\d{1,2})?$/.test(rawTotal)) {
                               showAlert({ title: 'Invalid Amount', message: 'Enter a valid total amount (0 or more, up to 2 decimal places).', type: 'error' });
@@ -2535,11 +1559,6 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         style={[styles.submitBtn, { backgroundColor: themeColors.primary, marginTop: 0, paddingVertical: 11, paddingHorizontal: 14 }]}
                         onPress={() => {
                           setDetailData(null);
-                          setPayForm({
-                            amountRupees: formatPaiseForInput(p.balancePaise),
-                            method: 'upi',
-                            ref: '',
-                          });
                           setPayTarget(bk);
                         }}
                       >
@@ -2552,7 +1571,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     {['quotation', 'confirmed'].includes(bk.status) && can('bookings.edit') && (
                       <TouchableOpacity
                         style={[styles.submitBtn, { flexGrow: 1, minWidth: 120, backgroundColor: themeColors.primary, marginTop: 0, paddingVertical: 11 }]}
-                        onPress={() => openEditBooking(bk)}
+                        onPress={() => setEditBookingTarget(bk)}
                       >
                         <Text style={[styles.submitText, { fontSize: 13 }]}>Edit Booking</Text>
                       </TouchableOpacity>
@@ -2562,7 +1581,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         style={[styles.submitBtn, { flexGrow: 1, minWidth: 110, backgroundColor: colors.warning, marginTop: 0, paddingVertical: 11 }]}
                         onPress={() => {
                           setDetailData(null);
-                          openReturnModal(bk);
+                          setReturnTarget(bk);
                         }}
                       >
                         <Text style={[styles.submitText, { fontSize: 13 }]}>{t.returnItem}</Text>
@@ -2598,9 +1617,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         themeColors={themeColors}
                       />
                       <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginTop: 0 }]}>Extension Charge (₹)</Text>
-                      <TextInput
+                      <FastTextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
-                        keyboardType="numeric"
+                        keyboardType="decimal-pad"
                         value={extendForm.extraRupees}
                         onChangeText={(v) => setExtendForm((p) => ({ ...p, extraRupees: v }))}
                       />
@@ -2804,18 +1823,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                           </TouchableOpacity>
                         </>
                       )}
-                      <TextInput
+                      <FastTextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
                         placeholder={bkExpForm.category === 'staff' ? 'Expense Title * (e.g. Driver Bata / Helper)' : 'Expense Title * (e.g. Delivery Petrol)'}
                         placeholderTextColor={themeColors.textMuted}
                         value={bkExpForm.title}
                         onChangeText={(v) => setBkExpForm((p) => ({ ...p, title: v }))}
                       />
-                      <TextInput
+                      <FastTextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginBottom: 8 }]}
                         placeholder="Amount (₹) *"
                         placeholderTextColor={themeColors.textMuted}
-                        keyboardType="numeric"
+                        keyboardType="decimal-pad"
                         value={bkExpForm.amountRupees}
                         onChangeText={(v) => setBkExpForm((p) => ({ ...p, amountRupees: v }))}
                       />
@@ -2825,7 +1844,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         onChange={(v) => setBkExpForm((p) => ({ ...p, expenseDate: v }))}
                         themeColors={themeColors}
                       />
-                      <TextInput
+                      <FastTextInput
                         style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text, marginTop: 8, marginBottom: 8 }]}
                         placeholder="Notes (optional)"
                         placeholderTextColor={themeColors.textMuted}
@@ -2836,6 +1855,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         disabled={bkExpSaving}
                         style={[styles.submitBtn, { backgroundColor: '#EA580C', marginTop: 2, paddingVertical: 11, opacity: bkExpSaving ? 0.6 : 1 }]}
                         onPress={async () => {
+                          flushAllFastInputs();
                           const title = bkExpForm.title.trim();
                           const amt = Number(bkExpForm.amountRupees || 0);
                           if (title.length < 2) {
@@ -3240,7 +2260,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
             const customEntries = Object.entries(invBk.customAttributes || {}).filter(([, v]) => String(v ?? '').trim() !== '');
 
             return (
-              <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+              <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
                 <View
                   style={[
                     shadow,
@@ -3407,32 +2427,60 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>Total Bill</Text>
                         <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>{formatINR(ip.totalAmountPaise || 0)}</Text>
                       </View>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                        <Text style={{ fontSize: 12, color: '#15803D' }}>Total Paid</Text>
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803D' }}>{formatINR(ip.paidAmountPaise || 0)}</Text>
-                      </View>
-                      {ip.securityDepositPaise > 0 && (
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                          <Text style={{ fontSize: 12, color: '#4338CA' }}>Security Deposit Held</Text>
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#4338CA' }}>{formatINR(ip.securityDepositPaise)}</Text>
-                        </View>
-                      )}
-                      {iri.depositDeductedPaise > 0 && (
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                          <Text style={{ fontSize: 12, color: '#D97706' }}>Deposit Deducted</Text>
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#D97706' }}>{formatINR(iri.depositDeductedPaise)}</Text>
-                        </View>
-                      )}
-                      {iri.depositRefundedPaise > 0 && (
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                          <Text style={{ fontSize: 12, color: '#0D9488' }}>Deposit Refunded</Text>
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#0D9488' }}>{formatINR(iri.depositRefundedPaise)}</Text>
-                        </View>
-                      )}
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, marginTop: 4, borderTopWidth: 1, borderColor: '#CBD5E1' }}>
-                        <Text style={{ fontSize: 15, fontWeight: '800', color: (ip.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A' }}>Balance Due</Text>
-                        <Text style={{ fontSize: 15, fontWeight: '800', color: (ip.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A' }}>{formatINR(ip.balancePaise || 0)}</Text>
-                      </View>
+                      {(() => {
+                        const invSettlement = computeBookingSettlement(invBk, detailData?.payments || []);
+                        const showDepBlock =
+                          invSettlement.depositCollectedPaise > 0 ||
+                          invSettlement.depositDeductedPaise > 0 ||
+                          invSettlement.depositRefundedPaise > 0 ||
+                          invSettlement.totalRefundedPaise > 0;
+                        return (
+                          <>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                              <Text style={{ fontSize: 12, color: '#15803D' }}>Rental Paid (Cash/UPI)</Text>
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803D' }}>{formatINR(invSettlement.rentalPaidPaise)}</Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, marginTop: 4, borderTopWidth: 1, borderColor: '#CBD5E1' }}>
+                              <Text style={{ fontSize: 15, fontWeight: '800', color: (ip.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A' }}>Balance Due</Text>
+                              <Text style={{ fontSize: 15, fontWeight: '800', color: (ip.balancePaise || 0) > 0 ? '#DC2626' : '#16A34A' }}>{formatINR(ip.balancePaise || 0)}</Text>
+                            </View>
+                            {showDepBlock && (
+                              <View style={{ marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderColor: '#CBD5E1', gap: 3 }}>
+                                {invSettlement.depositCollectedPaise > 0 && (
+                                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                    <Text style={{ fontSize: 12, color: '#4338CA' }}>Security Deposit Collected</Text>
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#4338CA' }}>{formatINR(invSettlement.depositCollectedPaise)}</Text>
+                                  </View>
+                                )}
+                                {invSettlement.depositDeductedPaise > 0 && (
+                                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                    <Text style={{ fontSize: 12, color: '#D97706' }}>Deposit Deducted (Retained)</Text>
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#D97706' }}>{formatINR(invSettlement.depositDeductedPaise)}</Text>
+                                  </View>
+                                )}
+                                {invSettlement.depositRefundedPaise > 0 && (
+                                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                    <Text style={{ fontSize: 12, color: '#0D9488' }}>Deposit Refunded</Text>
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#0D9488' }}>{formatINR(invSettlement.depositRefundedPaise)}</Text>
+                                  </View>
+                                )}
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 3 }}>
+                                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>Total Collected</Text>
+                                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>{formatINR(invSettlement.totalCollectedPaise)}</Text>
+                                </View>
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                  <Text style={{ fontSize: 12, color: '#B45309' }}>Total Refunded</Text>
+                                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309' }}>{formatINR(invSettlement.totalRefundedPaise)}</Text>
+                                </View>
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 5, marginTop: 3, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+                                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A' }}>Net Amount Retained</Text>
+                                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#15803D' }}>{formatINR(invSettlement.netRetainedPaise)}</Text>
+                                </View>
+                              </View>
+                            )}
+                          </>
+                        );
+                      })()}
                     </View>
 
                     {(detailData?.payments || []).length > 0 && (
@@ -3440,16 +2488,19 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B', textTransform: 'uppercase', marginBottom: 6 }}>
                           Payment History
                         </Text>
-                        {(detailData.payments || []).map((pm, pIdx) => (
-                          <View key={pm._id || pIdx} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
-                            <Text style={{ fontSize: 11, color: '#475569', flex: 1 }}>
-                              {formatDateTime(pm.paidAt || pm.createdAt)} • {String(pm.method || 'cash').toUpperCase()}{(pm.referenceNumber || pm.transactionRef) ? ` (${pm.referenceNumber || pm.transactionRef})` : ''}
-                            </Text>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: pm.paymentType === 'deposit_refund' ? '#D97706' : '#16A34A' }}>
-                              {pm.paymentType === 'deposit_refund' ? '-' : ''}{formatINR(pm.amountPaise)}
-                            </Text>
-                          </View>
-                        ))}
+                        {(detailData.payments || []).map((pm, pIdx) => {
+                          const meta = getPaymentTypeDisplay(pm.paymentType);
+                          return (
+                            <View key={pm._id || pIdx} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3, gap: 8 }}>
+                              <Text style={{ fontSize: 11, color: '#475569', flex: 1 }}>
+                                {formatDateTime(pm.paidAt || pm.createdAt)} • <Text style={{ color: meta.color, fontWeight: '700' }}>{meta.label}</Text> • {String(pm.method || 'cash').toUpperCase()}{(pm.referenceNumber || pm.transactionRef) ? ` (${pm.referenceNumber || pm.transactionRef})` : ''}
+                              </Text>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: meta.color }}>
+                                {meta.prefix}{formatINR(pm.amountPaise)}
+                              </Text>
+                            </View>
+                          );
+                        })}
                       </View>
                     )}
 
@@ -3559,443 +2610,25 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
           })()}
         </View>
       </Modal>
-      <Modal visible={!!editBookingTarget} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setEditBookingTarget(null)}>
-        <View style={[styles.modalWrap, { backgroundColor: themeColors.bg }]}>
-          <View style={[styles.modalHeader, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-            <Text style={[styles.modalTitle, { color: themeColors.text }]}>
-              Edit {editBookingTarget?.bookingNumber}
-            </Text>
-            <TouchableOpacity onPress={() => setEditBookingTarget(null)}>
-              <Ionicons name="close" size={26} color={themeColors.text} />
-            </TouchableOpacity>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
-            {(editBookingForm.items || []).length > 0 && (
-              <View style={{ marginBottom: 14 }}>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Items, Quantity & Price</Text>
-                {(editBookingForm.items || []).map((it, idx) => {
-                  const qtyNum = Math.max(1, Math.floor(Number(it.quantity || 1)));
-                  const durNum = it.rentalUnit === 'fixed' ? 1 : Math.max(0.25, Number(it.duration || 1));
-                  const rateNum = Math.max(0, Number(it.rateRupees || 0));
-                  const lineTotal = Math.round(rateNum * durNum * qtyNum * 100);
-                  const updateItem = (patch) =>
-                    setEditBookingForm((p) => ({
-                      ...p,
-                      items: (p.items || []).map((x, i) => (i === idx ? { ...x, ...patch } : x)),
-                    }));
-                  return (
-                    <View
-                      key={`${it.equipmentId}-${idx}`}
-                      style={{
-                        backgroundColor: themeColors.card,
-                        borderColor: themeColors.border,
-                        borderWidth: 1,
-                        borderRadius: 12,
-                        padding: 12,
-                        marginBottom: 10,
-                      }}
-                    >
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                        <Text style={{ fontSize: 13, fontWeight: '800', color: themeColors.text, flex: 1 }}>
-                          {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
-                        </Text>
-                        <Text style={{ fontSize: 13, fontWeight: '800', color: themeColors.primary }}>
-                          {formatINR(lineTotal)}
-                        </Text>
-                      </View>
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
-                        <View style={{ flexDirection: 'row', gap: 6 }}>
-                          {['hour', 'day', 'week', 'month', 'fixed'].map((u) => {
-                            const active = it.rentalUnit === u;
-                            return (
-                              <TouchableOpacity
-                                key={u}
-                                onPress={() => updateItem({ rentalUnit: u, ...(u === 'fixed' ? { duration: '1' } : {}) })}
-                                style={{
-                                  paddingHorizontal: 10,
-                                  paddingVertical: 5,
-                                  borderRadius: 14,
-                                  borderWidth: 1,
-                                  backgroundColor: active ? themeColors.primary : themeColors.bg,
-                                  borderColor: active ? themeColors.primary : themeColors.border,
-                                }}
-                              >
-                                <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#fff' : themeColors.text, textTransform: 'capitalize' }}>
-                                  {u === 'fixed' ? 'Load / Fixed' : u}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-                      </ScrollView>
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
-                        {!it.isSerialized && (
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>Qty</Text>
-                            <TextInput
-                              style={[styles.input, { marginBottom: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
-                              keyboardType="number-pad"
-                              value={it.quantity}
-                              onChangeText={(v) => updateItem({ quantity: v })}
-                            />
-                          </View>
-                        )}
-                        {it.rentalUnit !== 'fixed' && (
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
-                              {it.rentalUnit}s
-                            </Text>
-                            <TextInput
-                              style={[styles.input, { marginBottom: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
-                              keyboardType="decimal-pad"
-                              value={it.duration}
-                              onChangeText={(v) => updateItem({ duration: v })}
-                            />
-                          </View>
-                        )}
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: themeColors.textMuted, marginBottom: 4 }}>
-                            {it.rentalUnit === 'fixed' ? 'Amount (₹)' : 'Rate (₹)'}
-                          </Text>
-                          <TextInput
-                            style={[styles.input, { marginBottom: 0, backgroundColor: themeColors.bg, borderColor: themeColors.border, color: themeColors.text }]}
-                            keyboardType="decimal-pad"
-                            placeholder="0"
-                            placeholderTextColor={themeColors.textMuted}
-                            value={it.rateRupees}
-                            onChangeText={(v) => updateItem({ rateRupees: v })}
-                          />
-                        </View>
-                      </View>
-                    </View>
-                  );
-                })}
-              </View>
-            )}
+      <BookingEditModal
+        editBookingTarget={editBookingTarget}
+        onClose={() => setEditBookingTarget(null)}
+        onSuccess={handleModalActionSuccess}
+        showAlert={showAlert}
+        themeColors={themeColors}
+      />
 
-            <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Site Location</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-              placeholderTextColor={themeColors.textMuted}
-              placeholder="e.g. Marthandam Bypass"
-              value={editBookingForm.siteLocation}
-              onChangeText={(v) => setEditBookingForm((p) => ({ ...p, siteLocation: v }))}
-            />
-            <DatePickerField
-              label="Start Date"
-              value={editBookingForm.startDateStr}
-              onChange={(v) => setEditBookingForm((p) => ({ ...p, startDateStr: v }))}
-              themeColors={themeColors}
-            />
-            <DatePickerField
-              label="End Date"
-              value={editBookingForm.endDateStr}
-              onChange={(v) => setEditBookingForm((p) => ({ ...p, endDateStr: v }))}
-              themeColors={themeColors}
-            />
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Delivery (₹)</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  value={editBookingForm.deliveryRupees}
-                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, deliveryRupees: v }))}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Discount (₹)</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  value={editBookingForm.discountRupees}
-                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, discountRupees: v }))}
-                />
-              </View>
-            </View>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Tax / GST (₹)</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  value={editBookingForm.taxRupees}
-                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, taxRupees: v }))}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Security Deposit (₹)</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                  placeholderTextColor={themeColors.textMuted}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  value={editBookingForm.depositRupees}
-                  onChangeText={(v) => setEditBookingForm((p) => ({ ...p, depositRupees: v }))}
-                />
-              </View>
-            </View>
-            {editBookingForm.customAttributes && Object.keys(editBookingForm.customAttributes).length > 0 && (
-              <View style={{ marginBottom: 10 }}>
-                <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>Custom Booking Fields</Text>
-                {Object.entries(editBookingForm.customAttributes).map(([k, v]) => (
-                  <View key={k} style={{ marginBottom: 8 }}>
-                    <Text style={{ fontSize: 12, fontWeight: '600', color: themeColors.textMuted, marginBottom: 4 }}>
-                      {k.replace(/_/g, ' ')}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, { marginBottom: 0, backgroundColor: themeColors.card, borderColor: themeColors.border, color: themeColors.text }]}
-                      placeholderTextColor={themeColors.textMuted}
-                      value={String(v ?? '')}
-                      onChangeText={(val) =>
-                        setEditBookingForm((p) => ({
-                          ...p,
-                          customAttributes: { ...(p.customAttributes || {}), [k]: val },
-                        }))
-                      }
-                    />
-                  </View>
-                ))}
-              </View>
-            )}
-            <TouchableOpacity
-              disabled={submitting}
-              style={[styles.submitBtn, { backgroundColor: themeColors.primary, opacity: submitting ? 0.6 : 1 }]}
-              onPress={submitEditBooking}
-            >
-              {submitting ? (
-                <ActivityIndicator size="small" color="#fff" />
-              ) : (
-                <Text style={styles.submitText}>Save Booking Changes</Text>
-              )}
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
-      </Modal>
-
-      {/* Cancel Booking Refund Modal */}
-      <Modal
-        visible={!!cancelTarget}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setCancelTarget(null)}
-      >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            justifyContent: 'center',
-            alignItems: 'center',
-            padding: 20,
-          }}
-        >
-          <View
-            style={[
-              shadow,
-              {
-                width: '100%',
-                maxWidth: 420,
-                backgroundColor: themeColors.card,
-                borderColor: themeColors.border,
-                borderWidth: 1,
-                borderRadius: 20,
-                padding: 20,
-              },
-            ]}
-          >
-            {(() => {
-              const depositPaise = cancelTarget?.pricing?.securityDepositPaise || 0;
-              const paidPaise = cancelTarget?.pricing?.paidAmountPaise || 0;
-              const willRefundDep = depositPaise > 0 && cancelForm.refundDeposit;
-              const willRefundAdv = paidPaise > 0 && cancelForm.refundAdvance;
-              const totalRefundPaise = (willRefundDep ? depositPaise : 0) + (willRefundAdv ? paidPaise : 0);
-              return (
-                <>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <Text style={{ fontSize: fs(17), fontWeight: '800', color: themeColors.text }}>
-                      Cancel {cancelTarget?.bookingNumber}
-                    </Text>
-                    <TouchableOpacity onPress={() => setCancelTarget(null)}>
-                      <Ionicons name="close" size={24} color={themeColors.textMuted} />
-                    </TouchableOpacity>
-                  </View>
-                  <Text style={{ fontSize: fs(13), color: themeColors.textMuted, marginBottom: 14 }}>
-                    {cancelTarget?.customerName} • Reserved stock and unpaid balance will be released.
-                  </Text>
-
-                  {depositPaise > 0 && (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: 12,
-                        borderRadius: 12,
-                        backgroundColor: themeColors.bg,
-                        borderWidth: 1,
-                        borderColor: themeColors.border,
-                        marginBottom: 10,
-                      }}
-                    >
-                      <View style={{ flex: 1, paddingRight: 10 }}>
-                        <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
-                          Refund Security Deposit
-                        </Text>
-                        <Text style={{ fontSize: fs(12), color: themeColors.textMuted, marginTop: 2 }}>
-                          Held: {formatINR(depositPaise)}
-                        </Text>
-                      </View>
-                      <Switch
-                        value={Boolean(cancelForm.refundDeposit)}
-                        onValueChange={(v) => setCancelForm((p) => ({ ...p, refundDeposit: v }))}
-                        trackColor={{ false: themeColors.border, true: themeColors.primary }}
-                        thumbColor="#fff"
-                      />
-                    </View>
-                  )}
-
-                  {paidPaise > 0 && (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: 12,
-                        borderRadius: 12,
-                        backgroundColor: themeColors.bg,
-                        borderWidth: 1,
-                        borderColor: themeColors.border,
-                        marginBottom: 12,
-                      }}
-                    >
-                      <View style={{ flex: 1, paddingRight: 10 }}>
-                        <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
-                          Refund Advance/Rental Paid
-                        </Text>
-                        <Text style={{ fontSize: fs(12), color: themeColors.textMuted, marginTop: 2 }}>
-                          Paid: {formatINR(paidPaise)}
-                        </Text>
-                      </View>
-                      <Switch
-                        value={Boolean(cancelForm.refundAdvance)}
-                        onValueChange={(v) => setCancelForm((p) => ({ ...p, refundAdvance: v }))}
-                        trackColor={{ false: themeColors.border, true: themeColors.primary }}
-                        thumbColor="#fff"
-                      />
-                    </View>
-                  )}
-
-                  {(willRefundDep || willRefundAdv) && (
-                    <View style={{ marginBottom: 14 }}>
-                      <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 6 }]}>
-                        Refund Method
-                      </Text>
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
-                        {[
-                          { key: 'cash', label: 'Cash' },
-                          { key: 'upi', label: 'UPI' },
-                          { key: 'bank_transfer', label: 'Bank Transfer' },
-                        ].map((m) => {
-                          const active = cancelForm.refundMethod === m.key;
-                          return (
-                            <TouchableOpacity
-                              key={m.key}
-                              onPress={() => setCancelForm((p) => ({ ...p, refundMethod: m.key }))}
-                              style={{
-                                flex: 1,
-                                paddingVertical: 10,
-                                borderRadius: 10,
-                                alignItems: 'center',
-                                borderWidth: 1.5,
-                                backgroundColor: active ? themeColors.primary : themeColors.bg,
-                                borderColor: active ? themeColors.primary : themeColors.border,
-                              }}
-                            >
-                              <Text
-                                style={{
-                                  fontSize: 12,
-                                  fontWeight: '700',
-                                  color: active ? '#fff' : themeColors.text,
-                                }}
-                              >
-                                {m.label}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  )}
-
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: 12,
-                      borderRadius: 12,
-                      backgroundColor: totalRefundPaise > 0 ? themeColors.primaryLight : themeColors.bg,
-                      marginBottom: 16,
-                    }}
-                  >
-                    <Text style={{ fontSize: fs(13), fontWeight: '700', color: themeColors.text }}>
-                      Total Refund
-                    </Text>
-                    <Text style={{ fontSize: fs(15), fontWeight: '800', color: totalRefundPaise > 0 ? themeColors.primary : themeColors.textMuted }}>
-                      {formatINR(totalRefundPaise)}
-                    </Text>
-                  </View>
-
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <TouchableOpacity
-                      disabled={submitting}
-                      onPress={() => setCancelTarget(null)}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 13,
-                        borderRadius: 12,
-                        alignItems: 'center',
-                        backgroundColor: themeColors.bg,
-                        borderWidth: 1,
-                        borderColor: themeColors.border,
-                      }}
-                    >
-                      <Text style={{ fontWeight: '700', color: themeColors.text }}>Keep Booking</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      disabled={submitting}
-                      onPress={submitCancelBooking}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 13,
-                        borderRadius: 12,
-                        alignItems: 'center',
-                        backgroundColor: themeColors.danger,
-                        opacity: submitting ? 0.6 : 1,
-                      }}
-                    >
-                      {submitting ? (
-                        <ActivityIndicator size="small" color="#fff" />
-                      ) : (
-                        <Text style={{ fontWeight: '800', color: '#fff' }}>Cancel Booking</Text>
-                      )}
-                    </TouchableOpacity>
-                  </View>
-                </>
-              );
-            })()}
-          </View>
-        </View>
-      </Modal>
+      <BookingCancelModal
+        cancelTarget={cancelTarget}
+        onClose={() => setCancelTarget(null)}
+        onSuccess={handleModalActionSuccess}
+        showAlert={showAlert}
+        themeColors={themeColors}
+        fs={fs}
+      />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },

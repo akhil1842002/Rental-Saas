@@ -1037,10 +1037,11 @@ export async function bookingRoutes(app) {
       0,
       booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise
     );
+    // Keep security deposit deduction separate from rental payments/balance (capped only at held deposit)
     const depositDeductedPaise = allReturned
-      ? Math.min(body.depositDeductedPaise, heldDepositPaise, amountDueBeforeDeposit)
+      ? Math.min(body.depositDeductedPaise, heldDepositPaise)
       : 0;
-    const newBalance = Math.max(0, amountDueBeforeDeposit - depositDeductedPaise);
+    const newBalance = amountDueBeforeDeposit;
     booking.pricing.balancePaise = newBalance;
 
     const depositRefundedPaise = allReturned
@@ -1302,7 +1303,6 @@ export async function bookingRoutes(app) {
     }
 
     const prevBalance = booking.pricing.balancePaise || 0;
-    const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
 
     const hasStaff = Boolean(body.staffId || body.staffName?.trim());
     booking.additionalCharges.push({
@@ -1317,7 +1317,7 @@ export async function bookingRoutes(app) {
     booking.pricing.totalAmountPaise += body.amountPaise;
     booking.pricing.balancePaise = Math.max(
       0,
-      booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise - depositDeducted
+      booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise
     );
     await booking.save();
 
@@ -1380,7 +1380,6 @@ export async function bookingRoutes(app) {
 
     const diff = body.amountPaise - (charge.amountPaise || 0);
     const prevBalance = booking.pricing.balancePaise || 0;
-    const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
 
     const hasStaff = Boolean(body.staffId || body.staffName?.trim());
     charge.label = body.label.trim();
@@ -1392,7 +1391,7 @@ export async function bookingRoutes(app) {
     booking.pricing.totalAmountPaise = Math.max(0, (booking.pricing.totalAmountPaise || 0) + diff);
     booking.pricing.balancePaise = Math.max(
       0,
-      booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise - depositDeducted
+      booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise
     );
     await booking.save();
 
@@ -1426,14 +1425,13 @@ export async function bookingRoutes(app) {
 
     const removedAmount = charge.amountPaise || 0;
     const prevBalance = booking.pricing.balancePaise || 0;
-    const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
 
     booking.additionalCharges.pull({ _id: req.params.chargeId });
     booking.pricing.extraChargesPaise = Math.max(0, (booking.pricing.extraChargesPaise || 0) - removedAmount);
     booking.pricing.totalAmountPaise = Math.max(0, (booking.pricing.totalAmountPaise || 0) - removedAmount);
     booking.pricing.balancePaise = Math.max(
       0,
-      booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise - depositDeducted
+      booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise
     );
     await booking.save();
 
@@ -1486,7 +1484,6 @@ export async function bookingRoutes(app) {
     }
 
     const prevBalance = booking.pricing.balancePaise || 0;
-    const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
 
     booking.endDate = nextEnd;
     if (body.extraChargePaise > 0) {
@@ -1499,7 +1496,7 @@ export async function bookingRoutes(app) {
       booking.pricing.totalAmountPaise += body.extraChargePaise;
       booking.pricing.balancePaise = Math.max(
         0,
-        booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise - depositDeducted
+        booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise
       );
     }
     if (body.notes) {
@@ -1556,7 +1553,6 @@ export async function bookingRoutes(app) {
         'TOTAL_BELOW_PAID'
       );
     }
-    const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
     const grossPaise =
       (booking.pricing.rentalSubtotalPaise || 0) +
       (booking.pricing.deliveryChargePaise || 0) +
@@ -1566,7 +1562,7 @@ export async function bookingRoutes(app) {
 
     booking.pricing.totalAmountPaise = body.totalAmountPaise;
     booking.pricing.discountPaise = Math.max(0, grossPaise - body.totalAmountPaise);
-    booking.pricing.balancePaise = Math.max(0, body.totalAmountPaise - paid - depositDeducted);
+    booking.pricing.balancePaise = Math.max(0, body.totalAmountPaise - paid);
     await booking.save();
 
     const balanceDelta = (booking.pricing.balancePaise || 0) - prevBalance;

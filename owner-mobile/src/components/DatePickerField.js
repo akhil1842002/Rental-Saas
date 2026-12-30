@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { renderLabelWithStar } from './ReqStar';
@@ -47,7 +47,7 @@ function formatTime12(hour, minute) {
   return `${h12}:${String(minute).padStart(2, '0')} ${ampm}`;
 }
 
-export function DatePickerField({
+export const DatePickerField = memo(function DatePickerField({
   label,
   value,
   onChange,
@@ -130,171 +130,173 @@ export function DatePickerField({
       {!!error && <Text style={[styles.err, { color: themeColors.danger }]}>{error}</Text>}
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <View style={styles.overlay}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(false)} />
-          <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
-            <View style={styles.header}>
-              <Text style={[styles.title, { color: themeColors.text }]}>Select Date (DD-MM-YYYY)</Text>
-              <TouchableOpacity onPress={() => setOpen(false)}>
-                <Ionicons name="close" size={22} color={themeColors.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.quickRow}>
-              {[
-                { label: 'Today', offset: 0 },
-                { label: 'Tomorrow', offset: 1 },
-              ].map((q) => (
-                <TouchableOpacity
-                  key={q.label}
-                  onPress={() => pickOffset(q.offset)}
-                  style={[styles.quickBtn, { backgroundColor: themeColors.primaryLight }]}
-                >
-                  <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 12 }}>{q.label}</Text>
+        {open ? (
+          <View style={styles.overlay}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(false)} />
+            <View style={[styles.card, { backgroundColor: themeColors.card, borderColor: themeColors.border }]}>
+              <View style={styles.header}>
+                <Text style={[styles.title, { color: themeColors.text }]}>Select Date (DD-MM-YYYY)</Text>
+                <TouchableOpacity onPress={() => setOpen(false)}>
+                  <Ionicons name="close" size={22} color={themeColors.textMuted} />
                 </TouchableOpacity>
-              ))}
-            </View>
-
-            <View style={styles.cols}>
-              <View style={styles.col}>
-                <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Day</Text>
-                <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
-                  {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
-                    const active = d === safeDay;
-                    const candidateYmd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                    const disabled = Boolean(minDate && candidateYmd < minDate);
-                    return (
-                      <TouchableOpacity
-                        key={d}
-                        disabled={disabled}
-                        onPress={() => setDay(d)}
-                        style={[styles.item, active && { backgroundColor: themeColors.primary }, disabled && { opacity: 0.3 }]}
-                      >
-                        <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13 }}>
-                          {String(d).padStart(2, '0')}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
               </View>
 
-              <View style={styles.col}>
-                <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Month</Text>
-                <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
-                  {MONTHS.map((mName, idx) => {
-                    const mNum = idx + 1;
-                    const active = mNum === month;
-                    return (
-                      <TouchableOpacity
-                        key={mName}
-                        onPress={() => setMonth(mNum)}
-                        style={[styles.item, active && { backgroundColor: themeColors.primary }]}
-                      >
-                        <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13 }}>
-                          {mName}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
+              <View style={styles.quickRow}>
+                {[
+                  { label: 'Today', offset: 0 },
+                  { label: 'Tomorrow', offset: 1 },
+                ].map((q) => (
+                  <TouchableOpacity
+                    key={q.label}
+                    onPress={() => pickOffset(q.offset)}
+                    style={[styles.quickBtn, { backgroundColor: themeColors.primaryLight }]}
+                  >
+                    <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 12 }}>{q.label}</Text>
+                  </TouchableOpacity>
+                ))}
               </View>
 
-              <View style={styles.col}>
-                <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Year</Text>
-                <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
-                  {years.map((y) => {
-                    const active = y === year;
-                    return (
-                      <TouchableOpacity
-                        key={y}
-                        onPress={() => setYear(y)}
-                        style={[styles.item, active && { backgroundColor: themeColors.primary }]}
-                      >
-                        <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13 }}>
-                          {y}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            </View>
-
-            {showTime && (
-              <View style={{ marginTop: 10, paddingTop: 12, paddingBottom: 4, borderTopWidth: 1, borderTopColor: themeColors.border }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                  <Text style={{ color: themeColors.textMuted, fontSize: 12, fontWeight: '700' }}>Time</Text>
-                  <Text style={{ color: themeColors.primary, fontSize: 14, fontWeight: '800' }}>
-                    {formatTime12(hour, minute)}
-                  </Text>
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <TouchableOpacity
-                      onPress={() => setHour((h) => (h + 23) % 24)}
-                      style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}
-                    >
-                      <Text style={{ color: themeColors.text, fontWeight: '800', fontSize: 14 }}>-</Text>
-                    </TouchableOpacity>
-                    <Text style={{ color: themeColors.text, fontWeight: '700', fontSize: 13, minWidth: 46, textAlign: 'center' }}>
-                      {hour % 12 === 0 ? 12 : hour % 12} {hour >= 12 ? 'PM' : 'AM'}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => setHour((h) => (h + 1) % 24)}
-                      style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}
-                    >
-                      <Text style={{ color: themeColors.text, fontWeight: '800', fontSize: 14 }}>+</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <View style={{ flexDirection: 'row', gap: 4 }}>
-                    {[0, 15, 30, 45].map((mOpt) => {
-                      const activeMin = minute === mOpt;
+              <View style={styles.cols}>
+                <View style={styles.col}>
+                  <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Day</Text>
+                  <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
+                    {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
+                      const active = d === safeDay;
+                      const candidateYmd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                      const disabled = Boolean(minDate && candidateYmd < minDate);
                       return (
                         <TouchableOpacity
-                          key={mOpt}
-                          onPress={() => setMinute(mOpt)}
-                          style={{
-                            paddingHorizontal: 8,
-                            paddingVertical: 6,
-                            borderRadius: 8,
-                            backgroundColor: activeMin ? themeColors.primary : themeColors.bg,
-                            borderWidth: 1,
-                            borderColor: activeMin ? themeColors.primary : themeColors.border,
-                          }}
+                          key={d}
+                          disabled={disabled}
+                          onPress={() => setDay(d)}
+                          style={[styles.item, active && { backgroundColor: themeColors.primary }, disabled && { opacity: 0.3 }]}
                         >
-                          <Text style={{ color: activeMin ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 12 }}>
-                            :{String(mOpt).padStart(2, '0')}
+                          <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13 }}>
+                            {String(d).padStart(2, '0')}
                           </Text>
                         </TouchableOpacity>
                       );
                     })}
-                  </View>
+                  </ScrollView>
+                </View>
+
+                <View style={styles.col}>
+                  <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Month</Text>
+                  <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
+                    {MONTHS.map((mName, idx) => {
+                      const mNum = idx + 1;
+                      const active = mNum === month;
+                      return (
+                        <TouchableOpacity
+                          key={mName}
+                          onPress={() => setMonth(mNum)}
+                          style={[styles.item, active && { backgroundColor: themeColors.primary }]}
+                        >
+                          <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13 }}>
+                            {mName}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+
+                <View style={styles.col}>
+                  <Text style={[styles.colTitle, { color: themeColors.textMuted }]}>Year</Text>
+                  <ScrollView style={styles.list} nestedScrollEnabled showsVerticalScrollIndicator>
+                    {years.map((y) => {
+                      const active = y === year;
+                      return (
+                        <TouchableOpacity
+                          key={y}
+                          onPress={() => setYear(y)}
+                          style={[styles.item, active && { backgroundColor: themeColors.primary }]}
+                        >
+                          <Text style={{ color: active ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 13 }}>
+                            {y}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
                 </View>
               </View>
-            )}
 
-            {isBeforeMin && (
-              <Text style={{ color: themeColors.danger, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 8 }}>
-                Select {formatDMY(minDate)} or a future date
-              </Text>
-            )}
-            <TouchableOpacity
-              disabled={isBeforeMin}
-              style={[styles.confirmBtn, { backgroundColor: themeColors.primary, opacity: isBeforeMin ? 0.5 : 1 }]}
-              onPress={confirm}
-            >
-              <Text style={styles.confirmText}>
-                Confirm ({String(safeDay).padStart(2, '0')}-{String(month).padStart(2, '0')}-{year}
-                {showTime ? ` • ${formatTime12(hour, minute)}` : ''})
-              </Text>
-            </TouchableOpacity>
+              {showTime && (
+                <View style={{ marginTop: 10, paddingTop: 12, paddingBottom: 4, borderTopWidth: 1, borderTopColor: themeColors.border }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <Text style={{ color: themeColors.textMuted, fontSize: 12, fontWeight: '700' }}>Time</Text>
+                    <Text style={{ color: themeColors.primary, fontSize: 14, fontWeight: '800' }}>
+                      {formatTime12(hour, minute)}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <TouchableOpacity
+                        onPress={() => setHour((h) => (h + 23) % 24)}
+                        style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}
+                      >
+                        <Text style={{ color: themeColors.text, fontWeight: '800', fontSize: 14 }}>-</Text>
+                      </TouchableOpacity>
+                      <Text style={{ color: themeColors.text, fontWeight: '700', fontSize: 13, minWidth: 46, textAlign: 'center' }}>
+                        {hour % 12 === 0 ? 12 : hour % 12} {hour >= 12 ? 'PM' : 'AM'}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => setHour((h) => (h + 1) % 24)}
+                        style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: themeColors.bg, borderWidth: 1, borderColor: themeColors.border }}
+                      >
+                        <Text style={{ color: themeColors.text, fontWeight: '800', fontSize: 14 }}>+</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 4 }}>
+                      {[0, 15, 30, 45].map((mOpt) => {
+                        const activeMin = minute === mOpt;
+                        return (
+                          <TouchableOpacity
+                            key={mOpt}
+                            onPress={() => setMinute(mOpt)}
+                            style={{
+                              paddingHorizontal: 8,
+                              paddingVertical: 6,
+                              borderRadius: 8,
+                              backgroundColor: activeMin ? themeColors.primary : themeColors.bg,
+                              borderWidth: 1,
+                              borderColor: activeMin ? themeColors.primary : themeColors.border,
+                            }}
+                          >
+                            <Text style={{ color: activeMin ? '#fff' : themeColors.text, fontWeight: '700', fontSize: 12 }}>
+                              :{String(mOpt).padStart(2, '0')}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </View>
+              )}
+
+              {isBeforeMin && (
+                <Text style={{ color: themeColors.danger, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 8 }}>
+                  Select {formatDMY(minDate)} or a future date
+                </Text>
+              )}
+              <TouchableOpacity
+                disabled={isBeforeMin}
+                style={[styles.confirmBtn, { backgroundColor: themeColors.primary, opacity: isBeforeMin ? 0.5 : 1 }]}
+                onPress={confirm}
+              >
+                <Text style={styles.confirmText}>
+                  Confirm ({String(safeDay).padStart(2, '0')}-{String(month).padStart(2, '0')}-{year}
+                  {showTime ? ` • ${formatTime12(hour, minute)}` : ''})
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
-        </View>
+        ) : null}
       </Modal>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   label: { fontSize: 13, fontWeight: '700', marginBottom: 6 },

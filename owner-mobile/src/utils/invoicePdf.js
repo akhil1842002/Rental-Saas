@@ -37,6 +37,67 @@ function formatItemDuration(item) {
   return `${d} ${unit}${d > 1 ? 's' : ''}`;
 }
 
+export function computeBookingSettlement(booking, payments = []) {
+  const p = booking?.pricing || {};
+  const ri = booking?.returnInfo || {};
+  const list = Array.isArray(payments) ? payments : [];
+  const hasRentalPayRows = list.some((pm) =>
+    ['advance', 'rental', 'final'].includes(pm.paymentType)
+  );
+  const hasDepositPayRows = list.some((pm) => pm.paymentType === 'deposit');
+  const hasRefundPayRows = list.some((pm) =>
+    ['deposit_refund', 'rental_refund'].includes(pm.paymentType)
+  );
+  const grossRentalPaidPaise = hasRentalPayRows
+    ? list
+        .filter((pm) => ['advance', 'rental', 'final'].includes(pm.paymentType))
+        .reduce((sum, pm) => sum + (pm.amountPaise || 0), 0)
+    : (p.paidAmountPaise || 0);
+  const depositCollectedPaise = hasDepositPayRows
+    ? list
+        .filter((pm) => pm.paymentType === 'deposit')
+        .reduce((sum, pm) => sum + (pm.amountPaise || 0), 0)
+    : (p.securityDepositPaise || 0);
+  // deposit_adjustment is a non-cash reclassification from the already-collected deposit (never add to totalCollected)
+  const totalCollectedPaise = grossRentalPaidPaise + depositCollectedPaise;
+  const totalRefundedPaise = hasRefundPayRows
+    ? list
+        .filter((pm) => ['deposit_refund', 'rental_refund'].includes(pm.paymentType))
+        .reduce((sum, pm) => sum + (pm.amountPaise || 0), 0)
+    : (ri.depositRefundedPaise || 0);
+  const netRetainedPaise = Math.max(0, totalCollectedPaise - totalRefundedPaise);
+  return {
+    rentalPaidPaise: p.paidAmountPaise || 0,
+    depositCollectedPaise,
+    depositDeductedPaise: ri.depositDeductedPaise || 0,
+    depositRefundedPaise: ri.depositRefundedPaise || 0,
+    totalCollectedPaise,
+    totalRefundedPaise,
+    netRetainedPaise,
+    balanceDuePaise: p.balancePaise || 0,
+  };
+}
+
+export function getPaymentTypeDisplay(paymentType) {
+  switch (paymentType) {
+    case 'advance':
+      return { label: 'Advance', prefix: '+', color: '#15803D' };
+    case 'deposit':
+      return { label: 'Security Deposit', prefix: '+', color: '#4338CA' };
+    case 'deposit_adjustment':
+      return { label: 'Deposit Deducted (Adj)', prefix: '', color: '#B45309' };
+    case 'deposit_refund':
+      return { label: 'Deposit Refund', prefix: '-', color: '#B45309' };
+    case 'rental_refund':
+      return { label: 'Rental Refund', prefix: '-', color: '#B45309' };
+    case 'final':
+      return { label: 'Final Rental', prefix: '+', color: '#15803D' };
+    case 'rental':
+    default:
+      return { label: 'Rental', prefix: '+', color: '#15803D' };
+  }
+}
+
 export function buildBookingInvoiceHtml(booking, businessOrName = 'RentFlow Rental', options = {}) {
   const biz =
     typeof businessOrName === 'object' && businessOrName !== null
@@ -139,18 +200,25 @@ export function buildBookingInvoiceHtml(booking, businessOrName = 'RentFlow Rent
     .join('');
 
   const paymentRows = payments
-    .map(
-      (pm) => `
+    .map((pm) => {
+      const meta = getPaymentTypeDisplay(pm.paymentType);
+      return `
         <tr>
           <td>${formatDateTime(pm.paidAt || pm.createdAt)}</td>
+          <td style="font-weight:600; color:${meta.color};">${esc(meta.label)}</td>
           <td style="text-transform:uppercase; font-weight:600;">${esc(String(pm.method || 'cash').replace('_', ' '))}</td>
           <td class="muted">${esc(pm.referenceNumber || pm.transactionRef || '-')}</td>
-          <td class="tr fw-bold" style="color:${pm.paymentType === 'deposit_refund' ? '#B45309' : '#15803D'};">
-            ${pm.paymentType === 'deposit_refund' ? '-' : ''}${formatINR(pm.amountPaise)}
+          <td class="tr fw-bold" style="color:${meta.color};">
+            ${meta.prefix}${formatINR(pm.amountPaise)}
           </td>
-        </tr>`
-    )
+        </tr>`;
+    })
     .join('');
+  const settlement = computeBookingSettlement(booking, payments);
+  const hasDepositActivity =
+    settlement.depositCollectedPaise > 0 ||
+    settlement.depositDeductedPaise > 0 ||
+    settlement.depositRefundedPaise > 0;
 
   const docTitle =
     booking.status === 'quotation'
@@ -293,14 +361,23 @@ export function buildBookingInvoiceHtml(booking, businessOrName = 'RentFlow Rent
         <div class="sum-row"><span>Rental Subtotal</span><span class="fw-semi">${formatINR(p.rentalSubtotalPaise || 0)}</span></div>
         ${chargeRows}
         <div class="sum-total"><span>Total Bill</span><span>${formatINR(p.totalAmountPaise || 0)}</span></div>
-        <div class="sum-row text-green"><span>Total Paid</span><span class="fw-bold">${formatINR(p.paidAmountPaise || 0)}</span></div>
-        ${p.securityDepositPaise > 0 ? `<div class="sum-row text-indigo"><span>Security Deposit Held</span><span class="fw-bold">${formatINR(p.securityDepositPaise)}</span></div>` : ''}
-        ${ri.depositDeductedPaise > 0 ? `<div class="sum-row text-amber"><span>Deposit Deducted</span><span class="fw-bold">${formatINR(ri.depositDeductedPaise)}</span></div>` : ''}
-        ${ri.depositRefundedPaise > 0 ? `<div class="sum-row text-green"><span>Deposit Refunded</span><span class="fw-bold">${formatINR(ri.depositRefundedPaise)}</span></div>` : ''}
+        <div class="sum-row text-green"><span>Rental Paid (Cash/UPI)</span><span class="fw-bold">${formatINR(settlement.rentalPaidPaise)}</span></div>
         <div class="sum-bal ${(p.balancePaise || 0) > 0 ? 'text-red' : 'text-green'}">
           <span>Balance Due</span>
           <span>${formatINR(p.balancePaise || 0)}</span>
         </div>
+        ${
+          hasDepositActivity || settlement.totalRefundedPaise > 0
+            ? `<div style="margin-top:8px; padding-top:8px; border-top:1px dashed #CBD5E1;">
+                ${settlement.depositCollectedPaise > 0 ? `<div class="sum-row text-indigo"><span>Security Deposit Collected</span><span class="fw-bold">${formatINR(settlement.depositCollectedPaise)}</span></div>` : ''}
+                ${settlement.depositDeductedPaise > 0 ? `<div class="sum-row text-amber"><span>Deposit Deducted (Retained)</span><span class="fw-bold">${formatINR(settlement.depositDeductedPaise)}</span></div>` : ''}
+                ${settlement.depositRefundedPaise > 0 ? `<div class="sum-row text-green"><span>Deposit Refunded</span><span class="fw-bold">${formatINR(settlement.depositRefundedPaise)}</span></div>` : ''}
+                <div class="sum-row"><span>Total Collected</span><span class="fw-bold">${formatINR(settlement.totalCollectedPaise)}</span></div>
+                <div class="sum-row text-amber"><span>Total Refunded</span><span class="fw-bold">${formatINR(settlement.totalRefundedPaise)}</span></div>
+                <div class="sum-total"><span>Net Amount Retained</span><span>${formatINR(settlement.netRetainedPaise)}</span></div>
+              </div>`
+            : ''
+        }
       </div>
     </div>
 
@@ -312,6 +389,7 @@ export function buildBookingInvoiceHtml(booking, businessOrName = 'RentFlow Rent
               <thead>
                 <tr>
                   <th>Date & Time</th>
+                  <th>Type</th>
                   <th>Method</th>
                   <th>Ref</th>
                   <th class="tr">Amount</th>

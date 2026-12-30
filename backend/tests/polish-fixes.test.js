@@ -91,105 +91,70 @@ function mockPlanSub(t, slug, status = 'active', renewalDate = new Date(Date.now
   }));
 }
 
-test('getPlanFeaturesForSlug and assertPlanFeature enforce Starter, Business, Professional, and Free Trial gates', async (t) => {
-  const starter = getPlanFeaturesForSlug('starter');
-  assert.equal(starter.attendance, false);
-  assert.equal(starter.reports, false);
-  assert.equal(starter.bulkImport, false);
-  assert.equal(starter.maintenance, false);
-
-  const business = getPlanFeaturesForSlug('business');
-  assert.equal(business.attendance, true);
-  assert.equal(business.salaries, true);
-  assert.equal(business.expenses, true);
-  assert.equal(business.maintenance, true);
-  assert.equal(business.roles, true);
-  assert.equal(business.branches, true);
-  assert.equal(business.netProfit, true);
-  assert.equal(business.reports, false);
-  assert.equal(business.bulkImport, false);
-
-  const pro = getPlanFeaturesForSlug('professional');
-  const trial = getPlanFeaturesForSlug('free-trial');
-  assert.ok(Object.values(pro).every(Boolean));
-  assert.ok(Object.values(trial).every(Boolean));
-  assert.deepEqual(getSubscriptionFeatures(null), trial);
+test('getPlanFeaturesForSlug and assertPlanFeature allow all features on active plans and lock only when subscription is expired/inactive', async (t) => {
+  for (const slug of ['starter', 'business', 'professional', 'free-trial']) {
+    const feats = getPlanFeaturesForSlug(slug);
+    assert.ok(Object.values(feats).every(Boolean));
+  }
+  assert.ok(Object.values(getSubscriptionFeatures(null)).every(Boolean));
+  assert.ok(
+    Object.values(
+      getSubscriptionFeatures({
+        status: 'expired',
+        renewalDate: new Date(Date.now() - 86400000),
+      })
+    ).every((v) => v === false)
+  );
 
   const businessId = new mongoose.Types.ObjectId();
-
-  // Starter blocked from attendance, reports, bulkImport
   const subMock = mockPlanSub(t, 'starter');
-  for (const [feature, label, minPlan] of [
-    ['attendance', 'Staff attendance', 'Business'],
-    ['reports', 'Advanced reports', 'Professional'],
-    ['bulkImport', 'CSV bulk import', 'Professional'],
-  ]) {
-    await assert.rejects(
-      () => assertPlanFeature({ businessId, feature, label }),
-      (err) =>
-        err.statusCode === 403 &&
-        err.code === 'PLAN_FEATURE_LOCKED' &&
-        err.message.includes(minPlan)
+
+  // Active starter plan allows attendance, reports, bulkImport, roles, etc.
+  for (const feature of ['attendance', 'reports', 'bulkImport', 'roles', 'maintenance']) {
+    await assert.doesNotReject(() =>
+      assertPlanFeature({ businessId, feature, label: feature })
     );
   }
 
-  // Business allows attendance, blocks reports and bulkImport
+  // Expired subscription blocks all features with SUBSCRIPTION_INACTIVE
   subMock.mock.mockImplementation(() => ({
-    populate: async () => ({
-      status: 'active',
-      renewalDate: new Date(Date.now() + 86400000),
-      planId: { slug: 'business' },
-      save: async () => {},
-    }),
+    status: 'expired',
+    renewalDate: new Date(Date.now() - 86400000),
+    save: async () => {},
   }));
-  await assert.doesNotReject(() =>
-    assertPlanFeature({ businessId, feature: 'attendance', label: 'Staff attendance' })
-  );
   await assert.rejects(
-    () => assertPlanFeature({ businessId, feature: 'reports', label: 'Advanced reports' }),
-    (err) => err.statusCode === 403 && err.code === 'PLAN_FEATURE_LOCKED'
-  );
-  await assert.rejects(
-    () => assertPlanFeature({ businessId, feature: 'bulkImport', label: 'CSV bulk import' }),
-    (err) => err.statusCode === 403 && err.code === 'PLAN_FEATURE_LOCKED'
+    () => assertPlanFeature({ businessId, feature: 'attendance', label: 'Staff attendance' }),
+    (err) => err.statusCode === 403 && err.code === 'SUBSCRIPTION_INACTIVE'
   );
 
-  // Professional and free-trial allow all
-  for (const slug of ['professional', 'free-trial']) {
-    subMock.mock.mockImplementation(() => ({
-      populate: async () => ({
-        status: 'active',
-        renewalDate: new Date(Date.now() + 86400000),
-        planId: { slug },
-        save: async () => {},
-      }),
-    }));
-    for (const feature of Object.keys(pro)) {
-      await assert.doesNotReject(() =>
-        assertPlanFeature({ businessId, feature, label: feature })
-      );
-    }
-  }
-
-  // Route-level smoke check: starter blocked on GET /attendance, GET /reports/summary, POST /equipment/bulk-import
+  // Route-level smoke check: active starter allowed; expired blocked with SUBSCRIPTION_INACTIVE
   const app = await buildApp();
   t.after(() => app.close());
   const ctx = makeOwnerContext(t);
   subMock.mock.mockImplementation(() => ({
-    populate: async () => ({
-      status: 'active',
-      renewalDate: new Date(Date.now() + 86400000),
-      planId: { slug: 'starter' },
-      save: async () => {},
-    }),
+    status: 'active',
+    renewalDate: new Date(Date.now() + 86400000),
+    planId: { slug: 'starter' },
+    save: async () => {},
+  }));
+  const attOk = await app.inject({ method: 'GET', url: '/api/v1/attendance?date=2026-12-30', headers: ctx.headers });
+  assert.notEqual(attOk.statusCode, 403);
+
+  const repOk = await app.inject({ method: 'GET', url: '/api/v1/reports/summary?period=month', headers: ctx.headers });
+  assert.notEqual(repOk.statusCode, 403);
+
+  subMock.mock.mockImplementation(() => ({
+    status: 'expired',
+    renewalDate: new Date(Date.now() - 86400000),
+    save: async () => {},
   }));
   const attRes = await app.inject({ method: 'GET', url: '/api/v1/attendance?date=2026-12-30', headers: ctx.headers });
   assert.equal(attRes.statusCode, 403);
-  assert.equal(attRes.json().code, 'PLAN_FEATURE_LOCKED');
+  assert.equal(attRes.json().code, 'SUBSCRIPTION_INACTIVE');
 
   const repRes = await app.inject({ method: 'GET', url: '/api/v1/reports/summary?period=month', headers: ctx.headers });
   assert.equal(repRes.statusCode, 403);
-  assert.equal(repRes.json().code, 'PLAN_FEATURE_LOCKED');
+  assert.equal(repRes.json().code, 'SUBSCRIPTION_INACTIVE');
 
   const impRes = await app.inject({
     method: 'POST',
@@ -198,7 +163,7 @@ test('getPlanFeaturesForSlug and assertPlanFeature enforce Starter, Business, Pr
     payload: { categorySlug: 'construction-equipment', csvText: '' },
   });
   assert.equal(impRes.statusCode, 403);
-  assert.equal(impRes.json().code, 'PLAN_FEATURE_LOCKED');
+  assert.equal(impRes.json().code, 'SUBSCRIPTION_INACTIVE');
 });
 
 test('POST /bookings/:id/cancel refunds deposit and advance (rental_refund) and reports net -rental_refund', async (t) => {

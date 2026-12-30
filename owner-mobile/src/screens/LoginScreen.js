@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ReqStar } from '../components/ReqStar';
+import { FastTextInput, flushAllFastInputs } from '../components/FastInput';
 import { Ionicons } from '@expo/vector-icons';
 import {
   Image,
@@ -10,7 +11,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -241,6 +241,7 @@ export function LoginScreen() {
   };
 
   const handleLogin = async () => {
+    flushAllFastInputs();
     if (!validateLogin()) return;
     setLoading(true);
     try {
@@ -257,6 +258,7 @@ export function LoginScreen() {
   };
 
   const handleRegister = async () => {
+    flushAllFastInputs();
     if (!validateRegister()) return;
     const isPaid = selectedPlan && selectedPlan.monthlyPricePaise > 0 && !reg.useFreeTrial;
     setLoading(true);
@@ -374,7 +376,7 @@ export function LoginScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       style={styles.container}
     >
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <View style={[styles.card, shadow]}>
           <View style={styles.logoBadge}>
             <Text style={styles.logoText}>R</Text>
@@ -415,13 +417,13 @@ export function LoginScreen() {
           {mode === 'login' ? (
             <>
               <Text style={styles.label}>Mobile Number or Email<ReqStar /></Text>
-              <TextInput
+              <FastTextInput
                 style={[styles.input, errors.loginPhone && styles.inputError]}
                 placeholder="10-digit mobile or email"
                 autoCapitalize="none"
                 value={phone}
                 onChangeText={(v) => {
-                  setErrors({ ...errors, loginPhone: '' });
+                  setErrors((p) => ({ ...p, loginPhone: '' }));
                   setPhone(v);
                 }}
               />
@@ -429,7 +431,7 @@ export function LoginScreen() {
 
               <Text style={styles.label}>Password<ReqStar /></Text>
               <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.loginPassword && styles.inputError]}>
-                <TextInput
+                <FastTextInput
                   style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
                   placeholder="Enter password"
                   placeholderTextColor="#94A3B8"
@@ -438,7 +440,7 @@ export function LoginScreen() {
                   secureTextEntry={!showLoginPw}
                   value={password}
                   onChangeText={(v) => {
-                    setErrors({ ...errors, loginPassword: '' });
+                    setErrors((p) => ({ ...p, loginPassword: '' }));
                     setPassword(v);
                   }}
                 />
@@ -605,40 +607,43 @@ export function LoginScreen() {
               )}
 
               <Text style={styles.label}>Owner Name<ReqStar /></Text>
-              <TextInput
+              <FastTextInput
                 style={[styles.input, errors.ownerName && styles.inputError]}
                 placeholder="Your full name"
                 value={reg.ownerName}
                 onChangeText={(v) => {
-                  setErrors({ ...errors, ownerName: '' });
-                  setReg({ ...reg, ownerName: v });
+                  setErrors((p) => ({ ...p, ownerName: '' }));
+                  setReg((prev) => ({ ...prev, ownerName: v }));
                 }}
               />
               {errors.ownerName && <Text style={styles.errorText}>{errors.ownerName}</Text>}
 
               <Text style={styles.label}>Business / Yard Name<ReqStar /></Text>
-              <TextInput
+              <FastTextInput
                 style={[styles.input, errors.businessName && styles.inputError]}
                 placeholder="Shown on app & bills"
                 value={reg.businessName}
                 onChangeText={(v) => {
-                  setErrors({ ...errors, businessName: '' });
-                  setReg({ ...reg, businessName: v });
+                  setErrors((p) => ({ ...p, businessName: '' }));
+                  setReg((prev) => ({ ...prev, businessName: v }));
                 }}
               />
               {errors.businessName && <Text style={styles.errorText}>{errors.businessName}</Text>}
 
               <Text style={styles.label}>Mobile Number<ReqStar /></Text>
-              <TextInput
+              <FastTextInput
                 style={[styles.input, errors.phone && styles.inputError]}
                 placeholder="10-digit mobile number"
                 keyboardType="phone-pad"
                 maxLength={14}
                 value={reg.phone}
                 onChangeText={(v) => {
-                  const nextPhone = sanitizeIndianPhone(v);
-                  setErrors((prev) => ({ ...prev, phone: '' }));
-                  setReg((prev) => ({ ...prev, phone: nextPhone }));
+                  if (errors.phone) setErrors((prev) => ({ ...prev, phone: '' }));
+                  setReg((prev) => ({ ...prev, phone: v }));
+                }}
+                onBlur={() => {
+                  const cleaned = sanitizeIndianPhone(reg.phone);
+                  if (cleaned !== reg.phone) setReg((prev) => ({ ...prev, phone: cleaned }));
                 }}
               />
               {errors.phone && <Text style={styles.errorText}>{errors.phone}</Text>}
@@ -678,7 +683,7 @@ export function LoginScreen() {
               {!googleProfile && (
                 <>
                   <Text style={styles.label}>Email (Optional)</Text>
-                  <TextInput
+                  <FastTextInput
                     style={[styles.input, errors.email && styles.inputError]}
                     placeholder="e.g. owner@business.com (optional)"
                     keyboardType="email-address"
@@ -694,11 +699,11 @@ export function LoginScreen() {
               )}
 
               <Text style={styles.label}>Town / Area</Text>
-              <TextInput
+              <FastTextInput
                 style={styles.input}
                 placeholder="e.g. Marthandam"
                 value={reg.town}
-                onChangeText={(v) => setReg({ ...reg, town: v })}
+                onChangeText={(v) => setReg((prev) => ({ ...prev, town: v }))}
               />
 
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
@@ -795,7 +800,7 @@ export function LoginScreen() {
                 <>
                   <Text style={styles.label}>Password<ReqStar /></Text>
                   <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.password && styles.inputError]}>
-                    <TextInput
+                    <FastTextInput
                       style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
                       placeholder="Minimum 6 characters"
                       placeholderTextColor="#94A3B8"
@@ -804,8 +809,8 @@ export function LoginScreen() {
                       secureTextEntry={!showRegPw}
                       value={reg.password}
                       onChangeText={(v) => {
-                        setErrors({ ...errors, password: '' });
-                        setReg({ ...reg, password: v });
+                        setErrors((prev) => ({ ...prev, password: '' }));
+                        setReg((prev) => ({ ...prev, password: v }));
                       }}
                     />
                     <TouchableOpacity onPress={() => setShowRegPw((v) => !v)} style={{ padding: 6 }}>
@@ -816,7 +821,7 @@ export function LoginScreen() {
 
                   <Text style={styles.label}>Confirm Password<ReqStar /></Text>
                   <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', paddingVertical: 0, paddingRight: 8 }, errors.confirmPassword && styles.inputError]}>
-                    <TextInput
+                    <FastTextInput
                       style={{ flex: 1, paddingVertical: 11, fontSize: 14, color: '#0F172A' }}
                       placeholder="Re-enter password"
                       placeholderTextColor="#94A3B8"
@@ -825,8 +830,8 @@ export function LoginScreen() {
                       secureTextEntry={!showRegConfirmPw}
                       value={reg.confirmPassword}
                       onChangeText={(v) => {
-                        setErrors({ ...errors, confirmPassword: '' });
-                        setReg({ ...reg, confirmPassword: v });
+                        setErrors((prev) => ({ ...prev, confirmPassword: '' }));
+                        setReg((prev) => ({ ...prev, confirmPassword: v }));
                       }}
                     />
                     <TouchableOpacity onPress={() => setShowRegConfirmPw((v) => !v)} style={{ padding: 6 }}>

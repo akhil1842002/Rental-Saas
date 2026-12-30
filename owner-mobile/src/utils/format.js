@@ -1,29 +1,40 @@
 import { Linking } from 'react-native';
 
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatIndianInt(num) {
+  const sign = num < 0 ? '-' : '';
+  const s = String(Math.abs(num));
+  if (s.length <= 3) return sign + s;
+  const last3 = s.slice(-3);
+  const rest = s.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+  return `${sign}${rest},${last3}`;
+}
+
 export function formatINR(paise = 0) {
   const rupees = Math.round((Number(paise) || 0) / 100);
-  return `₹${rupees.toLocaleString('en-IN')}`;
+  if (rupees < 0) return `-₹${formatIndianInt(Math.abs(rupees))}`;
+  return `₹${formatIndianInt(rupees)}`;
 }
 
 export function formatDate(value) {
   if (!value) return '-';
-  return new Date(value).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${day} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 export function formatDateTime(value) {
   if (!value) return '-';
-  return new Date(value).toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '-';
+  const day = String(d.getDate()).padStart(2, '0');
+  const h24 = d.getHours();
+  const ampm = h24 >= 12 ? 'pm' : 'am';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${day} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}, ${String(h12).padStart(2, '0')}:${min} ${ampm}`;
 }
 
 export function sanitizeIndianPhone(val) {

@@ -21,7 +21,7 @@ import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { recordAudit } from '../utils/audit.js';
 import { createPlatformNotification, createTenantNotification } from '../utils/notifications.js';
-import { assertPlanFeature, assertPlanLimit, getSubscriptionFeatures } from '../utils/planLimits.js';
+import { assertActiveSubscription, assertPlanFeature, getSubscriptionFeatures } from '../utils/planLimits.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 import { getIstMonthKey } from '../utils/timezone.js';
 import { indianPhoneRequired } from '../utils/validators.js';
@@ -254,7 +254,7 @@ export async function teamRoutes(app) {
   });
 
   app.post('/employees', { preHandler: requirePermission('employees.manage') }, async (req, reply) => {
-    await assertPlanLimit({ businessId: req.businessId, resource: 'staff' });
+    await assertActiveSubscription(req.businessId);
     const schema = z.object({
       name: z.string().min(2),
       phone: indianPhoneRequired,
@@ -351,7 +351,7 @@ export async function teamRoutes(app) {
     }
     await assertCanManageMember(req.businessId, req, existing);
     if (body.status === 'active' && existing.status === 'inactive') {
-      await assertPlanLimit({ businessId: req.businessId, resource: 'staff' });
+      await assertActiveSubscription(req.businessId);
     }
     if (body.branchIds !== undefined) {
       await assertValidBranchIds(req.businessId, body.branchIds);

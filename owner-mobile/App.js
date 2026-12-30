@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  AppState,
   Image,
   Modal,
   ScrollView,
@@ -18,7 +19,7 @@ import { StatusBar } from 'expo-status-bar';
 import { api } from './src/api/client';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { PopupProvider } from './src/context/PopupContext';
-import { colors, shadow } from './src/theme';
+import { shadow } from './src/theme';
 import { formatDateTime } from './src/utils/format';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -30,17 +31,26 @@ import { registerForPushNotificationsAsync } from './src/utils/notifications';
 
 const Tab = createBottomTabNavigator();
 
-function MainTabs() {
-  const { user, business, can, loading, t, themeMode, themeColors, toggleTheme } = useAuth();
-  const [openBooking, setOpenBooking] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [bookingFilterReq, setBookingFilterReq] = useState(null);
+/**
+ * Isolated header controls (theme toggle + notification polling/modal) so 15s polling
+ * never triggers re-renders on MainTabs, active screens, or open booking modals.
+ */
+const HeaderControls = memo(function HeaderControls({
+  user,
+  businessId,
+  canViewDashboard,
+  refreshKey,
+  paused,
+  themeMode,
+  themeColors,
+  toggleTheme,
+}) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
 
   const loadNotifications = useCallback(async () => {
-    if (!user || !can('dashboard.view')) return;
+    if (!user || !canViewDashboard) return;
     try {
       const res = await api.get('/notifications');
       setNotifications(res.data.notifications || []);
@@ -48,15 +58,16 @@ function MainTabs() {
     } catch {
       // ignore background poll errors
     }
-  }, [user, business]);
+  }, [user, businessId, canViewDashboard]);
 
   useEffect(() => {
     if (!user) return undefined;
     registerForPushNotificationsAsync();
     loadNotifications();
+    if (paused) return undefined;
     const timer = setInterval(loadNotifications, 15000);
     return () => clearInterval(timer);
-  }, [user, refreshKey, loadNotifications]);
+  }, [user, refreshKey, paused, loadNotifications]);
 
   const markAllRead = async () => {
     await api.post('/notifications/read-all').catch(() => {});
@@ -69,6 +80,141 @@ function MainTabs() {
       loadNotifications();
     }
   };
+
+  return (
+    <>
+      <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 12, gap: 8 }}>
+        <TouchableOpacity
+          onPress={toggleTheme}
+          style={[
+            styles.topBellBtn,
+            { marginRight: 0, backgroundColor: themeMode === 'dark' ? '#1E293B' : themeColors.primaryLight },
+          ]}
+        >
+          <Ionicons
+            name={themeMode === 'dark' ? 'sunny-outline' : 'moon-outline'}
+            size={20}
+            color={themeMode === 'dark' ? '#FBBF24' : themeColors.primary}
+          />
+        </TouchableOpacity>
+        {canViewDashboard && (
+          <TouchableOpacity
+            onPress={() => {
+              loadNotifications();
+              setNotifOpen(true);
+            }}
+            style={[styles.topBellBtn, { marginRight: 0, backgroundColor: themeColors.primaryLight }]}
+          >
+            <Ionicons name="notifications-outline" size={20} color={themeColors.primary} />
+            {unreadCount > 0 && (
+              <View style={styles.topBellBadge}>
+                <Text style={styles.topBellBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+        )}
+      </View>
+
+      <Modal
+        visible={notifOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setNotifOpen(false)}
+      >
+        {notifOpen ? (
+          <View style={{ flex: 1, backgroundColor: themeColors.bg }}>
+            <View
+              style={[
+                styles.notifHeader,
+                { backgroundColor: themeColors.card, borderColor: themeColors.border },
+              ]}
+            >
+              <Text style={[styles.notifTitle, { color: themeColors.text }]}>
+                Notifications ({unreadCount})
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                {unreadCount > 0 && (
+                  <TouchableOpacity onPress={markAllRead}>
+                    <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 13 }}>
+                      Mark all read
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity onPress={() => setNotifOpen(false)}>
+                  <Ionicons name="close" size={26} color={themeColors.text} />
+                </TouchableOpacity>
+              </View>
+            </View>
+            <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+              {notifications.length === 0 ? (
+                <View
+                  style={[
+                    styles.notifCard,
+                    { backgroundColor: themeColors.card, borderColor: themeColors.border, alignItems: 'center' },
+                  ]}
+                >
+                  <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>
+                    No notifications yet.
+                  </Text>
+                </View>
+              ) : (
+                notifications.map((n) => (
+                  <TouchableOpacity
+                    key={n._id}
+                    onPress={() => markOneRead(n)}
+                    style={[
+                      styles.notifCard,
+                      shadow,
+                      {
+                        backgroundColor: n.isRead ? themeColors.card : themeColors.primaryLight,
+                        borderColor: n.isRead ? themeColors.border : themeColors.primary,
+                      },
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ color: themeColors.text, fontSize: 15, fontWeight: '800', flex: 1 }}>
+                        {n.title}
+                      </Text>
+                      {!n.isRead && (
+                        <View style={[styles.newBadge, { backgroundColor: themeColors.primary }]}>
+                          <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>NEW</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={{ color: themeColors.text, fontSize: 13, marginTop: 4 }}>{n.body}</Text>
+                    <Text style={{ color: themeColors.textMuted, fontSize: 11, marginTop: 6 }}>
+                      {formatDateTime(n.createdAt)}
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        ) : null}
+      </Modal>
+    </>
+  );
+});
+
+function MainTabs() {
+  const { user, business, can, loading, t, themeMode, themeColors, toggleTheme } = useAuth();
+  const [openBooking, setOpenBooking] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [bookingFilterReq, setBookingFilterReq] = useState(null);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setRefreshKey((k) => k + 1);
+      }
+    });
+    return () => sub.remove();
+  }, [user]);
+
+  const handleOpenNewBooking = useCallback(() => setOpenBooking(true), []);
+  const handleCloseBooking = useCallback(() => setOpenBooking(false), []);
+  const handleMutated = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   const [splashDone, setSplashDone] = useState(false);
   const logoScale = useRef(new Animated.Value(0.82)).current;
@@ -140,7 +286,8 @@ function MainTabs() {
     return <LoginScreen />;
   }
 
-  const initialTab = can('dashboard.view')
+  const canViewDashboard = can('dashboard.view');
+  const initialTab = canViewDashboard
     ? 'Home'
     : can('bookings.view')
     ? 'Bookings'
@@ -158,37 +305,16 @@ function MainTabs() {
           headerStyle: { backgroundColor: themeColors.card },
           headerTitleStyle: { fontWeight: '800', color: themeColors.text },
           headerRight: () => (
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 12, gap: 8 }}>
-              <TouchableOpacity
-                onPress={toggleTheme}
-                style={[
-                  styles.topBellBtn,
-                  { marginRight: 0, backgroundColor: themeMode === 'dark' ? '#1E293B' : themeColors.primaryLight },
-                ]}
-              >
-                <Ionicons
-                  name={themeMode === 'dark' ? 'sunny-outline' : 'moon-outline'}
-                  size={20}
-                  color={themeMode === 'dark' ? '#FBBF24' : themeColors.primary}
-                />
-              </TouchableOpacity>
-              {can('dashboard.view') && (
-                <TouchableOpacity
-                  onPress={() => {
-                    loadNotifications();
-                    setNotifOpen(true);
-                  }}
-                  style={[styles.topBellBtn, { marginRight: 0, backgroundColor: themeColors.primaryLight }]}
-                >
-                  <Ionicons name="notifications-outline" size={20} color={themeColors.primary} />
-                  {unreadCount > 0 && (
-                    <View style={styles.topBellBadge}>
-                      <Text style={styles.topBellBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
-                    </View>
-                  )}
-                </TouchableOpacity>
-              )}
-            </View>
+            <HeaderControls
+              user={user}
+              businessId={business?._id}
+              canViewDashboard={canViewDashboard}
+              refreshKey={refreshKey}
+              paused={openBooking}
+              themeMode={themeMode}
+              themeColors={themeColors}
+              toggleTheme={toggleTheme}
+            />
           ),
           tabBarActiveTintColor: ({
             Home: '#4F46E5',
@@ -219,7 +345,7 @@ function MainTabs() {
           },
         })}
       >
-        {can('dashboard.view') && (
+        {canViewDashboard && (
           <Tab.Screen
             name="Home"
             options={{
@@ -229,7 +355,7 @@ function MainTabs() {
           >
             {({ navigation }) => (
               <HomeScreen
-                onOpenNewBooking={() => setOpenBooking(true)}
+                onOpenNewBooking={handleOpenNewBooking}
                 onViewAllBookings={() => {
                   setBookingFilterReq({ status: 'all', nonce: Date.now() });
                   navigation.navigate('Bookings');
@@ -248,103 +374,40 @@ function MainTabs() {
           <Tab.Screen name="Bookings" options={{ title: t.bookings }}>
             {() => (
               <BookingsScreen
-                onOpenNewBooking={() => setOpenBooking(true)}
+                onOpenNewBooking={handleOpenNewBooking}
                 refreshKey={refreshKey}
                 filterRequest={bookingFilterReq}
-                onMutated={() => setRefreshKey((k) => k + 1)}
+                onMutated={handleMutated}
               />
             )}
           </Tab.Screen>
         )}
         {can('equipment.view') && (
           <Tab.Screen name="Equipment" options={{ title: t.equipment }}>
-            {() => <EquipmentScreen refreshKey={refreshKey} />}
+            {() => (
+              <EquipmentScreen
+                refreshKey={refreshKey}
+                onMutated={handleMutated}
+              />
+            )}
           </Tab.Screen>
         )}
-        <Tab.Screen name="More" options={{ title: t.more }} component={MoreScreen} />
+        <Tab.Screen name="More" options={{ title: t.more }}>
+          {(props) => (
+            <MoreScreen
+              {...props}
+              refreshKey={refreshKey}
+              onMutated={handleMutated}
+            />
+          )}
+        </Tab.Screen>
       </Tab.Navigator>
 
       <QuickBookingModal
         visible={openBooking}
-        onClose={() => setOpenBooking(false)}
-        onCreated={() => setRefreshKey((k) => k + 1)}
+        onClose={handleCloseBooking}
+        onCreated={handleMutated}
       />
-
-      <Modal
-        visible={notifOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setNotifOpen(false)}
-      >
-        <View style={{ flex: 1, backgroundColor: themeColors.bg }}>
-          <View
-            style={[
-              styles.notifHeader,
-              { backgroundColor: themeColors.card, borderColor: themeColors.border },
-            ]}
-          >
-            <Text style={[styles.notifTitle, { color: themeColors.text }]}>
-              Notifications ({unreadCount})
-            </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-              {unreadCount > 0 && (
-                <TouchableOpacity onPress={markAllRead}>
-                  <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 13 }}>
-                    Mark all read
-                  </Text>
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity onPress={() => setNotifOpen(false)}>
-                <Ionicons name="close" size={26} color={themeColors.text} />
-              </TouchableOpacity>
-            </View>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
-            {notifications.length === 0 ? (
-              <View
-                style={[
-                  styles.notifCard,
-                  { backgroundColor: themeColors.card, borderColor: themeColors.border, alignItems: 'center' },
-                ]}
-              >
-                <Text style={{ color: themeColors.textMuted, fontSize: 13 }}>
-                  No notifications yet.
-                </Text>
-              </View>
-            ) : (
-              notifications.map((n) => (
-                <TouchableOpacity
-                  key={n._id}
-                  onPress={() => markOneRead(n)}
-                  style={[
-                    styles.notifCard,
-                    shadow,
-                    {
-                      backgroundColor: n.isRead ? themeColors.card : themeColors.primaryLight,
-                      borderColor: n.isRead ? themeColors.border : themeColors.primary,
-                    },
-                  ]}
-                >
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ color: themeColors.text, fontSize: 15, fontWeight: '800', flex: 1 }}>
-                      {n.title}
-                    </Text>
-                    {!n.isRead && (
-                      <View style={[styles.newBadge, { backgroundColor: themeColors.primary }]}>
-                        <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>NEW</Text>
-                      </View>
-                    )}
-                  </View>
-                  <Text style={{ color: themeColors.text, fontSize: 13, marginTop: 4 }}>{n.body}</Text>
-                  <Text style={{ color: themeColors.textMuted, fontSize: 11, marginTop: 6 }}>
-                    {formatDateTime(n.createdAt)}
-                  </Text>
-                </TouchableOpacity>
-              ))
-            )}
-          </ScrollView>
-        </View>
-      </Modal>
     </>
   );
 }
@@ -406,4 +469,3 @@ export default function App() {
     </SafeAreaProvider>
   );
 }
-

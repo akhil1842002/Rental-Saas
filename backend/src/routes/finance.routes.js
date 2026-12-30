@@ -153,11 +153,10 @@ export async function financeRoutes(app) {
 
     if (body.paymentType === 'rental_refund') {
       const prevBalance = booking.pricing.balancePaise || 0;
-      const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
       booking.pricing.paidAmountPaise = Math.max(0, (booking.pricing.paidAmountPaise || 0) - body.amountPaise);
       booking.pricing.balancePaise = Math.max(
         0,
-        (booking.pricing.totalAmountPaise || 0) - booking.pricing.paidAmountPaise - depositDeducted
+        (booking.pricing.totalAmountPaise || 0) - booking.pricing.paidAmountPaise
       );
       await booking.save();
 
@@ -178,11 +177,10 @@ export async function financeRoutes(app) {
       }
     } else if (body.paymentType !== 'deposit' && body.paymentType !== 'deposit_refund') {
       const prevBalance = booking.pricing.balancePaise;
-      const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
       booking.pricing.paidAmountPaise += body.amountPaise;
       booking.pricing.balancePaise = Math.max(
         0,
-        booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise - depositDeducted
+        booking.pricing.totalAmountPaise - booking.pricing.paidAmountPaise
       );
       await booking.save();
 

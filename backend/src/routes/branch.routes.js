@@ -4,7 +4,7 @@ import { BusinessMember } from '../models/BusinessMember.js';
 import { Equipment } from '../models/Equipment.js';
 import { requireAnyPermission } from '../middleware/auth.js';
 import { assertFound } from '../utils/errors.js';
-import { assertPlanLimit } from '../utils/planLimits.js';
+import { assertActiveSubscription } from '../utils/planLimits.js';
 import { indianPhoneOptional } from '../utils/validators.js';
 
 const branchSchema = z.object({
@@ -25,7 +25,7 @@ export async function branchRoutes(app) {
   });
 
   app.post('/branches', { preHandler: requireAnyPermission(['branches.manage', 'settings.manage']) }, async (req, reply) => {
-    await assertPlanLimit({ businessId: req.businessId, resource: 'branches' });
+    await assertActiveSubscription(req.businessId);
     const { staffIds, ...branchData } = branchSchema.parse(req.body);
     const branch = await Branch.create({
       ...branchData,

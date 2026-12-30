@@ -92,6 +92,27 @@ test('assertPlanLimit marks past-due active subscription as expired and blocks w
   assert.equal(saved, true);
 });
 
+test('assertPlanLimit excludes business owner when counting staff members', async (t) => {
+  const businessId = new mongoose.Types.ObjectId();
+  mockSub(t, {
+    status: 'active',
+    renewalDate: new Date(Date.now() + 86400000),
+    entitlements: { maxEquipment: 10, maxAssets: 25, maxStaff: 1, maxBranches: 1 },
+  });
+  let receivedFilter = null;
+  t.mock.method(BusinessMember, 'countDocuments', async (filter) => {
+    receivedFilter = filter;
+    return 0;
+  });
+
+  await assert.doesNotReject(() => assertPlanLimit({ businessId, resource: 'staff', additional: 1 }));
+  assert.deepEqual(receivedFilter, {
+    businessId,
+    status: 'active',
+    isOwner: { $ne: true },
+  });
+});
+
 test('assertPlanLimit skips enforcement when no subscription document exists', async (t) => {
   mockSub(t, null);
   await assert.doesNotReject(() =>

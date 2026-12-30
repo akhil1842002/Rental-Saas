@@ -670,7 +670,7 @@ export async function teamRoutes(app) {
       Equipment.countDocuments({ businessId: req.businessId, status: 'active' }),
       EquipmentAsset.countDocuments({ businessId: req.businessId, status: { $ne: 'inactive' } }),
       Branch.countDocuments({ businessId: req.businessId, isActive: true }),
-      BusinessMember.countDocuments({ businessId: req.businessId, status: 'active' }),
+      BusinessMember.countDocuments({ businessId: req.businessId, status: 'active', isOwner: { $ne: true } }),
     ]);
     if (subDoc && subDoc.renewalDate && new Date(subDoc.renewalDate) < new Date() && !['cancelled', 'expired', 'suspended'].includes(subDoc.status)) {
       subDoc.status = 'expired';
@@ -783,7 +783,7 @@ export async function teamRoutes(app) {
       Equipment.countDocuments({ businessId: req.businessId, status: 'active' }),
       EquipmentAsset.countDocuments({ businessId: req.businessId, status: { $ne: 'inactive' } }),
       Branch.countDocuments({ businessId: req.businessId, isActive: true }),
-      BusinessMember.countDocuments({ businessId: req.businessId, status: 'active' }),
+      BusinessMember.countDocuments({ businessId: req.businessId, status: 'active', isOwner: { $ne: true } }),
     ]);
 
     const blockers = [];

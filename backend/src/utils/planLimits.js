@@ -55,7 +55,7 @@ export async function assertPlanLimit({ businessId, resource, additional = 1 }) 
     max = sub?.entitlements?.maxAssets ?? sub?.planId?.limits?.maxAssets ?? Infinity;
     label = 'serialized units';
   } else if (resource === 'staff') {
-    count = await BusinessMember.countDocuments({ businessId, status: 'active' });
+    count = await BusinessMember.countDocuments({ businessId, status: 'active', isOwner: { $ne: true } });
     max = limits.maxStaff ?? Infinity;
     label = 'staff members';
   } else if (resource === 'branches') {

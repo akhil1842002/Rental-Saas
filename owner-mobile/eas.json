@@ -11,7 +11,7 @@
     "preview": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://rental-saas-xh6h.onrender.com/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://rentflow-api.duckdns.org/api/v1"
       },
       "android": {
         "buildType": "apk"
@@ -20,7 +20,7 @@
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://rental-saas-xh6h.onrender.com/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://rentflow-api.duckdns.org/api/v1"
       }
     }
   }

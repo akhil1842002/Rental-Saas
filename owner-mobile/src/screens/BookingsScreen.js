@@ -313,6 +313,26 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     return { ok: true, value: n };
   };
 
+  const getBookedItemHoursMap = (items) => {
+    const next = {};
+    (items || []).forEach((it, idx) => {
+      if (it.rentalUnit === 'hour') {
+        next[getReturnItemKey(it, idx)] = String(it.duration || 1);
+      }
+    });
+    return next;
+  };
+
+  const applyAllItemHours = (items, val) => {
+    const next = {};
+    (items || []).forEach((it, idx) => {
+      if (it.rentalUnit === 'hour') {
+        next[getReturnItemKey(it, idx)] = val;
+      }
+    });
+    return next;
+  };
+
   const openReturnModal = (b) => {
     const initQty = {};
     (b.items || []).forEach((it, idx) => {
@@ -326,6 +346,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
     const hadStartMeter =
       b.dispatchInfo?.startMeterReading !== undefined && b.dispatchInfo?.startMeterReading !== null;
     setReturnQtyMap(initQty);
+    setItemHoursMap(getBookedItemHoursMap(b.items));
     setReturnForm({
       endMeter: '',
       condition: 'good',
@@ -346,6 +367,9 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
 
   const [returnTarget, setReturnTarget] = useState(null);
   const [returnQtyMap, setReturnQtyMap] = useState({});
+  const [itemHoursMap, setItemHoursMap] = useState({});
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelForm, setCancelForm] = useState({ refundDeposit: true, refundAdvance: false, refundMethod: 'cash' });
   const [submitting, setSubmitting] = useState(false);
   const [invoicePreviewBk, setInvoicePreviewBk] = useState(null);
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -756,6 +780,8 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         setDetailData(null);
         setDispatchTarget(null);
         setReturnTarget(null);
+        setItemHoursMap({});
+        setCancelTarget(null);
         setPayTarget(null);
         setEditBookingTarget(null);
         setInvoicePreviewBk(null);
@@ -837,10 +863,34 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       showAlert({ title: 'Invalid Reading', message: 'Enter a valid non-negative ending meter reading.', type: 'error' });
       return;
     }
-    const hasHourly = (returnTarget?.items || []).some((it) => it.rentalUnit === 'hour');
+    const hourlyEntries = (returnTarget?.items || [])
+      .map((it, idx) => ({ it, idx, key: getReturnItemKey(it, idx) }))
+      .filter((e) => e.it.rentalUnit === 'hour');
+    const hasHourly = hourlyEntries.length > 0;
+    const isMultiHourly = hourlyEntries.length >= 2;
     const rawFinalHrs = String(returnForm.finalHours ?? '').trim();
     const parsedFinalHrs = Number(rawFinalHrs);
-    if (hasHourly && rawFinalHrs !== '' && (!/^\d+(\.\d+)?$/.test(rawFinalHrs) || !Number.isFinite(parsedFinalHrs) || parsedFinalHrs <= 0)) {
+    let itemHoursPayload = null;
+    if (isMultiHourly) {
+      itemHoursPayload = [];
+      for (const { it, key } of hourlyEntries) {
+        const rawH = String(itemHoursMap[key] ?? it.duration ?? '').trim();
+        const numH = Number(rawH);
+        if (!rawH || !/^\d+(\.\d+)?$/.test(rawH) || !Number.isFinite(numH) || numH <= 0) {
+          showAlert({
+            title: 'Invalid Hours',
+            message: `Enter a valid positive number of hours for ${it.equipmentName || 'item'}.`,
+            type: 'error',
+          });
+          return;
+        }
+        itemHoursPayload.push({
+          equipmentId: String(it.equipmentId?._id || it.equipmentId),
+          assetId: it.assetId ? String(it.assetId?._id || it.assetId) : null,
+          hours: numH,
+        });
+      }
+    } else if (hasHourly && rawFinalHrs !== '' && (!/^\d+(\.\d+)?$/.test(rawFinalHrs) || !Number.isFinite(parsedFinalHrs) || parsedFinalHrs <= 0)) {
       showAlert({ title: 'Invalid Hours', message: 'Enter a valid positive number of billable hours.', type: 'error' });
       return;
     }
@@ -865,9 +915,11 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
       const returnDt = buildDateWithTime(parseYMD(returnForm.endDateStr), returnForm.endTimeStr);
       const res = await api.post(`/bookings/${returnTarget._id}/return`, {
         returnedAt: returnDt.toISOString(),
-        ...(hasHourly && rawFinalHrs !== '' && Number.isFinite(parsedFinalHrs) && parsedFinalHrs > 0
-          ? { finalHours: parsedFinalHrs }
-          : {}),
+        ...(isMultiHourly && itemHoursPayload
+          ? { itemHours: itemHoursPayload }
+          : hasHourly && rawFinalHrs !== '' && Number.isFinite(parsedFinalHrs) && parsedFinalHrs > 0
+            ? { finalHours: parsedFinalHrs }
+            : {}),
         endMeterReading: endMeterRes.value,
         condition: returnForm.condition,
         damageChargePaise: Math.round(damageRes.value * 100),
@@ -937,6 +989,17 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
   };
 
   const cancelBooking = (b) => {
+    const depositPaise = b?.pricing?.securityDepositPaise || 0;
+    const paidPaise = b?.pricing?.paidAmountPaise || 0;
+    if (depositPaise > 0 || paidPaise > 0) {
+      setCancelForm({
+        refundDeposit: depositPaise > 0,
+        refundAdvance: false,
+        refundMethod: 'cash',
+      });
+      setCancelTarget(b);
+      return;
+    }
     showConfirm({
       title: 'Cancel Booking',
       message: `Cancel ${b.bookingNumber} (${b.customerName})? Reserved stock and unpaid balance will be released.`,
@@ -952,6 +1015,31 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
         }
       },
     });
+  };
+
+  const submitCancelBooking = async () => {
+    if (!cancelTarget || submitting) return;
+    const depositPaise = cancelTarget?.pricing?.securityDepositPaise || 0;
+    const paidPaise = cancelTarget?.pricing?.paidAmountPaise || 0;
+    setSubmitting(true);
+    try {
+      await api.post(`/bookings/${cancelTarget._id}/cancel`, {
+        refundDeposit: depositPaise > 0 ? Boolean(cancelForm.refundDeposit) : false,
+        refundAdvance: paidPaise > 0 ? Boolean(cancelForm.refundAdvance) : false,
+        refundMethod: cancelForm.refundMethod,
+      });
+      const cancelledId = cancelTarget._id;
+      setCancelTarget(null);
+      if (detailData?.booking?._id === cancelledId) {
+        openBookingDetail({ _id: cancelledId });
+      }
+      onMutated?.();
+      load();
+    } catch (err) {
+      showAlert({ title: 'Cancel Failed', message: err.response?.data?.error || 'Could not cancel booking', type: 'error' });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const [filterModalOpen, setFilterModalOpen] = useState(false);
@@ -1311,7 +1399,7 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                     Bal {formatINR(b.pricing?.balancePaise)}
                   </Text>
                   {b.status !== 'quotation' && b.status !== 'cancelled' && (isOwner || can('reports.view')) && (() => {
-                    const netPaise = b.netProfitPaise ?? ((b.pricing?.paidAmountPaise || 0) - (b.bookingExpensePaise || 0));
+                    const netPaise = b.netProfitPaise ?? (((b.pricing?.paidAmountPaise || 0) + (b.returnInfo?.depositDeductedPaise || 0)) - (b.bookingExpensePaise || 0));
                     return (
                       <Text style={{ fontSize: fs(11), fontWeight: '800', color: netPaise >= 0 ? themeColors.success : themeColors.danger, marginTop: 2 }}>
                         Net Profit: {formatINR(netPaise)}
@@ -1558,14 +1646,18 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 onPress={() => {
                   const nowD = toYMD(new Date());
                   const nowT = formatTime12(new Date());
+                  const nextEst = computeReturnAutoHours(returnTarget, nowD, nowT, returnForm.endMeter);
                   setReturnForm((p) => ({
                     ...p,
                     endDateStr: nowD,
                     endTimeStr: nowT,
-                    ...(p.billingMode === 'estimated'
-                      ? { finalHours: computeReturnAutoHours(returnTarget, nowD, nowT, p.endMeter) || p.finalHours }
+                    ...(p.billingMode === 'estimated' && nextEst
+                      ? { finalHours: nextEst }
                       : {}),
                   }));
+                  if (returnForm.billingMode === 'estimated' && nextEst) {
+                    setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
+                  }
                 }}
               >
                 <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '700' }}>Set Now</Text>
@@ -1577,31 +1669,41 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               timeValue={time12To24(returnForm.endTimeStr)}
               onTimeChange={(nextTime24, nextDate) => {
                 const nextT12 = formatTime12(buildDateWithTime(new Date(), nextTime24));
-                setReturnForm((p) => {
-                  const dStr = nextDate || p.endDateStr;
-                  return {
-                    ...p,
-                    endDateStr: dStr,
-                    endTimeStr: nextT12,
-                    ...(p.billingMode === 'estimated'
-                      ? { finalHours: computeReturnAutoHours(returnTarget, dStr, nextT12, p.endMeter) || p.finalHours }
-                      : {}),
-                  };
-                });
+                const dStr = nextDate || returnForm.endDateStr;
+                const nextEst = computeReturnAutoHours(returnTarget, dStr, nextT12, returnForm.endMeter);
+                setReturnForm((p) => ({
+                  ...p,
+                  endDateStr: dStr,
+                  endTimeStr: nextT12,
+                  ...(p.billingMode === 'estimated' && nextEst
+                    ? { finalHours: nextEst }
+                    : {}),
+                }));
+                if (returnForm.billingMode === 'estimated' && nextEst) {
+                  setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
+                }
               }}
-              onChange={(v) =>
+              onChange={(v) => {
+                const nextEst = computeReturnAutoHours(returnTarget, v, returnForm.endTimeStr, returnForm.endMeter);
                 setReturnForm((p) => ({
                   ...p,
                   endDateStr: v,
-                  ...(p.billingMode === 'estimated'
-                    ? { finalHours: computeReturnAutoHours(returnTarget, v, p.endTimeStr, p.endMeter) || p.finalHours }
+                  ...(p.billingMode === 'estimated' && nextEst
+                    ? { finalHours: nextEst }
                     : {}),
-                }))
-              }
+                }));
+                if (returnForm.billingMode === 'estimated' && nextEst) {
+                  setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
+                }
+              }}
               themeColors={themeColors}
             />
             {(returnTarget?.items || []).some((it) => it.rentalUnit === 'hour') && (() => {
-              const hourlyItems = (returnTarget?.items || []).filter((it) => it.rentalUnit === 'hour');
+              const hourlyEntries = (returnTarget?.items || [])
+                .map((it, idx) => ({ it, idx, key: getReturnItemKey(it, idx) }))
+                .filter((e) => e.it.rentalUnit === 'hour');
+              const hourlyItems = hourlyEntries.map((e) => e.it);
+              const isMultiHourly = hourlyEntries.length >= 2;
               const bookedHrs = hourlyItems[0]?.duration ? String(hourlyItems[0].duration) : '1';
               const bookedPaise = hourlyItems.reduce(
                 (acc, it) => acc + (it.lineTotalPaise || Math.round((it.unitRatePaise || 0) * (it.duration || 1) * (it.quantity || 1))),
@@ -1612,12 +1714,17 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                 (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(estHrs || 0) * (it.quantity || 1)),
                 0
               );
-              const finalPaise = Number(returnForm.finalHours) > 0
-                ? hourlyItems.reduce(
-                  (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(returnForm.finalHours) * (it.quantity || 1)),
-                  0
-                )
-                : bookedPaise;
+              const finalPaise = isMultiHourly
+                ? hourlyEntries.reduce((acc, { it, key }) => {
+                    const h = Number(itemHoursMap[key] ?? it.duration ?? 0);
+                    return acc + (Number.isFinite(h) && h > 0 ? Math.round((it.unitRatePaise || 0) * h * (it.quantity || 1)) : 0);
+                  }, 0)
+                : Number(returnForm.finalHours) > 0
+                  ? hourlyItems.reduce(
+                      (acc, it) => acc + Math.round((it.unitRatePaise || 0) * Number(returnForm.finalHours) * (it.quantity || 1)),
+                      0
+                    )
+                  : bookedPaise;
               return (
                 <View style={{ backgroundColor: themeColors.primaryLight, padding: 12, borderRadius: 12, marginBottom: 12 }}>
                   <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '800', marginBottom: 4 }}>
@@ -1630,9 +1737,10 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   )}
                   <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
                     <TouchableOpacity
-                      onPress={() =>
-                        setReturnForm((p) => ({ ...p, billingMode: 'booked', finalHours: bookedHrs }))
-                      }
+                      onPress={() => {
+                        setReturnForm((p) => ({ ...p, billingMode: 'booked', finalHours: bookedHrs }));
+                        if (isMultiHourly) setItemHoursMap(getBookedItemHoursMap(returnTarget?.items));
+                      }}
                       style={{
                         flex: 1,
                         padding: 10,
@@ -1647,14 +1755,15 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                         {formatINR(bookedPaise)}
                       </Text>
                       <Text style={{ fontSize: 11, color: themeColors.primary, fontWeight: '600' }}>
-                        {bookedHrs} hrs
+                        {isMultiHourly ? 'Per item booked' : `${bookedHrs} hrs`}
                       </Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      onPress={() =>
-                        setReturnForm((p) => ({ ...p, billingMode: 'estimated', finalHours: estHrs }))
-                      }
+                      onPress={() => {
+                        setReturnForm((p) => ({ ...p, billingMode: 'estimated', finalHours: estHrs }));
+                        if (isMultiHourly) setItemHoursMap(applyAllItemHours(returnTarget?.items, estHrs));
+                      }}
                       style={{
                         flex: 1,
                         padding: 10,
@@ -1673,15 +1782,84 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                       </Text>
                     </TouchableOpacity>
                   </View>
-                  <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>
-                    Final Billable Hours (editable)
-                  </Text>
-                  <TextInput
-                    style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.primary, color: themeColors.text, marginBottom: 4 }]}
-                    keyboardType="decimal-pad"
-                    value={returnForm.finalHours}
-                    onChangeText={(v) => setReturnForm((p) => ({ ...p, billingMode: 'custom', finalHours: v }))}
-                  />
+                  {isMultiHourly ? (
+                    <View style={{ marginBottom: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 6 }]}>
+                        Final Hours per Item (editable)
+                      </Text>
+                      {hourlyEntries.map(({ it, key }) => {
+                        const rawVal = itemHoursMap[key] ?? String(it.duration || 1);
+                        const hNum = Number(rawVal);
+                        const linePaise = Number.isFinite(hNum) && hNum > 0
+                          ? Math.round((it.unitRatePaise || 0) * hNum * (it.quantity || 1))
+                          : 0;
+                        return (
+                          <View
+                            key={key}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 10,
+                              paddingVertical: 8,
+                              paddingHorizontal: 10,
+                              borderRadius: 10,
+                              backgroundColor: themeColors.card,
+                              borderWidth: 1,
+                              borderColor: themeColors.border,
+                              marginBottom: 8,
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.text }}>
+                                {it.equipmentName}{it.assetCode ? ` (${it.assetCode})` : ''}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: themeColors.textMuted, marginTop: 2 }}>
+                                {formatINR(it.unitRatePaise || 0)}/hr{(it.quantity || 1) > 1 ? ` × ${it.quantity}` : ''} • {formatINR(linePaise)}
+                              </Text>
+                            </View>
+                            <View style={{ width: 84 }}>
+                              <TextInput
+                                style={[
+                                  styles.input,
+                                  {
+                                    marginBottom: 0,
+                                    textAlign: 'center',
+                                    paddingVertical: 8,
+                                    paddingHorizontal: 8,
+                                    backgroundColor: themeColors.bg,
+                                    borderColor: themeColors.primary,
+                                    color: themeColors.text,
+                                  },
+                                ]}
+                                keyboardType="decimal-pad"
+                                value={String(rawVal)}
+                                onChangeText={(v) => {
+                                  setReturnForm((p) => ({ ...p, billingMode: 'custom' }));
+                                  setItemHoursMap((prev) => ({ ...prev, [key]: v }));
+                                }}
+                              />
+                              <Text style={{ fontSize: 10, textAlign: 'center', color: themeColors.textMuted, marginTop: 2 }}>
+                                hrs
+                              </Text>
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  ) : (
+                    <>
+                      <Text style={[styles.fieldLabel, { color: themeColors.textMuted }]}>
+                        Final Billable Hours (editable)
+                      </Text>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: themeColors.card, borderColor: themeColors.primary, color: themeColors.text, marginBottom: 4 }]}
+                        keyboardType="decimal-pad"
+                        value={returnForm.finalHours}
+                        onChangeText={(v) => setReturnForm((p) => ({ ...p, billingMode: 'custom', finalHours: v }))}
+                      />
+                    </>
+                  )}
                   <Text style={{ color: themeColors.primary, fontSize: 12, fontWeight: '800' }}>
                     Selected Hourly Charge: {formatINR(finalPaise)}
                   </Text>
@@ -1729,15 +1907,19 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
                   keyboardType="numeric"
                   placeholder="e.g. 1428"
                   value={returnForm.endMeter}
-                  onChangeText={(v) =>
+                  onChangeText={(v) => {
+                    const nextEst = computeReturnAutoHours(returnTarget, returnForm.endDateStr, returnForm.endTimeStr, v);
                     setReturnForm((p) => ({
                       ...p,
                       endMeter: v,
-                      ...(p.billingMode === 'estimated'
-                        ? { finalHours: computeReturnAutoHours(returnTarget, p.endDateStr, p.endTimeStr, v) || p.finalHours }
+                      ...(p.billingMode === 'estimated' && nextEst
+                        ? { finalHours: nextEst }
                         : {}),
-                    }))
-                  }
+                    }));
+                    if (returnForm.billingMode === 'estimated' && nextEst) {
+                      setItemHoursMap(applyAllItemHours(returnTarget?.items, nextEst));
+                    }
+                  }}
                 />
               </>
             )}
@@ -3594,6 +3776,221 @@ export function BookingsScreen({ onOpenNewBooking, refreshKey, filterRequest, on
               )}
             </TouchableOpacity>
           </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Cancel Booking Refund Modal */}
+      <Modal
+        visible={!!cancelTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCancelTarget(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 20,
+          }}
+        >
+          <View
+            style={[
+              shadow,
+              {
+                width: '100%',
+                maxWidth: 420,
+                backgroundColor: themeColors.card,
+                borderColor: themeColors.border,
+                borderWidth: 1,
+                borderRadius: 20,
+                padding: 20,
+              },
+            ]}
+          >
+            {(() => {
+              const depositPaise = cancelTarget?.pricing?.securityDepositPaise || 0;
+              const paidPaise = cancelTarget?.pricing?.paidAmountPaise || 0;
+              const willRefundDep = depositPaise > 0 && cancelForm.refundDeposit;
+              const willRefundAdv = paidPaise > 0 && cancelForm.refundAdvance;
+              const totalRefundPaise = (willRefundDep ? depositPaise : 0) + (willRefundAdv ? paidPaise : 0);
+              return (
+                <>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <Text style={{ fontSize: fs(17), fontWeight: '800', color: themeColors.text }}>
+                      Cancel {cancelTarget?.bookingNumber}
+                    </Text>
+                    <TouchableOpacity onPress={() => setCancelTarget(null)}>
+                      <Ionicons name="close" size={24} color={themeColors.textMuted} />
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={{ fontSize: fs(13), color: themeColors.textMuted, marginBottom: 14 }}>
+                    {cancelTarget?.customerName} • Reserved stock and unpaid balance will be released.
+                  </Text>
+
+                  {depositPaise > 0 && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: 12,
+                        borderRadius: 12,
+                        backgroundColor: themeColors.bg,
+                        borderWidth: 1,
+                        borderColor: themeColors.border,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <View style={{ flex: 1, paddingRight: 10 }}>
+                        <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
+                          Refund Security Deposit
+                        </Text>
+                        <Text style={{ fontSize: fs(12), color: themeColors.textMuted, marginTop: 2 }}>
+                          Held: {formatINR(depositPaise)}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={Boolean(cancelForm.refundDeposit)}
+                        onValueChange={(v) => setCancelForm((p) => ({ ...p, refundDeposit: v }))}
+                        trackColor={{ false: themeColors.border, true: themeColors.primary }}
+                        thumbColor="#fff"
+                      />
+                    </View>
+                  )}
+
+                  {paidPaise > 0 && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: 12,
+                        borderRadius: 12,
+                        backgroundColor: themeColors.bg,
+                        borderWidth: 1,
+                        borderColor: themeColors.border,
+                        marginBottom: 12,
+                      }}
+                    >
+                      <View style={{ flex: 1, paddingRight: 10 }}>
+                        <Text style={{ fontSize: fs(14), fontWeight: '700', color: themeColors.text }}>
+                          Refund Advance/Rental Paid
+                        </Text>
+                        <Text style={{ fontSize: fs(12), color: themeColors.textMuted, marginTop: 2 }}>
+                          Paid: {formatINR(paidPaise)}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={Boolean(cancelForm.refundAdvance)}
+                        onValueChange={(v) => setCancelForm((p) => ({ ...p, refundAdvance: v }))}
+                        trackColor={{ false: themeColors.border, true: themeColors.primary }}
+                        thumbColor="#fff"
+                      />
+                    </View>
+                  )}
+
+                  {(willRefundDep || willRefundAdv) && (
+                    <View style={{ marginBottom: 14 }}>
+                      <Text style={[styles.fieldLabel, { color: themeColors.textMuted, marginBottom: 6 }]}>
+                        Refund Method
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        {[
+                          { key: 'cash', label: 'Cash' },
+                          { key: 'upi', label: 'UPI' },
+                          { key: 'bank_transfer', label: 'Bank Transfer' },
+                        ].map((m) => {
+                          const active = cancelForm.refundMethod === m.key;
+                          return (
+                            <TouchableOpacity
+                              key={m.key}
+                              onPress={() => setCancelForm((p) => ({ ...p, refundMethod: m.key }))}
+                              style={{
+                                flex: 1,
+                                paddingVertical: 10,
+                                borderRadius: 10,
+                                alignItems: 'center',
+                                borderWidth: 1.5,
+                                backgroundColor: active ? themeColors.primary : themeColors.bg,
+                                borderColor: active ? themeColors.primary : themeColors.border,
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: '700',
+                                  color: active ? '#fff' : themeColors.text,
+                                }}
+                              >
+                                {m.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: 12,
+                      borderRadius: 12,
+                      backgroundColor: totalRefundPaise > 0 ? themeColors.primaryLight : themeColors.bg,
+                      marginBottom: 16,
+                    }}
+                  >
+                    <Text style={{ fontSize: fs(13), fontWeight: '700', color: themeColors.text }}>
+                      Total Refund
+                    </Text>
+                    <Text style={{ fontSize: fs(15), fontWeight: '800', color: totalRefundPaise > 0 ? themeColors.primary : themeColors.textMuted }}>
+                      {formatINR(totalRefundPaise)}
+                    </Text>
+                  </View>
+
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <TouchableOpacity
+                      disabled={submitting}
+                      onPress={() => setCancelTarget(null)}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 13,
+                        borderRadius: 12,
+                        alignItems: 'center',
+                        backgroundColor: themeColors.bg,
+                        borderWidth: 1,
+                        borderColor: themeColors.border,
+                      }}
+                    >
+                      <Text style={{ fontWeight: '700', color: themeColors.text }}>Keep Booking</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={submitting}
+                      onPress={submitCancelBooking}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 13,
+                        borderRadius: 12,
+                        alignItems: 'center',
+                        backgroundColor: themeColors.danger,
+                        opacity: submitting ? 0.6 : 1,
+                      }}
+                    >
+                      {submitting ? (
+                        <ActivityIndicator size="small" color="#fff" />
+                      ) : (
+                        <Text style={{ fontWeight: '800', color: '#fff' }}>Cancel Booking</Text>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                </>
+              );
+            })()}
+          </View>
         </View>
       </Modal>
     </View>

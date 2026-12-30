@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { api } from '../api/client';
+import { api, setSessionExpiredHandler } from '../api/client';
 import { darkColors, lightColors } from '../theme';
 
 const AuthContext = createContext(null);
@@ -312,6 +312,7 @@ const FONT_SCALES = {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [business, setBusiness] = useState(null);
+  const [planFeatures, setPlanFeatures] = useState(null);
   const [loading, setLoading] = useState(true);
   const [lang, setLang] = useState('en');
   const [themeMode, setThemeMode] = useState('light');
@@ -329,6 +330,31 @@ export function AuthProvider({ children }) {
     if (Array.isArray(perm)) return perm.some((p) => permissions.includes(p));
     return permissions.includes(perm);
   };
+
+  const hasFeature = (featureKey) => {
+    if (!planFeatures) return true;
+    return Boolean(planFeatures[featureKey]);
+  };
+
+  const refreshPlanFeatures = async () => {
+    try {
+      const subRes = await api.get('/subscriptions/current');
+      const feats = subRes?.data?.features || null;
+      setPlanFeatures(feats);
+      return feats;
+    } catch {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      setUser(null);
+      setBusiness(null);
+      setPlanFeatures(null);
+    });
+    return () => setSessionExpiredHandler(null);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -351,35 +377,33 @@ export function AuthProvider({ children }) {
           setBusiness(list[0]);
         }
         setUser(res.data.user);
+        refreshPlanFeatures();
       } catch {
-        await AsyncStorage.multiRemove(['owner_token', 'owner_business_id']);
+        await AsyncStorage.multiRemove(['owner_token', 'owner_refresh_token', 'owner_business_id']);
       } finally {
         setLoading(false);
       }
     })();
   }, []);
 
-  const login = async (phoneOrEmail, password) => {
-    const res = await api.post('/auth/login', { phoneOrEmail, password });
-    await AsyncStorage.setItem('owner_token', res.data.accessToken);
-    const list = res.data.businesses || [];
-    if (list[0]) {
-      await AsyncStorage.setItem('owner_business_id', list[0]._id);
-      setBusiness(list[0]);
+  const persistSessionTokens = async (data) => {
+    const pairs = [['owner_token', data.accessToken]];
+    if (data.refreshToken) {
+      pairs.push(['owner_refresh_token', data.refreshToken]);
     }
-    setUser(res.data.user);
-    return res.data;
+    await AsyncStorage.multiSet(pairs);
   };
 
-  const loginWithOtp = async (phone, otp) => {
-    const res = await api.post('/auth/otp/verify', { phone, otp });
-    await AsyncStorage.setItem('owner_token', res.data.accessToken);
+  const login = async (phoneOrEmail, password) => {
+    const res = await api.post('/auth/login', { phoneOrEmail, password });
+    await persistSessionTokens(res.data);
     const list = res.data.businesses || [];
     if (list[0]) {
       await AsyncStorage.setItem('owner_business_id', list[0]._id);
       setBusiness(list[0]);
     }
     setUser(res.data.user);
+    refreshPlanFeatures();
     return res.data;
   };
 
@@ -391,29 +415,31 @@ export function AuthProvider({ children }) {
         googleProfile: res.data.googleProfile || { name: '', email: '' },
       };
     }
-    await AsyncStorage.setItem('owner_token', res.data.accessToken);
+    await persistSessionTokens(res.data);
     const list = res.data.businesses || [];
     if (list[0]) {
       await AsyncStorage.setItem('owner_business_id', list[0]._id);
       setBusiness(list[0]);
     }
     setUser(res.data.user);
+    refreshPlanFeatures();
     return { needsBusiness: false, ...res.data };
   };
 
   const register = async (payload) => {
     const res = await api.post('/auth/register', payload);
-    await AsyncStorage.setItem('owner_token', res.data.accessToken);
+    await persistSessionTokens(res.data);
     if (res.data.business) {
       await AsyncStorage.setItem('owner_business_id', res.data.business._id);
       setBusiness(res.data.business);
     }
     setUser(res.data.user);
+    refreshPlanFeatures();
     return res.data;
   };
 
   const logout = async () => {
-    await AsyncStorage.multiRemove(['owner_token', 'owner_business_id']);
+    await AsyncStorage.multiRemove(['owner_token', 'owner_refresh_token', 'owner_business_id']);
     try {
       const { GoogleSignin } = require('@react-native-google-signin/google-signin');
       await GoogleSignin.signOut().catch(() => {});
@@ -422,6 +448,7 @@ export function AuthProvider({ children }) {
     }
     setUser(null);
     setBusiness(null);
+    setPlanFeatures(null);
   };
 
   const toggleLanguage = async () => {
@@ -470,6 +497,10 @@ export function AuthProvider({ children }) {
         setUser,
         business,
         setBusiness,
+        planFeatures,
+        setPlanFeatures,
+        hasFeature,
+        refreshPlanFeatures,
         isOwner,
         permissions,
         can,
@@ -484,7 +515,6 @@ export function AuthProvider({ children }) {
         setFontPreset,
         login,
         loginWithGoogle,
-        loginWithOtp,
         register,
         logout,
         toggleLanguage,

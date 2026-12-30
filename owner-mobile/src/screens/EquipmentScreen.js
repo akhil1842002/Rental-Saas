@@ -63,7 +63,7 @@ const ALL_RATE_ATTR_KEYS = [
 ];
 
 export function EquipmentScreen({ refreshKey }) {
-  const { themeColors, fs, t, can } = useAuth();
+  const { themeColors, fs, t, can, hasFeature } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const [items, setItems] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -78,8 +78,12 @@ export function EquipmentScreen({ refreshKey }) {
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [openAdd, setOpenAdd] = useState(false);
   const [openBulk, setOpenBulk] = useState(false);
+  const [bulkCatSlug, setBulkCatSlug] = useState('');
   const [bulkCsvText, setBulkCsvText] = useState('');
   const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkError, setBulkError] = useState('');
+  const [bulkResult, setBulkResult] = useState(null);
   const [bulkCatPickerOpen, setBulkCatPickerOpen] = useState(false);
   const [catPickerOpen, setCatPickerOpen] = useState(false);
   const [catSearch, setCatSearch] = useState('');
@@ -177,6 +181,7 @@ export function EquipmentScreen({ refreshKey }) {
     useCallback(() => {
       return () => {
         setOpenAdd(false);
+        setOpenBulk(false);
         setEditTarget(null);
         setDetailTarget(null);
         setReturnToAddAfterEdit(false);
@@ -1105,7 +1110,7 @@ export function EquipmentScreen({ refreshKey }) {
   };
 
   const handleDownloadSample = async () => {
-    const slug = categorySlug || categories[0]?.slug;
+    const slug = bulkCatSlug || categorySlug || categories[0]?.slug;
     if (!slug) return;
     try {
       if (Platform.OS === 'web') {
@@ -1123,7 +1128,9 @@ export function EquipmentScreen({ refreshKey }) {
         await Linking.openURL(url);
       }
     } catch (err) {
-      showAlert({ title: 'Download Error', message: err.response?.data?.error || 'Could not download sample CSV', type: 'error' });
+      const msg = err.response?.data?.error || 'Could not download sample CSV';
+      setBulkError(msg);
+      showAlert({ title: 'Download Error', message: msg, type: 'error' });
     }
   };
 
@@ -1143,37 +1150,49 @@ export function EquipmentScreen({ refreshKey }) {
       }
       setBulkFileName(asset.name || 'selected.csv');
       setBulkCsvText(content);
+      setBulkError('');
+      setBulkResult(null);
     } catch (err) {
-      showAlert({ title: 'File Error', message: err.message || 'Could not read selected CSV file', type: 'error' });
+      const msg = err.message || 'Could not read selected CSV file';
+      setBulkError(msg);
+      showAlert({ title: 'File Error', message: msg, type: 'error' });
     }
   };
 
   const handleBulkImport = async () => {
-    const slug = categorySlug || categories[0]?.slug;
-    if (!slug || !bulkCsvText.trim()) {
-      showAlert({ title: 'CSV Required', message: 'Please select a category and paste CSV data', type: 'error' });
+    if (bulkImporting) return;
+    const slug = bulkCatSlug || categorySlug || categories[0]?.slug;
+    if (!slug) {
+      setBulkError('Please select a category.');
       return;
     }
+    if (!bulkCsvText.trim()) {
+      setBulkError('Please pick a CSV file or paste CSV data.');
+      return;
+    }
+    setBulkImporting(true);
+    setBulkError('');
+    setBulkResult(null);
     try {
       const res = await api.post('/equipment/bulk-import', {
         categorySlug: slug,
         csvText: bulkCsvText,
       });
-      const { importedCount, failedCount, errors: rowErrs } = res.data;
-      const errPreview = (rowErrs || []).slice(0, 3).map((e) => `Row ${e.row}: ${e.message}`).join('\n');
-      showAlert({
-        title: 'Bulk Import Complete',
-        message: `Imported ${importedCount} item(s)${failedCount ? `, ${failedCount} failed` : ''}.${errPreview ? `\n\n${errPreview}` : ''}`,
-        type: importedCount > 0 ? 'success' : 'error',
-      });
-      if (importedCount > 0) {
-        setBulkCsvText('');
-        setBulkFileName('');
-        setOpenBulk(false);
+      const createdCount = res.data?.createdCount ?? res.data?.importedCount ?? 0;
+      const failedCount = res.data?.failedCount ?? 0;
+      const rowErrs = Array.isArray(res.data?.errors) ? res.data.errors : [];
+      setBulkResult({ createdCount, failedCount, errors: rowErrs });
+      if (createdCount > 0) {
         load();
+        if (failedCount === 0) {
+          setBulkCsvText('');
+          setBulkFileName('');
+        }
       }
     } catch (err) {
-      showAlert({ title: 'Import Failed', message: err.response?.data?.error || 'Could not import equipment', type: 'error' });
+      setBulkError(err.response?.data?.error || 'Could not import equipment');
+    } finally {
+      setBulkImporting(false);
     }
   };
 
@@ -1214,9 +1233,9 @@ export function EquipmentScreen({ refreshKey }) {
 
   return (
     <View style={[styles.container, { backgroundColor: themeColors.bg }]}>
-      <View style={styles.headerRow}>
-        <Text style={[styles.heading, { color: themeColors.text }]}>Equipment & Assets</Text>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
+      <View style={[styles.headerRow, { flexWrap: 'wrap', gap: 8 }]}>
+        <Text style={[styles.heading, { color: themeColors.text, flexShrink: 1 }]}>Equipment & Assets</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
           {items.length > 0 && can('equipment.archive') && (
             <TouchableOpacity
               style={[
@@ -1225,6 +1244,7 @@ export function EquipmentScreen({ refreshKey }) {
                   backgroundColor: selectMode ? themeColors.dangerLight : themeColors.card,
                   borderWidth: 1,
                   borderColor: selectMode ? colors.danger : themeColors.border,
+                  paddingHorizontal: 10,
                 },
               ]}
               onPress={() => {
@@ -1234,24 +1254,68 @@ export function EquipmentScreen({ refreshKey }) {
             >
               <Ionicons
                 name={selectMode ? 'close' : 'checkbox-outline'}
-                size={17}
+                size={16}
                 color={selectMode ? colors.danger : themeColors.text}
               />
-              <Text style={[styles.addBtnText, { color: selectMode ? colors.danger : themeColors.text }]}>
+              <Text style={[styles.addBtnText, { color: selectMode ? colors.danger : themeColors.text, fontSize: 12 }]}>
                 {selectMode ? 'Cancel' : 'Select'}
               </Text>
             </TouchableOpacity>
           )}
           {can('equipment.create') && (
             <TouchableOpacity
-              style={[styles.addBtn, { backgroundColor: themeColors.primary }]}
+              style={[
+                styles.addBtn,
+                {
+                  backgroundColor: themeColors.card,
+                  borderWidth: 1,
+                  borderColor: hasFeature('bulkImport') ? themeColors.primary : themeColors.border,
+                  paddingHorizontal: 10,
+                },
+              ]}
+              onPress={() => {
+                if (!hasFeature('bulkImport')) {
+                  showAlert({
+                    title: 'Upgrade Required',
+                    message: 'Bulk CSV Import is available on the Professional plan (₹699/mo). Upgrade in More → Subscription.',
+                    type: 'info',
+                  });
+                  return;
+                }
+                setBulkCatSlug((prev) => (categories.find((c) => c.slug === prev) ? prev : categorySlug || categories[0]?.slug || ''));
+                setBulkError('');
+                setBulkResult(null);
+                setOpenBulk(true);
+              }}
+            >
+              <Ionicons
+                name={hasFeature('bulkImport') ? 'cloud-upload-outline' : 'lock-closed-outline'}
+                size={15}
+                color={hasFeature('bulkImport') ? themeColors.primary : themeColors.textMuted}
+              />
+              <Text
+                style={[
+                  styles.addBtnText,
+                  {
+                    color: hasFeature('bulkImport') ? themeColors.primary : themeColors.textMuted,
+                    fontSize: 12,
+                  },
+                ]}
+              >
+                CSV Import
+              </Text>
+            </TouchableOpacity>
+          )}
+          {can('equipment.create') && (
+            <TouchableOpacity
+              style={[styles.addBtn, { backgroundColor: themeColors.primary, paddingHorizontal: 12 }]}
               onPress={() => {
                 resetAddForm(false);
                 setOpenAdd(true);
               }}
             >
-              <Ionicons name="add" size={18} color="#fff" />
-              <Text style={styles.addBtnText}>Add</Text>
+              <Ionicons name="add" size={17} color="#fff" />
+              <Text style={[styles.addBtnText, { fontSize: 13 }]}>Add</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -2512,6 +2576,267 @@ export function EquipmentScreen({ refreshKey }) {
               </ScrollView>
             );
           })()}
+        </View>
+      </Modal>
+
+      {/* Bulk CSV Import Modal */}
+      <Modal
+        visible={openBulk}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setOpenBulk(false)}
+      >
+        <View style={[styles.modalContainer, { backgroundColor: themeColors.bg }]}>
+          <View
+            style={[
+              styles.modalHeader,
+              { backgroundColor: themeColors.card, borderColor: themeColors.border },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: themeColors.text }]}>Bulk CSV Import</Text>
+            <TouchableOpacity onPress={() => setOpenBulk(false)}>
+              <Ionicons name="close" size={26} color={themeColors.text} />
+            </TouchableOpacity>
+          </View>
+          <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+            <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
+              Select Category<ReqStar />
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {categories.map((cat) => {
+                  const activeSlug = bulkCatSlug || categorySlug || categories[0]?.slug;
+                  const active = activeSlug === cat.slug;
+                  return (
+                    <TouchableOpacity
+                      key={cat.slug}
+                      onPress={() => {
+                        setBulkCatSlug(cat.slug);
+                        setBulkError('');
+                        setBulkResult(null);
+                      }}
+                      style={[
+                        styles.pill,
+                        {
+                          marginRight: 0,
+                          backgroundColor: active ? themeColors.primary : themeColors.card,
+                          borderColor: active ? themeColors.primary : themeColors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: active ? '#fff' : themeColors.text }]}>
+                        {cat.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+              <TouchableOpacity
+                onPress={handleDownloadSample}
+                style={{
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  paddingVertical: 12,
+                  paddingHorizontal: 10,
+                  borderRadius: 12,
+                  backgroundColor: themeColors.card,
+                  borderWidth: 1,
+                  borderColor: themeColors.border,
+                }}
+              >
+                <Ionicons name="download-outline" size={18} color={themeColors.primary} />
+                <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.primary }}>
+                  Sample CSV
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handlePickCsvFile}
+                style={{
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  paddingVertical: 12,
+                  paddingHorizontal: 10,
+                  borderRadius: 12,
+                  backgroundColor: themeColors.primaryLight,
+                  borderWidth: 1,
+                  borderColor: themeColors.primary,
+                }}
+              >
+                <Ionicons name="document-text-outline" size={18} color={themeColors.primary} />
+                <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.primary }}>
+                  Pick CSV File
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {!!bulkFileName && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  borderRadius: 10,
+                  backgroundColor: themeColors.card,
+                  borderWidth: 1,
+                  borderColor: themeColors.border,
+                  marginBottom: 12,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, paddingRight: 8 }}>
+                  <Ionicons name="attach" size={16} color={themeColors.primary} />
+                  <Text numberOfLines={1} style={{ fontSize: 13, fontWeight: '600', color: themeColors.text }}>
+                    {bulkFileName}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    setBulkFileName('');
+                    setBulkCsvText('');
+                    setBulkError('');
+                    setBulkResult(null);
+                  }}
+                >
+                  <Ionicons name="close-circle" size={18} color={themeColors.textMuted} />
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <Text style={[styles.sectionLabel, { color: themeColors.text }]}>
+              Paste CSV Data<ReqStar />
+            </Text>
+            <TextInput
+              style={[
+                styles.input,
+                {
+                  minHeight: 160,
+                  textAlignVertical: 'top',
+                  fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+                  fontSize: 12,
+                  backgroundColor: themeColors.card,
+                  borderColor: bulkError ? themeColors.danger : themeColors.border,
+                  color: themeColors.text,
+                },
+              ]}
+              multiline
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="Paste CSV rows including the header line..."
+              placeholderTextColor={themeColors.textMuted}
+              value={bulkCsvText}
+              onChangeText={(v) => {
+                setBulkCsvText(v);
+                if (bulkError) setBulkError('');
+              }}
+            />
+
+            {!!bulkError && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: 12,
+                  borderRadius: 12,
+                  backgroundColor: themeColors.dangerLight || '#FEE2E2',
+                  borderWidth: 1,
+                  borderColor: themeColors.danger,
+                  marginBottom: 14,
+                }}
+              >
+                <Ionicons name="alert-circle" size={18} color={themeColors.danger} />
+                <Text style={{ flex: 1, fontSize: 13, fontWeight: '600', color: themeColors.danger }}>
+                  {bulkError}
+                </Text>
+              </View>
+            )}
+
+            {!!bulkResult && (
+              <View
+                style={{
+                  padding: 14,
+                  borderRadius: 14,
+                  backgroundColor:
+                    bulkResult.failedCount > 0 && bulkResult.createdCount === 0
+                      ? themeColors.dangerLight || '#FEE2E2'
+                      : bulkResult.failedCount > 0
+                        ? themeColors.warningLight
+                        : themeColors.successLight,
+                  borderWidth: 1,
+                  borderColor:
+                    bulkResult.failedCount > 0 && bulkResult.createdCount === 0
+                      ? themeColors.danger
+                      : bulkResult.failedCount > 0
+                        ? themeColors.warning
+                        : themeColors.success,
+                  marginBottom: 14,
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '800', color: themeColors.text, marginBottom: 6 }}>
+                  Import Summary
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 16, marginBottom: bulkResult.errors?.length ? 8 : 0 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: themeColors.success }}>
+                    Created: {bulkResult.createdCount}
+                  </Text>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: bulkResult.failedCount > 0 ? themeColors.danger : themeColors.textMuted }}>
+                    Failed: {bulkResult.failedCount}
+                  </Text>
+                </View>
+                {Array.isArray(bulkResult.errors) && bulkResult.errors.length > 0 && (
+                  <View style={{ marginTop: 4, gap: 4 }}>
+                    {bulkResult.errors.slice(0, 15).map((e, i) => (
+                      <Text key={`bulk_err_${i}`} style={{ fontSize: 12, color: themeColors.danger, fontWeight: '600' }}>
+                        • Row {e.row ?? i + 1}: {e.message || String(e)}
+                      </Text>
+                    ))}
+                    {bulkResult.errors.length > 15 && (
+                      <Text style={{ fontSize: 12, color: themeColors.textMuted, fontWeight: '600' }}>
+                        +{bulkResult.errors.length - 15} more error(s)
+                      </Text>
+                    )}
+                  </View>
+                )}
+              </View>
+            )}
+
+            <TouchableOpacity
+              disabled={bulkImporting || !bulkCsvText.trim()}
+              onPress={handleBulkImport}
+              style={[
+                styles.saveBtn,
+                {
+                  backgroundColor: themeColors.primary,
+                  opacity: bulkImporting || !bulkCsvText.trim() ? 0.55 : 1,
+                  flexDirection: 'row',
+                  justifyContent: 'center',
+                  gap: 8,
+                },
+              ]}
+            >
+              {bulkImporting ? (
+                <>
+                  <ActivityIndicator size="small" color="#fff" />
+                  <Text style={styles.saveText}>Importing...</Text>
+                </>
+              ) : (
+                <>
+                  <Ionicons name="cloud-upload-outline" size={18} color="#fff" />
+                  <Text style={styles.saveText}>Import CSV</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </ScrollView>
         </View>
       </Modal>
     </View>

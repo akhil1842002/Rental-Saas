@@ -8,9 +8,10 @@ import { Category } from '../models/Category.js';
 import { requirePermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { checkAvailability } from '../utils/availability.js';
-import { assertPlanLimit } from '../utils/planLimits.js';
+import { assertPlanFeature, assertPlanLimit } from '../utils/planLimits.js';
 import { bulkImportEquipment, deleteEquipmentSafely, getEffectiveAttributes, resolveUniqueAssetCode } from '../utils/equipmentImport.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
+import { endOfIstDay, startOfIstDay } from '../utils/timezone.js';
 
 function escapeRegex(value) {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -203,8 +204,7 @@ export async function equipmentRoutes(app) {
       hasPaging ? baseQuery.skip(skip).limit(limit) : baseQuery,
       Equipment.countDocuments(filter),
     ]);
-    const endOfToday = new Date();
-    endOfToday.setHours(23, 59, 59, 999);
+    const endOfToday = endOfIstDay();
     const [assets, activeBookings, openMaint] = await Promise.all([
       EquipmentAsset.find({
         businessId: req.businessId,
@@ -293,6 +293,7 @@ export async function equipmentRoutes(app) {
   });
 
   app.post('/equipment/bulk-import', { preHandler: requirePermission('equipment.create') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'bulkImport', label: 'CSV bulk import' });
     const schema = z.object({
       categorySlug: z.string().min(1),
       csvText: z.string().optional().default(''),
@@ -520,8 +521,7 @@ export async function equipmentRoutes(app) {
 
   app.get('/equipment/:id/availability', { preHandler: requirePermission('bookings.view') }, async (req) => {
     const { assetId, quantity = '1', startDate, endDate } = req.query;
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+    const startOfToday = startOfIstDay();
 
     const upcomingFilter = {
       businessId: req.businessId,

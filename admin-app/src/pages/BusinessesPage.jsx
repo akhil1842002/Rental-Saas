@@ -13,10 +13,13 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  FormControl,
   FormControlLabel,
   Grid2 as Grid,
   IconButton,
+  InputLabel,
   MenuItem,
+  Select,
   Stack,
   Switch,
   Tab,
@@ -35,6 +38,8 @@ import {
 } from '@mui/material';
 import {
   Add as AddIcon,
+  Download as DownloadIcon,
+  UploadFile as UploadFileIcon,
   VisibilityOutlined as ViewIcon,
 } from '@mui/icons-material';
 import { adminApi } from '../api/client.js';
@@ -149,6 +154,8 @@ export function BusinessesPage() {
   const [openBulkImport, setOpenBulkImport] = useState(false);
   const [bulkCatSlug, setBulkCatSlug] = useState('');
   const [bulkCsvText, setBulkCsvText] = useState('');
+  const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkImporting, setBulkImporting] = useState(false);
   const [bulkResult, setBulkResult] = useState(null);
   const [bulkError, setBulkError] = useState('');
 
@@ -387,34 +394,72 @@ export function BusinessesPage() {
   };
 
   const handleOpenBulkImport = () => {
-    const defaultCat = detailsData?.business?.primaryCategorySlug || categories[0]?.slug || '';
+    const safeCategories = Array.isArray(categories) ? categories : [];
+    const primarySlug = detailsData?.business?.primaryCategorySlug;
+    const defaultCat =
+      safeCategories.find((c) => c.slug === primarySlug)?.slug ||
+      safeCategories.find((c) => c.isActive !== false)?.slug ||
+      safeCategories[0]?.slug ||
+      '';
     setBulkCatSlug(defaultCat);
     setBulkCsvText('');
+    setBulkFileName('');
     setBulkResult(null);
     setBulkError('');
     setOpenBulkImport(true);
   };
 
+  const closeBulkImportModal = () => {
+    if (bulkImporting) return;
+    setOpenBulkImport(false);
+    setBulkCsvText('');
+    setBulkFileName('');
+    setBulkResult(null);
+    setBulkError('');
+  };
+
   const handleDownloadTemplate = async () => {
     if (!bulkCatSlug) return;
-    const res = await adminApi.get(`/admin/categories/${bulkCatSlug}/template`);
-    const blob = new Blob([res.data.csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = res.data.filename || `${bulkCatSlug}-template.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setBulkError('');
+    try {
+      const res = await adminApi.get(`/admin/categories/${bulkCatSlug}/template`);
+      const blob = new Blob([res.data.csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.data.filename || `${bulkCatSlug}-template.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setBulkError(err.response?.data?.error || 'Could not download CSV template');
+    }
+  };
+
+  const handleBulkCsvFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBulkError('');
+    setBulkResult(null);
+    try {
+      const text = await file.text();
+      setBulkFileName(file.name);
+      setBulkCsvText(text);
+    } catch {
+      setBulkError('Could not read the selected CSV file');
+    }
   };
 
   const handleBulkImportSubmit = async (e) => {
     e.preventDefault();
+    if (bulkImporting || !detailsData?.business?._id) return;
     setBulkError('');
     setBulkResult(null);
     if (!bulkCatSlug || !bulkCsvText.trim()) {
       setBulkError('Please select a category and upload or paste CSV data');
       return;
     }
+    setBulkImporting(true);
     try {
       const res = await adminApi.post(`/admin/businesses/${detailsData.business._id}/equipment/bulk-import`, {
         categorySlug: bulkCatSlug,
@@ -425,6 +470,8 @@ export function BusinessesPage() {
       load();
     } catch (err) {
       setBulkError(err.response?.data?.error || 'Bulk import failed');
+    } finally {
+      setBulkImporting(false);
     }
   };
 
@@ -686,14 +733,24 @@ export function BusinessesPage() {
     }
   };
 
-  const handleDelete = async () => {
-    await adminApi.delete(`/admin/businesses/${deleteTarget._id}`);
+  const handleDelete = async (typedName) => {
+    if (!deleteTarget) return;
+    const confirmName = String(typedName || '').trim();
+    if (confirmName !== String(deleteTarget.name || '').trim()) return;
+    await adminApi.delete(
+      `/admin/businesses/${deleteTarget._id}?confirmName=${encodeURIComponent(confirmName)}`,
+      { data: { confirmName } }
+    );
     setDeleteTarget(null);
     load();
   };
 
-  const handleBulkAction = async (action) => {
-    await adminApi.post('/admin/businesses/bulk-action', { ids: selected, action });
+  const handleBulkAction = async (action, confirmText = '') => {
+    await adminApi.post('/admin/businesses/bulk-action', {
+      ids: selected,
+      action,
+      ...(action === 'delete' ? { confirmText: String(confirmText || '').trim() } : {}),
+    });
     setSelected([]);
     setBulkDeleteOpen(false);
     load();
@@ -1065,18 +1122,28 @@ export function BusinessesPage() {
 
       <ConfirmDeleteDialog
         open={!!deleteTarget}
-        title="Delete Business"
-        message={`Delete "${deleteTarget?.name}" permanently?`}
+        title="Permanently Delete Business"
+        message={`This will permanently delete "${deleteTarget?.name}" and ALL of its data: Equipment, Units, Customers, Bookings, Invoices, Payments, Expenses, Maintenance, Staff, Roles, Branches, Attendance, Salaries, Support Tickets, Notifications, Subscription & exclusive owner/staff login accounts. This cannot be undone.`}
+        confirmText="Permanently Delete"
+        requireInputValue={deleteTarget?.name || ''}
+        requireInputLabel="Type exact business name to confirm"
+        requireInputPlaceholder={deleteTarget?.name || ''}
+        requireInputHelper={`Enter "${deleteTarget?.name || ''}" exactly to enable deletion`}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleDelete}
       />
 
       <ConfirmDeleteDialog
         open={bulkDeleteOpen}
-        title="Bulk Delete Businesses"
-        message={`Permanently delete ${selected.length} selected business(es)?`}
+        title="Permanently Delete Businesses"
+        message={`This will permanently delete ${selected.length} selected business(es) and ALL of their child data (Equipment, Customers, Bookings, Invoices, Payments, Staff, Branches, Subscriptions, etc.). This cannot be undone.`}
+        confirmText="Permanently Delete All"
+        requireInputValue="DELETE"
+        requireInputLabel='Type "DELETE" to confirm'
+        requireInputPlaceholder="DELETE"
+        requireInputHelper="All selected businesses and their data will be permanently wiped"
         onClose={() => setBulkDeleteOpen(false)}
-        onConfirm={() => handleBulkAction('delete')}
+        onConfirm={(typed) => handleBulkAction('delete', typed)}
       />
 
       <ConfirmDeleteDialog
@@ -1525,7 +1592,15 @@ export function BusinessesPage() {
                         <Typography variant="subtitle2" fontWeight={700}>
                           Equipment, Category Fields & Custom Fields ({filteredEquip.length})
                         </Typography>
-                        <Stack direction="row" spacing={1}>
+                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<UploadFileIcon />}
+                            onClick={handleOpenBulkImport}
+                          >
+                            Bulk CSV Import
+                          </Button>
                           <Button size="small" variant="outlined" startIcon={<AddIcon />} onClick={handleOpenAddEquip}>
                             Add Equipment
                           </Button>
@@ -2041,6 +2116,128 @@ export function BusinessesPage() {
             )}
             <Button type="submit" variant="contained" disabled={equipSaving}>
               {equipSaving ? 'Saving...' : 'Save Equipment'}
+            </Button>
+          </DialogActions>
+        </form>
+      </Dialog>
+
+      <Dialog open={openBulkImport} onClose={closeBulkImportModal} fullWidth maxWidth="sm">
+        <form onSubmit={handleBulkImportSubmit}>
+          <DialogTitle fontWeight={800}>
+            Bulk CSV Import — {detailsData?.business?.name}
+          </DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={2}>
+              {bulkError && <Alert severity="error">{bulkError}</Alert>}
+              {bulkResult && (
+                <Alert
+                  severity={
+                    bulkResult.failedCount > 0 && bulkResult.importedCount === 0
+                      ? 'error'
+                      : bulkResult.failedCount > 0
+                        ? 'warning'
+                        : 'success'
+                  }
+                >
+                  <Typography variant="body2" fontWeight={700}>
+                    Created: {bulkResult.importedCount ?? 0} | Failed: {bulkResult.failedCount ?? 0}
+                  </Typography>
+                  {Array.isArray(bulkResult.errors) && bulkResult.errors.length > 0 && (
+                    <Box
+                      component="ul"
+                      sx={{ m: 0, mt: 0.75, pl: 2.25, maxHeight: 160, overflowY: 'auto' }}
+                    >
+                      {bulkResult.errors.map((errItem, idx) => (
+                        <Typography key={`${errItem.row}-${idx}`} component="li" variant="caption">
+                          Row {errItem.row}: {errItem.message}
+                        </Typography>
+                      ))}
+                    </Box>
+                  )}
+                </Alert>
+              )}
+
+              <FormControl fullWidth required disabled={bulkImporting}>
+                <InputLabel id="bulk-import-category-label">Category</InputLabel>
+                <Select
+                  labelId="bulk-import-category-label"
+                  label="Category"
+                  value={bulkCatSlug}
+                  onChange={(e) => {
+                    setBulkCatSlug(e.target.value);
+                    setBulkError('');
+                    setBulkResult(null);
+                  }}
+                >
+                  {categories.length === 0 ? (
+                    <MenuItem value="" disabled>
+                      No categories available
+                    </MenuItem>
+                  ) : (
+                    categories
+                      .filter((c) => c.isActive !== false || c.slug === bulkCatSlug)
+                      .map((c) => (
+                        <MenuItem key={c.slug} value={c.slug}>
+                          {c.name}{c.isActive === false ? ' (Disabled)' : ''}
+                        </MenuItem>
+                      ))
+                  )}
+                </Select>
+              </FormControl>
+
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} flexWrap="wrap" useFlexGap>
+                <Button
+                  type="button"
+                  variant="outlined"
+                  startIcon={<DownloadIcon />}
+                  disabled={!bulkCatSlug || bulkImporting}
+                  onClick={handleDownloadTemplate}
+                >
+                  Download CSV Template
+                </Button>
+                <Button
+                  component="label"
+                  variant="outlined"
+                  startIcon={<UploadFileIcon />}
+                  disabled={bulkImporting}
+                >
+                  Upload CSV File
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    hidden
+                    onChange={handleBulkCsvFileChange}
+                  />
+                </Button>
+                {bulkFileName && (
+                  <Typography variant="caption" color="text.secondary">
+                    {bulkFileName}
+                  </Typography>
+                )}
+              </Stack>
+
+              <TextField
+                fullWidth
+                multiline
+                minRows={6}
+                maxRows={12}
+                label="CSV Data"
+                placeholder="Paste CSV header and rows here, or upload a .csv file above..."
+                disabled={bulkImporting}
+                value={bulkCsvText}
+                onChange={(e) => {
+                  setBulkCsvText(e.target.value);
+                  setBulkError('');
+                }}
+              />
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={closeBulkImportModal} variant="outlined" disabled={bulkImporting}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="contained" disabled={bulkImporting || !bulkCatSlug || !bulkCsvText.trim()}>
+              {bulkImporting ? 'Importing...' : 'Import Equipment'}
             </Button>
           </DialogActions>
         </form>

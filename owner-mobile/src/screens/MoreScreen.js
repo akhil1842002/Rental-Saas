@@ -40,7 +40,7 @@ const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 
 export function MoreScreen({ route }) {
   const navigation = useNavigation();
-  const { user, setUser, business, setBusiness, isOwner, can, lang, t, themeMode, themeColors, fontPreset, fs, setFontPreset, setLanguage, toggleTheme, logout } = useAuth();
+  const { user, setUser, business, setBusiness, isOwner, can, hasFeature, setPlanFeatures, lang, t, themeMode, themeColors, fontPreset, fs, setFontPreset, setLanguage, toggleTheme, logout } = useAuth();
   const { showAlert, showConfirm } = usePopup();
   const [section, setSection] = useState('menu'); // menu | customers | maintenance | calendar | reports | support
   const [sectionLoading, setSectionLoading] = useState(false);
@@ -319,6 +319,25 @@ export function MoreScreen({ route }) {
     }, [section, openAddCust, openAddMaint, openTicket, openAddStaff, openAddBranch])
   );
 
+  const guardRolesFeature = (onAllowed) => {
+    if (!hasFeature('roles')) {
+      showConfirm({
+        title: 'Custom Roles Locked',
+        message: 'Creating and editing custom staff roles is available on an upgraded plan. View plans in Subscription?',
+        cancelText: 'Not Now',
+        confirmText: 'View Plans',
+        onConfirm: () => {
+          setDetailRole(null);
+          setStaffRolePickerOpen(false);
+          setOpenAddStaff(false);
+          loadSection('subscription');
+        },
+      });
+      return;
+    }
+    onAllowed();
+  };
+
   const openStaffDetail = async (emp) => {
     const d = new Date();
     const curMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -447,6 +466,7 @@ export function MoreScreen({ route }) {
       } else if (sec === 'subscription') {
         const res = await api.get('/subscriptions/current');
         setSubData(res.data);
+        setPlanFeatures(res.data?.features || null);
       } else if (sec === 'team') {
         const [eRes, rRes, bRes] = await Promise.all([
           api.get('/employees', { params: { page: targetPage, limit: 20 } }),
@@ -2624,17 +2644,41 @@ export function MoreScreen({ route }) {
                     )}
                     {can('roles.manage') && (
                       <TouchableOpacity
-                        style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.secondary }]}
-                        onPress={() => {
-                          setRoleForm({
-                            _editId: null,
-                            name: '',
-                            permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
-                          });
-                          setOpenAddRole(true);
-                        }}
+                        style={[
+                          styles.primaryBtn,
+                          {
+                            flex: 1,
+                            backgroundColor: hasFeature('roles') ? themeColors.secondary : themeColors.card,
+                            borderWidth: hasFeature('roles') ? 0 : 1,
+                            borderColor: themeColors.border,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                          },
+                        ]}
+                        onPress={() =>
+                          guardRolesFeature(() => {
+                            setRoleForm({
+                              _editId: null,
+                              name: '',
+                              permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
+                            });
+                            setOpenAddRole(true);
+                          })
+                        }
                       >
-                        <Text style={styles.primaryBtnText}>+ Create Role</Text>
+                        {!hasFeature('roles') && (
+                          <Ionicons name="lock-closed" size={14} color={themeColors.textMuted} />
+                        )}
+                        <Text
+                          style={[
+                            styles.primaryBtnText,
+                            !hasFeature('roles') && { color: themeColors.textMuted },
+                          ]}
+                        >
+                          + Create Role
+                        </Text>
                       </TouchableOpacity>
                     )}
                   </View>
@@ -2856,17 +2900,20 @@ export function MoreScreen({ route }) {
                     {can('roles.manage') && (
                       <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
                         <TouchableOpacity
-                          style={[styles.smallBtn, { backgroundColor: themeColors.primary }]}
+                          style={[styles.smallBtn, { backgroundColor: hasFeature('roles') ? themeColors.primary : themeColors.textMuted, flexDirection: 'row', alignItems: 'center', gap: 4 }]}
                           onPress={(e) => {
                             e.stopPropagation?.();
-                            setRoleForm({
-                              _editId: r._id,
-                              name: r.name,
-                              permissionKeys: r.permissionKeys || [],
+                            guardRolesFeature(() => {
+                              setRoleForm({
+                                _editId: r._id,
+                                name: r.name,
+                                permissionKeys: r.permissionKeys || [],
+                              });
+                              setOpenAddRole(true);
                             });
-                            setOpenAddRole(true);
                           }}
                         >
+                          {!hasFeature('roles') && <Ionicons name="lock-closed" size={11} color="#fff" />}
                           <Text style={styles.smallBtnText}>Edit Role</Text>
                         </TouchableOpacity>
                         <TouchableOpacity
@@ -6644,23 +6691,27 @@ export function MoreScreen({ route }) {
                     <View style={[styles.rowBetween, { marginBottom: 10 }]}>
                       <Text style={{ fontSize: 16, fontWeight: '800', color: themeColors.text }}>Select Staff Role</Text>
                       <TouchableOpacity
-                        onPress={() => {
-                          setStaffRolePickerOpen(false);
-                          setRoleForm({
-                            _editId: null,
-                            name: '',
-                            permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
-                          });
-                          reopenStaffAfterRoleRef.current = true;
-                          setOpenAddStaff(false);
-                          if (roleReopenTimerRef.current) clearTimeout(roleReopenTimerRef.current);
-                          roleReopenTimerRef.current = setTimeout(() => {
-                            roleReopenTimerRef.current = null;
-                            setOpenAddRole(true);
-                          }, 250);
-                        }}
+                        onPress={() =>
+                          guardRolesFeature(() => {
+                            setStaffRolePickerOpen(false);
+                            setRoleForm({
+                              _editId: null,
+                              name: '',
+                              permissionKeys: ['dashboard.view', 'bookings.view', 'bookings.create', 'dispatch.manage', 'returns.manage', 'customers.view'],
+                            });
+                            reopenStaffAfterRoleRef.current = true;
+                            setOpenAddStaff(false);
+                            if (roleReopenTimerRef.current) clearTimeout(roleReopenTimerRef.current);
+                            roleReopenTimerRef.current = setTimeout(() => {
+                              roleReopenTimerRef.current = null;
+                              setOpenAddRole(true);
+                            }, 250);
+                          })
+                        }
                       >
-                        <Text style={{ color: themeColors.primary, fontWeight: '700', fontSize: 13 }}>+ New Role</Text>
+                        <Text style={{ color: hasFeature('roles') ? themeColors.primary : themeColors.textMuted, fontWeight: '700', fontSize: 13 }}>
+                          {hasFeature('roles') ? '+ New Role' : 'Lock • New Role'}
+                        </Text>
                       </TouchableOpacity>
                     </View>
                     <ScrollView>
@@ -6847,18 +6898,21 @@ export function MoreScreen({ route }) {
                   {can('roles.manage') && (
                     <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
                       <TouchableOpacity
-                        style={[styles.primaryBtn, { flex: 1, backgroundColor: themeColors.primary, marginBottom: 0 }]}
-                        onPress={() => {
-                          const target = detailRole;
-                          setDetailRole(null);
-                          setRoleForm({
-                            _editId: target._id,
-                            name: target.name,
-                            permissionKeys: target.permissionKeys || [],
-                          });
-                          setOpenAddRole(true);
-                        }}
+                        style={[styles.primaryBtn, { flex: 1, backgroundColor: hasFeature('roles') ? themeColors.primary : themeColors.textMuted, marginBottom: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
+                        onPress={() =>
+                          guardRolesFeature(() => {
+                            const target = detailRole;
+                            setDetailRole(null);
+                            setRoleForm({
+                              _editId: target._id,
+                              name: target.name,
+                              permissionKeys: target.permissionKeys || [],
+                            });
+                            setOpenAddRole(true);
+                          })
+                        }
                       >
+                        {!hasFeature('roles') && <Ionicons name="lock-closed" size={14} color="#fff" />}
                         <Text style={styles.primaryBtnText}>Edit Role</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
@@ -7583,6 +7637,13 @@ export function MoreScreen({ route }) {
     );
   }
 
+  const LOCKED_MENU_META = {
+    attendance: { featureKey: 'attendance', badge: 'Business', planLabel: 'Business plan' },
+    maintenance: { featureKey: 'maintenance', badge: 'Business', planLabel: 'Business plan' },
+    expenses: { featureKey: 'expenses', badge: 'Business', planLabel: 'Business plan' },
+    reports: { featureKey: 'reports', badge: 'Pro', planLabel: 'Professional plan' },
+  };
+
   const defaultMenuCards = [
     can('customers.view') && { key: 'customers', title: t.customers, sub: t.customersSub, icon: 'people', color: '#4F46E5' },
     can('bookings.view') && { key: 'calendar', title: t.calendar, sub: t.calendarSub, icon: 'calendar', color: '#0D9488' },
@@ -7718,6 +7779,8 @@ export function MoreScreen({ route }) {
       <View style={styles.grid}>
         {menuCards.map((m, idx) => {
           const isSwapSelected = reorderMode && selectedSwapKey === m.key;
+          const lockMeta = LOCKED_MENU_META[m.key];
+          const isLocked = Boolean(lockMeta && !hasFeature(lockMeta.featureKey));
           return (
             <TouchableOpacity
               key={m.key}
@@ -7728,19 +7791,36 @@ export function MoreScreen({ route }) {
                   backgroundColor: themeColors.card,
                   borderColor: isSwapSelected ? themeColors.primary : themeColors.border,
                   borderWidth: isSwapSelected ? 2 : 1,
+                  opacity: isLocked && !reorderMode ? 0.9 : 1,
                 },
               ]}
               onLongPress={() => {
                 setReorderMode(true);
                 setSelectedSwapKey(m.key);
               }}
-              onPress={() => (reorderMode ? handleSwapTap(m.key) : loadSection(m.key))}
+              onPress={() => {
+                if (reorderMode) {
+                  handleSwapTap(m.key);
+                  return;
+                }
+                if (isLocked) {
+                  showConfirm({
+                    title: `${m.title} Locked`,
+                    message: `${m.title} is available on the ${lockMeta.planLabel}. Upgrade your subscription to unlock it.`,
+                    cancelText: 'Not Now',
+                    confirmText: 'View Plans',
+                    onConfirm: () => loadSection('subscription'),
+                  });
+                  return;
+                }
+                loadSection(m.key);
+              }}
             >
               <View style={[styles.rowBetween, { marginBottom: 10 }]}>
                 <View style={[styles.iconBox, { backgroundColor: `${m.color}18`, marginBottom: 0 }]}>
                   <Ionicons name={m.icon} size={22} color={m.color} />
                 </View>
-                {reorderMode && (
+                {reorderMode ? (
                   <View style={{ flexDirection: 'row', gap: 4 }}>
                     <TouchableOpacity
                       disabled={idx === 0}
@@ -7767,7 +7847,24 @@ export function MoreScreen({ route }) {
                       <Ionicons name="arrow-forward" size={14} color={themeColors.text} />
                     </TouchableOpacity>
                   </View>
-                )}
+                ) : isLocked ? (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 3,
+                      paddingHorizontal: 7,
+                      paddingVertical: 3,
+                      borderRadius: 999,
+                      backgroundColor: themeColors.warningLight,
+                    }}
+                  >
+                    <Ionicons name="lock-closed" size={10} color={themeColors.warning} />
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: themeColors.warning }}>
+                      {lockMeta.badge}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
               <Text style={[styles.gridTitle, { color: themeColors.text, fontSize: fs(15) }]}>{m.title}</Text>
               <Text style={[styles.gridSub, { color: themeColors.textMuted, fontSize: fs(12) }]}>{m.sub}</Text>

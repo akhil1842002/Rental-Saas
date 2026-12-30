@@ -77,6 +77,12 @@ export function AdminLoginPage() {
           : res.data.message || 'OTP sent to your registered contact'
       );
     } catch (err) {
+      if (err.response?.data?.code === 'SMS_OTP_UNAVAILABLE') {
+        setForgotErr(
+          'SMS OTP delivery is currently unavailable on this server. Instead of retrying OTP, reset your password using the server CLI script: node backend/src/scripts/reset-admin-password.js --user <phoneOrEmail> --password <newPassword>'
+        );
+        return;
+      }
       const msg = String(err.response?.data?.error || 'Could not send OTP');
       const m = msg.match(/wait\s+(\d+)\s*s/i);
       if (m) setForgotCooldown(Number(m[1]));
@@ -218,7 +224,7 @@ export function AdminLoginPage() {
           <DialogTitle fontWeight={800}>Reset Admin Password</DialogTitle>
           <DialogContent>
             <Stack spacing={2} sx={{ pt: 1 }}>
-              {forgotErr && <Alert severity="error">{forgotErr}</Alert>}
+              {forgotErr && <Alert severity="error" sx={{ overflowWrap: 'anywhere' }}>{forgotErr}</Alert>}
               {forgotMsg && <Alert severity="info">{forgotMsg}</Alert>}
               <TextField
                 fullWidth

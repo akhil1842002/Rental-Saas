@@ -10,9 +10,19 @@ import { requireAnyPermission, requirePermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { checkAvailability } from '../utils/availability.js';
 import { assertActiveSubscription } from '../utils/planLimits.js';
+import { nextSequenceNumber } from '../utils/counters.js';
 import { recordAudit } from '../utils/audit.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 import { indianPhoneOptional } from '../utils/validators.js';
+import {
+  addIstDays,
+  endOfIstDay,
+  formatIstDate,
+  parseIstDateEnd,
+  parseIstDateStart,
+  startOfIstDay,
+  startOfIstMonth,
+} from '../utils/timezone.js';
 
 const bookingItemInput = z.object({
   equipmentId: z.string(),
@@ -53,13 +63,19 @@ const createBookingSchema = z.object({
 });
 
 async function generateBookingNumber(businessId, prefix = 'BK') {
-  const count = await Booking.countDocuments({ businessId });
-  return `${prefix}-${String(count + 1001)}`;
+  const seq = await nextSequenceNumber({
+    key: `booking:${businessId}`,
+    seedCountFn: () => Booking.countDocuments({ businessId }),
+  });
+  return `${prefix}-${String(seq)}`;
 }
 
 async function generateInvoiceNumber(businessId, prefix = 'INV') {
-  const count = await Invoice.countDocuments({ businessId });
-  return `${prefix}-${String(count + 1001)}`;
+  const seq = await nextSequenceNumber({
+    key: `invoice:${businessId}`,
+    seedCountFn: () => Invoice.countDocuments({ businessId }),
+  });
+  return `${prefix}-${String(seq)}`;
 }
 
 function escapeRegex(value) {
@@ -205,8 +221,7 @@ export async function bookingRoutes(app) {
         filter['pricing.balancePaise'] = { $gt: 0 };
         filter.status = { $nin: ['cancelled', 'quotation'] };
       } else if (status === 'upcoming') {
-        const endOfToday = new Date();
-        endOfToday.setHours(23, 59, 59, 999);
+        const endOfToday = endOfIstDay();
         filter.status = 'confirmed';
         filter.startDate = { $gt: endOfToday };
       } else {
@@ -214,8 +229,8 @@ export async function bookingRoutes(app) {
       }
     }
     if (fromDate || toDate) {
-      const from = fromDate ? new Date(`${fromDate}T00:00:00.000`) : new Date(0);
-      const to = toDate ? new Date(`${toDate}T23:59:59.999`) : new Date('2100-01-01T23:59:59.999');
+      const from = fromDate ? parseIstDateStart(fromDate) : new Date(0);
+      const to = toDate ? parseIstDateEnd(toDate) : new Date('2100-01-01T23:59:59.999+05:30');
       filter.$and = filter.$and || [];
       filter.$and.push({
         $or: [
@@ -225,18 +240,18 @@ export async function bookingRoutes(app) {
       });
     } else if (dateRange && dateRange !== 'all') {
       const now = new Date();
-      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      const startOfToday = startOfIstDay(now);
+      const endOfToday = endOfIstDay(now);
       let from = startOfToday;
       let to = endOfToday;
 
       if (dateRange === 'yesterday') {
-        from = new Date(startOfToday.getTime() - 86400000);
+        from = addIstDays(now, -1);
         to = new Date(startOfToday.getTime() - 1);
       } else if (dateRange === 'week') {
-        from = new Date(startOfToday.getTime() - 6 * 86400000);
+        from = addIstDays(now, -6);
       } else if (dateRange === 'month') {
-        from = new Date(now.getFullYear(), now.getMonth(), 1);
+        from = startOfIstMonth(now);
       }
 
       filter.$and = filter.$and || [];
@@ -279,7 +294,7 @@ export async function bookingRoutes(app) {
 
     const enrichedBookings = bookings.map((b) => {
       const obj = b.toObject();
-      const collectedPaise = obj.pricing?.paidAmountPaise || 0;
+      const collectedPaise = (obj.pricing?.paidAmountPaise || 0) + (obj.returnInfo?.depositDeductedPaise || 0);
       const bookingExpensePaise = expMap.get(String(obj._id)) || 0;
       obj.bookingExpensePaise = bookingExpensePaise;
       obj.netProfitPaise = collectedPaise - bookingExpensePaise;
@@ -403,8 +418,7 @@ export async function bookingRoutes(app) {
     });
 
     if (!body.isQuotation) {
-      const endOfToday = new Date();
-      endOfToday.setHours(23, 59, 59, 999);
+      const endOfToday = endOfIstDay();
       const startsTodayOrEarlier = new Date(body.startDate) <= endOfToday;
 
       if (startsTodayOrEarlier) {
@@ -613,8 +627,7 @@ export async function bookingRoutes(app) {
 
     if (booking.status === 'confirmed') {
       if (body.items || body.startDate || body.endDate) {
-        const endOfToday = new Date();
-        endOfToday.setHours(23, 59, 59, 999);
+        const endOfToday = endOfIstDay();
         const startsTodayOrEarlier = new Date(booking.startDate) <= endOfToday;
         const newAssetIds = new Set(
           (booking.items || []).filter((it) => it.assetId).map((it) => String(it.assetId))
@@ -679,8 +692,7 @@ export async function bookingRoutes(app) {
     booking.status = 'confirmed';
     await booking.save();
 
-    const endOfToday = new Date();
-    endOfToday.setHours(23, 59, 59, 999);
+    const endOfToday = endOfIstDay();
     if (new Date(booking.startDate) <= endOfToday) {
       for (const item of booking.items) {
         if (item.assetId) {
@@ -858,6 +870,15 @@ export async function bookingRoutes(app) {
           })
         )
         .optional(),
+      itemHours: z
+        .array(
+          z.object({
+            equipmentId: z.string(),
+            assetId: z.string().optional().nullable(),
+            hours: z.number().positive(),
+          })
+        )
+        .optional(),
     });
     const body = schema.parse(req.body || {});
 
@@ -976,12 +997,26 @@ export async function bookingRoutes(app) {
     }
 
     const prevRentalSubtotal = booking.pricing.rentalSubtotalPaise || 0;
-    if (allReturned && body.finalHours !== undefined) {
+    const hasItemHours = Array.isArray(body.itemHours) && body.itemHours.length > 0;
+    if (allReturned && (hasItemHours || body.finalHours !== undefined)) {
       let updatedRentalSubtotal = 0;
       for (const item of booking.items) {
         if (item.rentalUnit === 'hour') {
-          item.duration = body.finalHours;
-          item.lineTotalPaise = Math.round((item.unitRatePaise || 0) * body.finalHours * (item.quantity || 1));
+          let resolvedHours = body.finalHours;
+          if (hasItemHours) {
+            const byAsset = item.assetId
+              ? body.itemHours.find((h) => h.assetId && String(h.assetId) === String(item.assetId))
+              : null;
+            const byEquip = !byAsset
+              ? body.itemHours.find((h) => !h.assetId && String(h.equipmentId) === String(item.equipmentId))
+              : null;
+            const matched = byAsset || byEquip;
+            if (matched) resolvedHours = matched.hours;
+          }
+          if (resolvedHours !== undefined) {
+            item.duration = resolvedHours;
+            item.lineTotalPaise = Math.round((item.unitRatePaise || 0) * resolvedHours * (item.quantity || 1));
+          }
         }
         updatedRentalSubtotal += item.lineTotalPaise || 0;
       }
@@ -1050,17 +1085,48 @@ export async function bookingRoutes(app) {
     }
     await booking.save();
 
-    if (allReturned && depositRefundedPaise > 0) {
-      await Payment.create({
-        businessId: req.businessId,
-        bookingId: booking._id,
-        customerId: booking.customerId,
-        amountPaise: depositRefundedPaise,
-        paymentType: 'deposit_refund',
-        method: 'cash',
-        notes: 'Security deposit refunded on return',
-        receivedBy: req.user._id,
-      });
+    const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });
+
+    if (allReturned && (depositDeductedPaise > 0 || depositRefundedPaise > 0)) {
+      let depositMethod = 'cash';
+      if (depositDeductedPaise > 0) {
+        const depPay = await Payment.findOne({
+          businessId: req.businessId,
+          bookingId: booking._id,
+          paymentType: 'deposit',
+        })
+          .sort({ paidAt: 1 })
+          .select('method');
+        if (depPay?.method) depositMethod = depPay.method;
+
+        await Payment.create({
+          businessId: req.businessId,
+          bookingId: booking._id,
+          invoiceId: invoice?._id,
+          customerId: booking.customerId,
+          amountPaise: depositDeductedPaise,
+          paymentType: 'deposit_adjustment',
+          method: depositMethod,
+          paidAt: returnDate,
+          notes: 'Deducted from security deposit on return',
+          receivedBy: req.user._id,
+        });
+      }
+
+      if (depositRefundedPaise > 0) {
+        await Payment.create({
+          businessId: req.businessId,
+          bookingId: booking._id,
+          invoiceId: invoice?._id,
+          customerId: booking.customerId,
+          amountPaise: depositRefundedPaise,
+          paymentType: 'deposit_refund',
+          method: 'cash',
+          paidAt: returnDate,
+          notes: 'Security deposit refunded on return',
+          receivedBy: req.user._id,
+        });
+      }
     }
 
     if (returnedSerializedItems.length > 0) {
@@ -1092,7 +1158,6 @@ export async function bookingRoutes(app) {
       );
     }
 
-    const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });
     if (invoice) {
       await syncInvoiceFromBooking(booking, invoice);
     }
@@ -1101,6 +1166,13 @@ export async function bookingRoutes(app) {
   });
 
   app.post('/bookings/:id/cancel', { preHandler: requirePermission('bookings.cancel') }, async (req) => {
+    const schema = z.object({
+      refundDeposit: z.boolean().default(true),
+      refundAdvance: z.boolean().default(false),
+      refundMethod: z.enum(['cash', 'upi', 'bank_transfer', 'card', 'other']).default('cash'),
+    });
+    const body = schema.parse(req.body || {});
+
     const booking = assertFound(
       await Booking.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Booking not found'
@@ -1115,6 +1187,9 @@ export async function bookingRoutes(app) {
     if (booking.pricing) booking.pricing.balancePaise = 0;
     await booking.save();
 
+    let refundedDepositPaise = 0;
+    let refundedAdvancePaise = 0;
+
     if (wasConfirmed) {
       for (const item of booking.items) {
         if (item.assetId) {
@@ -1125,6 +1200,59 @@ export async function bookingRoutes(app) {
           });
         }
       }
+
+      const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });
+
+      if (body.refundDeposit && (booking.pricing?.securityDepositPaise || 0) > 0) {
+        const priorDepRefunds = await Payment.find({
+          businessId: req.businessId,
+          bookingId: booking._id,
+          paymentType: 'deposit_refund',
+        }).select('amountPaise');
+        const alreadyDepRefunded = (priorDepRefunds || []).reduce((sum, p) => sum + (p.amountPaise || 0), 0);
+        const remDeposit = Math.max(
+          0,
+          (booking.pricing?.securityDepositPaise || 0) -
+            (booking.returnInfo?.depositDeductedPaise || 0) -
+            alreadyDepRefunded
+        );
+        if (remDeposit > 0) {
+          await Payment.create({
+            businessId: req.businessId,
+            bookingId: booking._id,
+            invoiceId: invoice?._id,
+            customerId: booking.customerId,
+            amountPaise: remDeposit,
+            paymentType: 'deposit_refund',
+            method: body.refundMethod,
+            notes: 'Security deposit refunded on booking cancellation',
+            receivedBy: req.user._id,
+          });
+          refundedDepositPaise = remDeposit;
+        }
+      }
+
+      if (body.refundAdvance && (booking.pricing?.paidAmountPaise || 0) > 0) {
+        // paidAmountPaise is decremented on every rental_refund, so it tracks remaining refundable advance
+        const remAdvance = Math.max(0, booking.pricing?.paidAmountPaise || 0);
+        if (remAdvance > 0) {
+          await Payment.create({
+            businessId: req.businessId,
+            bookingId: booking._id,
+            invoiceId: invoice?._id,
+            customerId: booking.customerId,
+            amountPaise: remAdvance,
+            paymentType: 'rental_refund',
+            method: body.refundMethod,
+            notes: 'Advance/rental payment refunded on booking cancellation',
+            receivedBy: req.user._id,
+          });
+          booking.pricing.paidAmountPaise = Math.max(0, booking.pricing.paidAmountPaise - remAdvance);
+          await booking.save();
+          refundedAdvancePaise = remAdvance;
+        }
+      }
+
       if (prevBalance > 0) {
         await Customer.updateOne(
           { _id: booking.customerId, businessId: req.businessId },
@@ -1133,11 +1261,17 @@ export async function bookingRoutes(app) {
       }
       await Invoice.updateOne(
         { businessId: req.businessId, bookingId: booking._id },
-        { $set: { status: 'cancelled', balancePaise: 0 } }
+        {
+          $set: {
+            status: 'cancelled',
+            balancePaise: 0,
+            ...(refundedAdvancePaise > 0 ? { paidPaise: booking.pricing?.paidAmountPaise || 0 } : {}),
+          },
+        }
       );
     }
 
-    return { booking };
+    return { booking, refundedDepositPaise, refundedAdvancePaise };
   });
 
   app.post('/bookings/:id/charges', { preHandler: requireAnyPermission(['bookings.edit', 'bookings.create']) }, async (req) => {
@@ -1357,7 +1491,7 @@ export async function bookingRoutes(app) {
     booking.endDate = nextEnd;
     if (body.extraChargePaise > 0) {
       booking.additionalCharges.push({
-        label: `Extension (${nextEnd.toLocaleDateString('en-IN')})`,
+        label: `Extension (${formatIstDate(nextEnd)})`,
         amountPaise: body.extraChargePaise,
         addedAt: new Date(),
       });

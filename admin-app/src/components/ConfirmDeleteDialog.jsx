@@ -1,9 +1,11 @@
+import { useEffect, useState } from 'react';
 import {
   Box,
   Button,
   Dialog,
   DialogContent,
   Stack,
+  TextField,
   Typography,
   useTheme,
 } from '@mui/material';
@@ -19,12 +21,24 @@ export function ConfirmDeleteDialog({
   message,
   confirmText = 'Delete',
   variant = 'danger', // 'danger' | 'warning' | 'success'
+  requireInputValue = '',
+  requireInputLabel = '',
+  requireInputPlaceholder = '',
+  requireInputHelper = '',
   onClose,
   onConfirm,
   loading,
 }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
+  const [typedValue, setTypedValue] = useState('');
+
+  useEffect(() => {
+    setTypedValue('');
+  }, [open, requireInputValue]);
+
+  const needsMatch = Boolean(requireInputValue);
+  const inputMatched = !needsMatch || typedValue.trim() === String(requireInputValue).trim();
 
   const palette = {
     danger: {
@@ -92,9 +106,25 @@ export function ConfirmDeleteDialog({
         <Typography variant="h6" fontWeight={800} mb={1}>
           {title || 'Confirm Action'}
         </Typography>
-        <Typography variant="body2" color="text.secondary" mb={3}>
+        <Typography variant="body2" color="text.secondary" mb={needsMatch ? 2 : 3}>
           {message || 'Are you sure you want to proceed?'}
         </Typography>
+
+        {needsMatch && (
+          <TextField
+            fullWidth
+            size="small"
+            autoFocus
+            autoComplete="off"
+            label={requireInputLabel || `Type "${requireInputValue}" to confirm`}
+            placeholder={requireInputPlaceholder || requireInputValue}
+            helperText={requireInputHelper}
+            value={typedValue}
+            disabled={loading}
+            onChange={(e) => setTypedValue(e.target.value)}
+            sx={{ mb: 2.5, textAlign: 'left' }}
+          />
+        )}
 
         <Stack direction="row" spacing={1.5}>
           <Button fullWidth onClick={handleClose} variant="outlined" size="large" disabled={loading}>
@@ -102,12 +132,12 @@ export function ConfirmDeleteDialog({
           </Button>
           <Button
             fullWidth
-            onClick={onConfirm}
+            onClick={() => onConfirm?.(typedValue.trim())}
             variant="contained"
             size="large"
-            disabled={loading}
+            disabled={loading || !inputMatched}
             sx={{
-              background: cfg.btn,
+              background: inputMatched ? cfg.btn : undefined,
               color: '#fff',
             }}
           >

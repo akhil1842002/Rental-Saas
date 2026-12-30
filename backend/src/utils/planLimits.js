@@ -5,6 +5,87 @@ import { BusinessMember } from '../models/BusinessMember.js';
 import { Branch } from '../models/Branch.js';
 import { AppError } from './errors.js';
 
+const ALL_FEATURES_TRUE = Object.freeze({
+  attendance: true,
+  salaries: true,
+  expenses: true,
+  maintenance: true,
+  roles: true,
+  branches: true,
+  netProfit: true,
+  reports: true,
+  bulkImport: true,
+});
+
+const STARTER_FEATURES = Object.freeze({
+  attendance: false,
+  salaries: false,
+  expenses: false,
+  maintenance: false,
+  roles: false,
+  branches: false,
+  netProfit: false,
+  reports: false,
+  bulkImport: false,
+});
+
+const BUSINESS_FEATURES = Object.freeze({
+  attendance: true,
+  salaries: true,
+  expenses: true,
+  maintenance: true,
+  roles: true,
+  branches: true,
+  netProfit: true,
+  reports: false,
+  bulkImport: false,
+});
+
+const PROFESSIONAL_ONLY_FEATURES = new Set(['reports', 'bulkImport']);
+
+export function getPlanFeaturesForSlug(slug) {
+  const normalized = String(slug || '').trim().toLowerCase();
+  if (normalized === 'starter') return { ...STARTER_FEATURES };
+  if (normalized === 'business') return { ...BUSINESS_FEATURES };
+  if (normalized === 'professional') return { ...ALL_FEATURES_TRUE };
+  return { ...ALL_FEATURES_TRUE };
+}
+
+export function getSubscriptionFeatures(sub) {
+  return getPlanFeaturesForSlug(sub?.planId?.slug);
+}
+
+export async function assertPlanFeature({ businessId, feature, label }) {
+  const sub = await Subscription.findOne({ businessId }).populate('planId');
+  if (!sub) return;
+
+  if (sub.renewalDate && new Date(sub.renewalDate) < new Date() && !['cancelled', 'expired', 'suspended'].includes(sub.status)) {
+    sub.status = 'expired';
+    await sub.save();
+  }
+
+  if (['cancelled', 'expired', 'suspended'].includes(sub.status)) {
+    throw new AppError(
+      'Your subscription is inactive. Please subscribe or renew a plan in More → Subscription.',
+      403,
+      'SUBSCRIPTION_INACTIVE'
+    );
+  }
+
+  const slug = sub?.planId?.slug;
+  if (!slug) return;
+
+  const features = getPlanFeaturesForSlug(slug);
+  if (!features[feature]) {
+    const minPlan = PROFESSIONAL_ONLY_FEATURES.has(feature) ? 'Professional' : 'Business';
+    throw new AppError(
+      `${label} requires the ${minPlan} plan. Please upgrade in More → Subscription.`,
+      403,
+      'PLAN_FEATURE_LOCKED'
+    );
+  }
+}
+
 export async function assertActiveSubscription(businessId) {
   const sub = await Subscription.findOne({ businessId });
   if (!sub) return null;

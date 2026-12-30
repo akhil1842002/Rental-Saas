@@ -4,7 +4,7 @@ const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
     phone: { type: String, required: true, unique: true, trim: true },
-    email: { type: String, trim: true, lowercase: true, sparse: true },
+    email: { type: String, trim: true, lowercase: true },
     googleId: { type: String, trim: true, sparse: true },
     passwordHash: { type: String, required: true },
     userType: {
@@ -34,6 +34,11 @@ const userSchema = new mongoose.Schema(
     lastLoginAt: { type: Date },
   },
   { timestamps: true }
+);
+
+userSchema.index(
+  { email: 1 },
+  { unique: true, partialFilterExpression: { email: { $type: 'string', $gt: '' } } }
 );
 
 export const User = mongoose.model('User', userSchema);

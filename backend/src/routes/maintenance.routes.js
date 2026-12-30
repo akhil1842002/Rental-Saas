@@ -7,6 +7,7 @@ import { Equipment } from '../models/Equipment.js';
 import { EquipmentAsset } from '../models/EquipmentAsset.js';
 import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
+import { assertPlanFeature } from '../utils/planLimits.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
 
 function escapeRegex(value) {
@@ -30,6 +31,7 @@ const createSchema = z.object({
 
 export async function maintenanceRoutes(app) {
   app.get('/maintenance', { preHandler: requirePermission('maintenance.view') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'maintenance', label: 'Maintenance tracking' });
     const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
     const search = String(req.query?.search || '').trim();
     const filter = { businessId: req.businessId };
@@ -57,6 +59,7 @@ export async function maintenanceRoutes(app) {
   });
 
   app.post('/maintenance', { preHandler: requirePermission('maintenance.manage') }, async (req, reply) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'maintenance', label: 'Maintenance tracking' });
     const body = createSchema.parse(req.body);
     const eq = await Equipment.findOne({ _id: body.equipmentId, businessId: req.businessId });
     if (!eq) {
@@ -120,6 +123,7 @@ export async function maintenanceRoutes(app) {
   });
 
   app.patch('/maintenance/:id', { preHandler: requirePermission('maintenance.manage') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'maintenance', label: 'Maintenance tracking' });
     const schema = z.object({
       title: z.string().min(2).optional(),
       quantity: z.number().int().min(1).optional(),
@@ -236,6 +240,7 @@ export async function maintenanceRoutes(app) {
   });
 
   app.delete('/maintenance/:id', { preHandler: requirePermission('maintenance.manage') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'maintenance', label: 'Maintenance tracking' });
     const record = assertFound(
       await MaintenanceRecord.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Maintenance record not found'
@@ -266,6 +271,7 @@ export async function maintenanceRoutes(app) {
   });
 
   app.get('/expenses', { preHandler: requireAnyPermission(['expenses.view', 'maintenance.view']) }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'expenses', label: 'Expense tracking' });
     const { hasPaging, page, limit, skip } = parsePageParams(req.query, 20);
     const search = String(req.query?.search || '').trim();
     const filter = { businessId: req.businessId };
@@ -292,6 +298,7 @@ export async function maintenanceRoutes(app) {
   });
 
   app.post('/expenses', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage', 'bookings.create', 'bookings.edit']) }, async (req, reply) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'expenses', label: 'Expense tracking' });
     const schema = z.object({
       category: z.enum(['fuel', 'spares', 'transport', 'staff', 'food', 'shop', 'other']).default('fuel'),
       title: z.string().min(2),
@@ -327,6 +334,7 @@ export async function maintenanceRoutes(app) {
   });
 
   app.patch('/expenses/:id', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'expenses', label: 'Expense tracking' });
     const schema = z.object({
       category: z.enum(['fuel', 'spares', 'transport', 'staff', 'food', 'shop', 'other']).optional(),
       title: z.string().min(2).optional(),
@@ -362,6 +370,7 @@ export async function maintenanceRoutes(app) {
   });
 
   app.delete('/expenses/:id', { preHandler: requireAnyPermission(['expenses.manage', 'maintenance.manage']) }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'expenses', label: 'Expense tracking' });
     const expense = assertFound(
       await Expense.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Expense not found'

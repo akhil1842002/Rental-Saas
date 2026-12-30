@@ -13,6 +13,13 @@ import { Subscription } from '../models/Subscription.js';
 import { SubscriptionPayment } from '../models/SubscriptionPayment.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { Booking } from '../models/Booking.js';
+import { Customer } from '../models/Customer.js';
+import { Invoice } from '../models/Invoice.js';
+import { Payment } from '../models/Payment.js';
+import { Expense } from '../models/Expense.js';
+import { MaintenanceRecord } from '../models/MaintenanceRecord.js';
+import { StaffAttendance } from '../models/StaffAttendance.js';
+import { StaffSalary } from '../models/StaffSalary.js';
 import { SupportTicket } from '../models/SupportTicket.js';
 import { PlatformSettings } from '../models/PlatformSettings.js';
 import { PlatformExpense } from '../models/PlatformExpense.js';
@@ -23,6 +30,18 @@ import { buildCategoryCsvTemplate, bulkImportEquipment, deleteEquipmentSafely, g
 import { recordAudit } from '../utils/audit.js';
 import { createTenantNotification, notifyBusinessUsers } from '../utils/notifications.js';
 import { Notification } from '../models/Notification.js';
+import {
+  addIstDays,
+  endOfIstDay,
+  formatIstDate,
+  getIstDayKey,
+  getIstMonthKey,
+  parseIstDateEnd,
+  parseIstDateStart,
+  startOfIstDay,
+  startOfIstMonth,
+  startOfIstYear,
+} from '../utils/timezone.js';
 import { indianPhoneOptional, indianPhoneRequired } from '../utils/validators.js';
 
 const RATE_ATTR_KEYS = [
@@ -126,19 +145,19 @@ export async function adminRoutes(app) {
       const now = new Date();
       let since = null;
       if (period === 'today') {
-        since = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        since = startOfIstDay(now);
       } else if (period === 'week') {
-        since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+        since = addIstDays(now, -6);
       } else if (period === 'month') {
-        since = new Date(now.getFullYear(), now.getMonth(), 1);
+        since = startOfIstMonth(now);
       } else if (period === 'year') {
-        since = new Date(now.getFullYear(), 0, 1);
+        since = startOfIstYear(now);
       } else if (period !== 'all') {
         const days = Number(req.query.days) || 30;
         since = new Date(Date.now() - days * 86400000);
       }
       const next7Days = new Date(Date.now() + 7 * 86400000);
-      const last7DaysStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+      const last7DaysStart = addIstDays(now, -6);
       const bookingFilter = {
         ...(since ? { createdAt: { $gte: since } } : {}),
         status: { $nin: ['cancelled', 'quotation'] },
@@ -267,22 +286,17 @@ export async function adminRoutes(app) {
         categoryDistribution[cat] = (categoryDistribution[cat] || 0) + 1;
       }
 
-      // Build 7-day trend for chart using local dates
-      const toLocalYMD = (dt) => {
-        const d = new Date(dt);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      };
+      // Build 7-day trend for chart using IST calendar dates
       const dailyTrend = [];
       for (let i = 6; i >= 0; i -= 1) {
-        const d = new Date();
-        d.setDate(d.getDate() - i);
-        const label = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-        const dayStr = toLocalYMD(d);
+        const d = addIstDays(now, -i);
+        const label = formatIstDate(d, { day: '2-digit', month: 'short' });
+        const dayStr = getIstDayKey(d);
         const bookingsOnDay = trendBookings.filter(
-          (bk) => toLocalYMD(bk.createdAt) === dayStr
+          (bk) => getIstDayKey(bk.createdAt) === dayStr
         );
         const newBizOnDay = allBusinesses.filter(
-          (bz) => toLocalYMD(bz.createdAt) === dayStr
+          (bz) => getIstDayKey(bz.createdAt) === dayStr
         );
         dailyTrend.push({
           label,
@@ -582,21 +596,133 @@ export async function adminRoutes(app) {
     }
   );
 
+async function cascadeDeleteBusinesses(businesses) {
+  const list = Array.isArray(businesses) ? businesses.filter(Boolean) : [];
+  if (list.length === 0) {
+    return { businesses: 0, orphanUsers: 0 };
+  }
+  const bizIds = list.map((b) => b._id);
+
+  const memberships = await BusinessMember.find({ businessId: { $in: bizIds } }).select('userId');
+  const candidateUserIds = Array.from(
+    new Set([
+      ...list.map((b) => (b.ownerId ? String(b.ownerId) : '')),
+      ...memberships.map((m) => (m.userId ? String(m.userId) : '')),
+    ].filter(Boolean))
+  );
+
+  const [
+    bookingsRes,
+    invoicesRes,
+    paymentsRes,
+    expensesRes,
+    maintenanceRes,
+    customersRes,
+    assetsRes,
+    equipmentRes,
+    attendanceRes,
+    salariesRes,
+    branchesRes,
+    rolesRes,
+    membersRes,
+    ticketsRes,
+    notificationsRes,
+    subPaymentsRes,
+    subsRes,
+    tenantAuditRes,
+  ] = await Promise.all([
+    Booking.deleteMany({ businessId: { $in: bizIds } }),
+    Invoice.deleteMany({ businessId: { $in: bizIds } }),
+    Payment.deleteMany({ businessId: { $in: bizIds } }),
+    Expense.deleteMany({ businessId: { $in: bizIds } }),
+    MaintenanceRecord.deleteMany({ businessId: { $in: bizIds } }),
+    Customer.deleteMany({ businessId: { $in: bizIds } }),
+    EquipmentAsset.deleteMany({ businessId: { $in: bizIds } }),
+    Equipment.deleteMany({ businessId: { $in: bizIds } }),
+    StaffAttendance.deleteMany({ businessId: { $in: bizIds } }),
+    StaffSalary.deleteMany({ businessId: { $in: bizIds } }),
+    Branch.deleteMany({ businessId: { $in: bizIds } }),
+    TenantRole.deleteMany({ businessId: { $in: bizIds } }),
+    BusinessMember.deleteMany({ businessId: { $in: bizIds } }),
+    SupportTicket.deleteMany({ businessId: { $in: bizIds } }),
+    Notification.deleteMany({ businessId: { $in: bizIds } }),
+    SubscriptionPayment.deleteMany({ businessId: { $in: bizIds } }),
+    Subscription.deleteMany({ businessId: { $in: bizIds } }),
+    AuditLog.deleteMany({ businessId: { $in: bizIds }, scope: 'tenant' }),
+  ]);
+
+  let orphanUsersDeleted = 0;
+  if (candidateUserIds.length > 0) {
+    const [remainingMembers, remainingOwned] = await Promise.all([
+      BusinessMember.find({ userId: { $in: candidateUserIds } }).select('userId'),
+      Business.find({ ownerId: { $in: candidateUserIds }, _id: { $nin: bizIds } }).select('ownerId'),
+    ]);
+    const stillLinked = new Set([
+      ...remainingMembers.map((m) => String(m.userId)),
+      ...remainingOwned.map((b) => String(b.ownerId)),
+    ]);
+    const orphanIds = candidateUserIds.filter((uid) => !stillLinked.has(uid));
+    if (orphanIds.length > 0) {
+      const userDel = await User.deleteMany({
+        _id: { $in: orphanIds },
+        userType: { $in: ['business_owner', 'business_employee'] },
+      });
+      orphanUsersDeleted = userDel?.deletedCount || 0;
+    }
+  }
+
+  const bizDel = await Business.deleteMany({ _id: { $in: bizIds } });
+  return {
+    businesses: bizDel?.deletedCount || 0,
+    bookings: bookingsRes?.deletedCount || 0,
+    invoices: invoicesRes?.deletedCount || 0,
+    payments: paymentsRes?.deletedCount || 0,
+    expenses: expensesRes?.deletedCount || 0,
+    maintenance: maintenanceRes?.deletedCount || 0,
+    customers: customersRes?.deletedCount || 0,
+    assets: assetsRes?.deletedCount || 0,
+    equipment: equipmentRes?.deletedCount || 0,
+    attendance: attendanceRes?.deletedCount || 0,
+    salaries: salariesRes?.deletedCount || 0,
+    branches: branchesRes?.deletedCount || 0,
+    roles: rolesRes?.deletedCount || 0,
+    members: membersRes?.deletedCount || 0,
+    tickets: ticketsRes?.deletedCount || 0,
+    notifications: notificationsRes?.deletedCount || 0,
+    subscriptionPayments: subPaymentsRes?.deletedCount || 0,
+    subscriptions: subsRes?.deletedCount || 0,
+    tenantAuditLogs: tenantAuditRes?.deletedCount || 0,
+    orphanUsers: orphanUsersDeleted,
+  };
+}
+
   app.delete(
     '/admin/businesses/:id',
     { preHandler: requirePlatformPermission('business.suspend') },
     async (req) => {
-      const business = assertFound(await Business.findByIdAndDelete(req.params.id), 'Business not found');
-      await Subscription.deleteMany({ businessId: business._id });
+      const business = assertFound(await Business.findById(req.params.id), 'Business not found');
+      const confirmName = String(
+        req.body?.confirmName ?? req.query?.confirmName ?? ''
+      ).trim();
+      const expectedName = String(business.name || '').trim();
+      if (!confirmName || confirmName !== expectedName) {
+        throw new AppError(
+          `Please type the exact business name "${expectedName}" to permanently delete this business.`,
+          400,
+          'CONFIRM_NAME_MISMATCH'
+        );
+      }
+
+      const deletedCounts = await cascadeDeleteBusinesses([business]);
       await recordAudit({
         scope: 'platform',
         actor: req.user,
         action: 'business.delete',
         targetType: 'Business',
         targetId: business._id,
-        details: { name: business.name },
+        details: { name: business.name, deletedCounts },
       });
-      return { deleted: true };
+      return { deleted: true, deletedCounts };
     }
   );
 
@@ -607,11 +733,20 @@ export async function adminRoutes(app) {
       const schema = z.object({
         ids: z.array(z.string()).min(1),
         action: z.enum(['activate', 'suspend', 'delete']),
+        confirmText: z.string().optional(),
       });
-      const { ids, action } = schema.parse(req.body);
+      const { ids, action, confirmText } = schema.parse(req.body);
+      let deletedCounts = null;
       if (action === 'delete') {
-        await Business.deleteMany({ _id: { $in: ids } });
-        await Subscription.deleteMany({ businessId: { $in: ids } });
+        if (String(confirmText || '').trim() !== 'DELETE') {
+          throw new AppError(
+            'Please type "DELETE" to permanently delete selected businesses.',
+            400,
+            'CONFIRM_TEXT_MISMATCH'
+          );
+        }
+        const targets = await Business.find({ _id: { $in: ids } });
+        deletedCounts = await cascadeDeleteBusinesses(targets);
       } else {
         const status = action === 'activate' ? 'active' : 'suspended';
         await Business.updateMany({ _id: { $in: ids } }, { $set: { status } });
@@ -622,9 +757,9 @@ export async function adminRoutes(app) {
         action: `business.bulk_${action}`,
         targetType: 'Business',
         targetId: ids.join(','),
-        details: { count: ids.length },
+        details: { count: ids.length, ...(deletedCounts ? { deletedCounts } : {}) },
       });
-      return { success: true, count: ids.length };
+      return { success: true, count: ids.length, ...(deletedCounts ? { deletedCounts } : {}) };
     }
   );
 
@@ -869,8 +1004,7 @@ export async function adminRoutes(app) {
         .map((m) => m.businessId?._id)
         .filter(Boolean);
 
-      const startOfToday = new Date();
-      startOfToday.setHours(0, 0, 0, 0);
+      const startOfToday = startOfIstDay();
 
       const [equipment, branches, categories, staffMembers, subscriptions, allBookings] = await Promise.all([
         businessIds.length
@@ -1145,19 +1279,18 @@ export async function adminRoutes(app) {
       const { period = 'month', fromDate, toDate, status = 'all' } = req.query || {};
       const now = new Date();
       let start = null;
-      let end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      let end = endOfIstDay(now);
       if (fromDate || toDate) {
-        start = fromDate ? new Date(`${fromDate}T00:00:00.000`) : new Date(0);
-        end = toDate ? new Date(`${toDate}T23:59:59.999`) : end;
+        start = fromDate ? parseIstDateStart(fromDate) : new Date(0);
+        end = toDate ? parseIstDateEnd(toDate) : end;
       } else if (period === 'today') {
-        start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        start = startOfIstDay(now);
       } else if (period === 'week') {
-        start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        start.setDate(start.getDate() - 6);
+        start = addIstDays(now, -6);
       } else if (period === 'month') {
-        start = new Date(now.getFullYear(), now.getMonth(), 1);
+        start = startOfIstMonth(now);
       } else if (period === 'year') {
-        start = new Date(now.getFullYear(), 0, 1);
+        start = startOfIstYear(now);
       } else {
         start = null;
         end = null;
@@ -1230,13 +1363,11 @@ export async function adminRoutes(app) {
       const bucketMap = new Map();
       const getBucket = (dt) => {
         const d = new Date(dt || Date.now());
-        const key = byMonth
-          ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-          : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const key = byMonth ? getIstMonthKey(d) : getIstDayKey(d);
         if (!bucketMap.has(key)) {
           const label = byMonth
-            ? d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
-            : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+            ? formatIstDate(d, { month: 'short', year: 'numeric' })
+            : formatIstDate(d, { day: '2-digit', month: 'short', year: 'numeric' });
           bucketMap.set(key, { key, label, paymentsCount: 0, collectedPaise: 0, refundedPaise: 0, netPaise: 0 });
         }
         return bucketMap.get(key);
@@ -1388,9 +1519,9 @@ export async function adminRoutes(app) {
         };
       }
       if (body.billingCycle) sub.billingCycle = body.billingCycle;
-      if (body.startDate) sub.startDate = new Date(`${body.startDate.slice(0, 10)}T00:00:00.000`);
+      if (body.startDate) sub.startDate = parseIstDateStart(body.startDate);
       if (body.renewalDate) {
-        sub.renewalDate = new Date(`${body.renewalDate.slice(0, 10)}T23:59:59.000`);
+        sub.renewalDate = parseIstDateEnd(body.renewalDate);
       } else if (body.extendDays) {
         const now = new Date();
         const base =
@@ -1445,12 +1576,12 @@ export async function adminRoutes(app) {
       const business = assertFound(await Business.findById(body.businessId), 'Business not found');
       const plan = assertFound(await SubscriptionPlan.findById(body.planId), 'Plan not found');
 
-      const startDt = new Date(`${body.startDate.slice(0, 10)}T00:00:00.000`);
-      const renewalDt = new Date(`${body.renewalDate.slice(0, 10)}T23:59:59.000`);
+      const startDt = parseIstDateStart(body.startDate);
+      const renewalDt = parseIstDateEnd(body.renewalDate);
       if (renewalDt < startDt) {
         throw new AppError('Renewal date cannot be before start date', 400, 'INVALID_DATES');
       }
-      const paidAt = body.paidDate ? new Date(`${body.paidDate.slice(0, 10)}T12:00:00.000`) : new Date();
+      const paidAt = body.paidDate ? new Date(`${body.paidDate.slice(0, 10)}T12:00:00.000+05:30`) : new Date();
 
       const sub = await Subscription.findOneAndUpdate(
         { businessId: business._id },
@@ -1516,8 +1647,8 @@ export async function adminRoutes(app) {
         title: body.amountPaise > 0 ? 'Subscription Activated!' : 'Plan Updated',
         body:
           body.amountPaise > 0
-            ? `${plan.name} plan activated (₹${amtRupees} received via ${body.method.toUpperCase()}). Valid till ${renewalDt.toLocaleDateString('en-IN')}.`
-            : `Your plan has been updated to ${plan.name}. Valid till ${renewalDt.toLocaleDateString('en-IN')}.`,
+            ? `${plan.name} plan activated (₹${amtRupees} received via ${body.method.toUpperCase()}). Valid till ${formatIstDate(renewalDt)}.`
+            : `Your plan has been updated to ${plan.name}. Valid till ${formatIstDate(renewalDt)}.`,
         type: 'subscription_payment',
         meta: { subscriptionId: String(sub._id) },
       });
@@ -1912,8 +2043,7 @@ export async function adminRoutes(app) {
         await Business.findById(req.params.id).populate('ownerId', 'name phone email'),
         'Business not found'
       );
-      const startOfToday = new Date();
-      startOfToday.setHours(0, 0, 0, 0);
+      const startOfToday = startOfIstDay();
 
       const [members, roles, equipmentCount, assetCount, bookingCount, subscription, branches, equipment, categories, recentBookings] =
         await Promise.all([

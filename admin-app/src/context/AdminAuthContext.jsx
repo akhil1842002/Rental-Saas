@@ -27,9 +27,13 @@ export function AdminAuthProvider({ children }) {
           setUser(res.data.user);
         } else {
           localStorage.removeItem('admin_token');
+          localStorage.removeItem('admin_refresh_token');
         }
       })
-      .catch(() => localStorage.removeItem('admin_token'))
+      .catch(() => {
+        localStorage.removeItem('admin_token');
+        localStorage.removeItem('admin_refresh_token');
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -39,6 +43,9 @@ export function AdminAuthProvider({ children }) {
       throw new Error('Super Admin or Platform Staff account required');
     }
     localStorage.setItem('admin_token', res.data.accessToken);
+    if (res.data.refreshToken) {
+      localStorage.setItem('admin_refresh_token', res.data.refreshToken);
+    }
     setUser(res.data.user);
     emitToast('success', 'Signed in successfully');
     return res.data;
@@ -46,6 +53,7 @@ export function AdminAuthProvider({ children }) {
 
   const logout = () => {
     localStorage.removeItem('admin_token');
+    localStorage.removeItem('admin_refresh_token');
     setUser(null);
   };
 

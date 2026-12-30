@@ -3,6 +3,13 @@ import { PlatformExpense } from '../models/PlatformExpense.js';
 import { BusinessMember } from '../models/BusinessMember.js';
 import { User } from '../models/User.js';
 import { Notification } from '../models/Notification.js';
+import {
+  addIstDays,
+  endOfIstDay,
+  formatIstDate,
+  getIstDayKey,
+  startOfIstDay,
+} from './timezone.js';
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 
@@ -113,9 +120,9 @@ export async function createTenantNotification({
 
 export async function runBookingRemindersJob() {
   const now = new Date();
-  const todayKey = now.toISOString().slice(0, 10);
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const todayKey = getIstDayKey(now);
+  const startOfToday = startOfIstDay(now);
+  const endOfToday = endOfIstDay(now);
   const endOfTomorrow = new Date(endOfToday.getTime() + 24 * 60 * 60 * 1000);
 
   const [upcomingPickups, dueTodayReturns, overdueReturns] = await Promise.all([
@@ -217,9 +224,9 @@ export async function runBookingRemindersJob() {
 
 export async function runPlatformBillRemindersJob() {
   const now = new Date();
-  const todayKey = now.toISOString().slice(0, 10);
-  const in3Days = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3, 23, 59, 59, 999);
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const todayKey = getIstDayKey(now);
+  const in3Days = endOfIstDay(addIstDays(now, 3));
+  const startOfToday = startOfIstDay(now);
 
   const dueBills = await PlatformExpense.find({
     status: 'pending',
@@ -230,7 +237,7 @@ export async function runPlatformBillRemindersJob() {
   for (const bill of dueBills) {
     const dueDt = new Date(bill.dueDate);
     const isOverdue = dueDt < startOfToday;
-    const isToday = dueDt.toISOString().slice(0, 10) === todayKey;
+    const isToday = getIstDayKey(dueDt) === todayKey;
     const rupees = Math.round((bill.amountPaise || 0) / 100);
     await createPlatformNotification({
       title: isOverdue
@@ -238,7 +245,7 @@ export async function runPlatformBillRemindersJob() {
         : isToday
         ? `Bill Due Today: ${bill.title}`
         : `Upcoming Bill Due: ${bill.title}`,
-      body: `₹${rupees.toLocaleString('en-IN')} due on ${dueDt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}. Mark paid in Subscription Reports.`,
+      body: `₹${rupees.toLocaleString('en-IN')} due on ${formatIstDate(dueDt, { day: '2-digit', month: 'short', year: 'numeric' })}. Mark paid in Subscription Reports.`,
       type: 'platform_bill_due',
       meta: { expenseId: String(bill._id), category: bill.category },
     });

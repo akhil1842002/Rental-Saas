@@ -13,6 +13,14 @@ import { createTenantNotification } from '../utils/notifications.js';
 import { Notification } from '../models/Notification.js';
 import { requirePermission } from '../middleware/auth.js';
 import { buildCategoryCsvTemplate } from '../utils/equipmentImport.js';
+import {
+  addIstDays,
+  endOfIstDay,
+  getIstDayKey,
+  startOfIstDay,
+  startOfIstMonth,
+  startOfIstYear,
+} from '../utils/timezone.js';
 import { assertFound } from '../utils/errors.js';
 
 export async function ownerDashboardRoutes(app) {
@@ -64,18 +72,18 @@ export async function ownerDashboardRoutes(app) {
       const businessId = req.businessId;
       const period = String(req.query.period || 'month').toLowerCase();
       const now = new Date();
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      const startOfMonth = startOfIstMonth(now);
+      const startOfDay = startOfIstDay(now);
+      const endOfDay = endOfIstDay(now);
       const next7Days = new Date(endOfDay.getTime() + 7 * 24 * 60 * 60 * 1000);
 
       let since = startOfMonth;
       if (period === 'today') {
         since = startOfDay;
       } else if (period === 'week') {
-        since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+        since = addIstDays(now, -6);
       } else if (period === 'year') {
-        since = new Date(now.getFullYear(), 0, 1);
+        since = startOfIstYear(now);
       } else if (period === 'all') {
         since = null;
       }
@@ -133,7 +141,7 @@ export async function ownerDashboardRoutes(app) {
           businessId,
           paymentType: { $nin: ['deposit', 'deposit_refund'] },
           ...(since ? { paidAt: { $gte: since } } : {}),
-        }).select('amountPaise paidAt'),
+        }).select('amountPaise paidAt paymentType'),
         Booking.find({
           businessId,
           ...(since ? { createdAt: { $gte: since } } : {}),
@@ -304,7 +312,7 @@ export async function ownerDashboardRoutes(app) {
       let periodRevenuePaise = 0;
       let todayRevenuePaise = 0;
       for (const p of periodPayments) {
-        const amt = p.amountPaise || 0;
+        const amt = p.paymentType === 'rental_refund' ? -(p.amountPaise || 0) : (p.amountPaise || 0);
         periodRevenuePaise += amt;
         if (p.paidAt && new Date(p.paidAt) >= startOfDay) {
           todayRevenuePaise += amt;
@@ -346,7 +354,7 @@ export async function ownerDashboardRoutes(app) {
             ? `${daysLeft}d`
             : null;
         if (milestone) {
-          const milestoneKey = `${subDoc._id}_${new Date(subDoc.renewalDate).toISOString().slice(0, 10)}_${milestone}`;
+          const milestoneKey = `${subDoc._id}_${getIstDayKey(subDoc.renewalDate)}_${milestone}`;
           const alreadySent = await Notification.findOne({
             scope: 'tenant',
             businessId,

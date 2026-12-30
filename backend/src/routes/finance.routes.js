@@ -85,7 +85,7 @@ export async function financeRoutes(app) {
     const schema = z.object({
       bookingId: z.string(),
       amountPaise: z.number().int().min(1),
-      paymentType: z.enum(['advance', 'rental', 'deposit', 'deposit_refund', 'final']).default('rental'),
+      paymentType: z.enum(['advance', 'rental', 'rental_refund', 'deposit', 'deposit_refund', 'final']).default('rental'),
       method: z.enum(['cash', 'upi', 'bank_transfer', 'card', 'other']).default('upi'),
       referenceNumber: z.string().optional().default(''),
       notes: z.string().optional().default(''),
@@ -125,6 +125,16 @@ export async function financeRoutes(app) {
           'REFUND_EXCEEDS_DEPOSIT'
         );
       }
+    } else if (body.paymentType === 'rental_refund') {
+      // paidAmountPaise is decremented on every rental_refund, so it tracks remaining refundable balance
+      const refundableRemaining = Math.max(0, booking.pricing?.paidAmountPaise || 0);
+      if (body.amountPaise > refundableRemaining) {
+        throw new AppError(
+          `Refund exceeds remaining refundable paid amount (₹${Math.round(refundableRemaining / 100)})`,
+          400,
+          'REFUND_EXCEEDS_PAID'
+        );
+      }
     }
     const invoice = await Invoice.findOne({ businessId: req.businessId, bookingId: booking._id });
 
@@ -141,7 +151,32 @@ export async function financeRoutes(app) {
       receivedBy: req.user._id,
     });
 
-    if (body.paymentType !== 'deposit' && body.paymentType !== 'deposit_refund') {
+    if (body.paymentType === 'rental_refund') {
+      const prevBalance = booking.pricing.balancePaise || 0;
+      const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
+      booking.pricing.paidAmountPaise = Math.max(0, (booking.pricing.paidAmountPaise || 0) - body.amountPaise);
+      booking.pricing.balancePaise = Math.max(
+        0,
+        (booking.pricing.totalAmountPaise || 0) - booking.pricing.paidAmountPaise - depositDeducted
+      );
+      await booking.save();
+
+      const balanceDelta = booking.pricing.balancePaise - prevBalance;
+      if (balanceDelta !== 0) {
+        await Customer.updateOne(
+          { _id: booking.customerId, businessId: req.businessId },
+          { $inc: { outstandingPaise: balanceDelta } }
+        );
+      }
+
+      if (invoice) {
+        invoice.paidPaise = booking.pricing.paidAmountPaise;
+        invoice.balancePaise = booking.pricing.balancePaise;
+        invoice.status =
+          invoice.balancePaise === 0 ? 'paid' : invoice.paidPaise > 0 ? 'partial' : 'unpaid';
+        await invoice.save();
+      }
+    } else if (body.paymentType !== 'deposit' && body.paymentType !== 'deposit_refund') {
       const prevBalance = booking.pricing.balancePaise;
       const depositDeducted = booking.returnInfo?.depositDeductedPaise || 0;
       booking.pricing.paidAmountPaise += body.amountPaise;

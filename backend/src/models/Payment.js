@@ -9,7 +9,7 @@ const paymentSchema = new mongoose.Schema(
     amountPaise: { type: Number, required: true, min: 1 },
     paymentType: {
       type: String,
-      enum: ['advance', 'rental', 'deposit', 'deposit_refund', 'final'],
+      enum: ['advance', 'rental', 'rental_refund', 'deposit', 'deposit_refund', 'deposit_adjustment', 'final'],
       default: 'rental',
     },
     method: {

@@ -26,6 +26,55 @@ export const api = axios.create({
   timeout: 45000,
 });
 
+let sessionExpiredHandler = null;
+let refreshPromise = null;
+
+export function setSessionExpiredHandler(fn) {
+  sessionExpiredHandler = fn;
+}
+
+const SKIP_REFRESH_PATHS = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/google',
+  '/auth/refresh',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+];
+
+function shouldSkipRefresh(url = '') {
+  return SKIP_REFRESH_PATHS.some((p) => url.includes(p));
+}
+
+async function refreshAccessToken() {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    const refreshToken = await AsyncStorage.getItem('owner_refresh_token');
+    if (!refreshToken) {
+      throw new Error('NO_REFRESH_TOKEN');
+    }
+    const res = await axios.post(
+      `${API_URL}/auth/refresh`,
+      { refreshToken },
+      { timeout: 30000 }
+    );
+    const nextAccess = res.data?.accessToken;
+    const nextRefresh = res.data?.refreshToken;
+    if (!nextAccess) {
+      throw new Error('INVALID_REFRESH_RESPONSE');
+    }
+    const updates = [['owner_token', nextAccess]];
+    if (nextRefresh) updates.push(['owner_refresh_token', nextRefresh]);
+    await AsyncStorage.multiSet(updates);
+    return nextAccess;
+  })();
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
+  }
+}
+
 api.interceptors.request.use(async (config) => {
   const token = await AsyncStorage.getItem('owner_token');
   const businessId = await AsyncStorage.getItem('owner_business_id');
@@ -37,4 +86,36 @@ api.interceptors.request.use(async (config) => {
   }
   return config;
 });
+
+api.interceptors.response.use(
+  (res) => res,
+  async (err) => {
+    const original = err.config;
+    const status = err.response?.status;
+    if (
+      status !== 401 ||
+      !original ||
+      original._retry ||
+      shouldSkipRefresh(original.url)
+    ) {
+      return Promise.reject(err);
+    }
+
+    original._retry = true;
+    try {
+      const nextAccess = await refreshAccessToken();
+      original.headers = original.headers || {};
+      original.headers.Authorization = `Bearer ${nextAccess}`;
+      return api(original);
+    } catch {
+      await AsyncStorage.multiRemove([
+        'owner_token',
+        'owner_refresh_token',
+        'owner_business_id',
+      ]);
+      if (sessionExpiredHandler) sessionExpiredHandler();
+      return Promise.reject(err);
+    }
+  }
+);
 

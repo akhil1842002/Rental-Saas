@@ -1,14 +1,48 @@
 import axios from 'axios';
 
+const BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
+
 export const adminApi = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api/v1',
+  baseURL: BASE_URL,
 });
 
 let activeRequests = 0;
 let activeMutations = 0;
 let unauthorizedHandler = null;
 let handlingUnauthorized = false;
+let refreshPromise = null;
 const listeners = new Set();
+
+const SKIP_REFRESH_PATHS = ['/auth/login', '/auth/refresh', '/auth/forgot-password', '/auth/reset-password'];
+
+function shouldSkipRefresh(url = '') {
+  return SKIP_REFRESH_PATHS.some((p) => url.includes(p));
+}
+
+async function refreshAdminToken() {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    const refreshToken = localStorage.getItem('admin_refresh_token');
+    if (!refreshToken) {
+      throw new Error('NO_REFRESH_TOKEN');
+    }
+    const res = await axios.post(`${BASE_URL}/auth/refresh`, { refreshToken });
+    const nextAccess = res.data?.accessToken;
+    const nextRefresh = res.data?.refreshToken;
+    if (!nextAccess) {
+      throw new Error('INVALID_REFRESH_RESPONSE');
+    }
+    localStorage.setItem('admin_token', nextAccess);
+    if (nextRefresh) localStorage.setItem('admin_refresh_token', nextRefresh);
+    handlingUnauthorized = false;
+    return nextAccess;
+  })();
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
+  }
+}
 
 function emitState(toast = null) {
   const payload = { activeRequests, activeMutations, toast };
@@ -85,16 +119,32 @@ adminApi.interceptors.response.use(
     if (cfg._trackedReq || toast) emitState(toast);
     return res;
   },
-  (err) => {
+  async (err) => {
     const cfg = err.config || {};
     if (cfg._trackedReq) activeRequests = Math.max(0, activeRequests - 1);
     if (cfg._trackedMut) activeMutations = Math.max(0, activeMutations - 1);
 
     const status = err.response?.status;
     const url = cfg.url || '';
-    if (status === 401 && !url.includes('/auth/login')) {
+    if (status === 401 && !shouldSkipRefresh(url)) {
+      if (!cfg._retry) {
+        cfg._retry = true;
+        try {
+          const nextAccess = await refreshAdminToken();
+          cfg._trackedReq = false;
+          cfg._trackedMut = false;
+          cfg.headers = cfg.headers || {};
+          cfg.headers.Authorization = `Bearer ${nextAccess}`;
+          emitState(null);
+          return adminApi(cfg);
+        } catch {
+          // Fall through to logout/redirect below
+        }
+      }
+
       const hadToken = Boolean(localStorage.getItem('admin_token'));
       localStorage.removeItem('admin_token');
+      localStorage.removeItem('admin_refresh_token');
       if (!handlingUnauthorized) {
         handlingUnauthorized = true;
         if (unauthorizedHandler) {

@@ -21,8 +21,9 @@ import { requirePermission, requireAnyPermission } from '../middleware/auth.js';
 import { AppError, assertFound } from '../utils/errors.js';
 import { recordAudit } from '../utils/audit.js';
 import { createPlatformNotification, createTenantNotification } from '../utils/notifications.js';
-import { assertPlanLimit } from '../utils/planLimits.js';
+import { assertPlanFeature, assertPlanLimit, getSubscriptionFeatures } from '../utils/planLimits.js';
 import { buildPaginationMeta, parsePageParams } from '../utils/pagination.js';
+import { getIstMonthKey } from '../utils/timezone.js';
 import { indianPhoneRequired } from '../utils/validators.js';
 
 function escapeRegex(value) {
@@ -138,6 +139,7 @@ export async function teamRoutes(app) {
   });
 
   app.post('/roles', { preHandler: requirePermission('roles.manage') }, async (req, reply) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'roles', label: 'Custom roles & permissions' });
     const schema = z.object({
       name: z.string().min(2),
       description: z.string().optional().default(''),
@@ -182,6 +184,7 @@ export async function teamRoutes(app) {
   });
 
   app.patch('/roles/:id', { preHandler: requirePermission('roles.manage') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'roles', label: 'Custom roles & permissions' });
     const schema = z.object({
       name: z.string().min(2).optional(),
       description: z.string().optional(),
@@ -219,6 +222,7 @@ export async function teamRoutes(app) {
   });
 
   app.delete('/roles/:id', { preHandler: requirePermission('roles.manage') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'roles', label: 'Custom roles & permissions' });
     const role = assertFound(
       await TenantRole.findOne({ _id: req.params.id, businessId: req.businessId }),
       'Role not found'
@@ -422,8 +426,7 @@ export async function teamRoutes(app) {
   });
 
   app.get('/employees/:id/salaries', { preHandler: requirePermission('employees.view') }, async (req) => {
-    const now = new Date();
-    const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const fallbackMonth = getIstMonthKey();
     const rawMonth = String(req.query?.month || fallbackMonth).trim();
     const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : fallbackMonth;
 
@@ -480,6 +483,7 @@ export async function teamRoutes(app) {
   });
 
   app.post('/employees/:id/salaries', { preHandler: requirePermission('employees.manage') }, async (req, reply) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'salaries', label: 'Staff salaries' });
     const member = assertFound(
       await BusinessMember.findOne({ _id: req.params.id, businessId: req.businessId }).populate('userId', 'name'),
       'Staff member not found'
@@ -505,6 +509,7 @@ export async function teamRoutes(app) {
   });
 
   app.delete('/employees/salaries/:salaryId', { preHandler: requirePermission('employees.manage') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'salaries', label: 'Staff salaries' });
     const deleted = await StaffSalary.findOneAndDelete({
       _id: req.params.salaryId,
       businessId: req.businessId,
@@ -553,6 +558,8 @@ export async function teamRoutes(app) {
 
     const { isWhatsappNumber, email, ...bizFields } = body;
     const update = { ...bizFields };
+    let oldOwnerPhone = '';
+    let newOwnerPhone = '';
     if (bizFields.phone !== undefined && req.membership?.isOwner) {
       const cleanPhone = bizFields.phone.trim();
       const dupPhone = await User.findOne({ phone: cleanPhone, _id: { $ne: req.user._id } });
@@ -560,6 +567,8 @@ export async function teamRoutes(app) {
         throw new AppError('This mobile number is already registered with another account', 409, 'PHONE_EXISTS');
       }
       update.phone = cleanPhone;
+      oldOwnerPhone = String(req.user?.phone || '').trim();
+      newOwnerPhone = cleanPhone;
     }
     if (email !== undefined) {
       const cleanEmail = email ? email.trim().toLowerCase() : '';
@@ -608,6 +617,24 @@ export async function teamRoutes(app) {
         updatedUser = await User.findByIdAndUpdate(req.user._id, userUpdateDoc, { new: true }).select(
           '-passwordHash -resetOtp'
         );
+      }
+      if (newOwnerPhone && newOwnerPhone !== oldOwnerPhone) {
+        await recordAudit({
+          scope: 'tenant',
+          businessId: req.businessId,
+          actor: req.user,
+          action: 'owner.phone_changed',
+          targetType: 'User',
+          targetId: req.user._id,
+          details: { oldPhone: oldOwnerPhone, newPhone: newOwnerPhone },
+        });
+        await createTenantNotification({
+          businessId: req.businessId,
+          title: 'Registered Phone Number Updated',
+          body: `Owner mobile number changed from ${oldOwnerPhone} to ${newOwnerPhone}.`,
+          type: 'security_alert',
+          meta: { oldPhone: oldOwnerPhone, newPhone: newOwnerPhone },
+        });
       }
     }
 
@@ -678,6 +705,7 @@ export async function teamRoutes(app) {
     }
     return {
       subscription: subDoc,
+      features: getSubscriptionFeatures(subDoc),
       plans,
       payments,
       usage: { equipmentCount, assetCount, branchCount, staffCount },

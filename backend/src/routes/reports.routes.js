@@ -6,28 +6,39 @@ import { Expense } from '../models/Expense.js';
 import { Payment } from '../models/Payment.js';
 import { StaffSalary } from '../models/StaffSalary.js';
 import { requirePermission } from '../middleware/auth.js';
+import { assertPlanFeature } from '../utils/planLimits.js';
+import {
+  addIstDays,
+  endOfIstDay,
+  formatIstDate,
+  getIstDayKey,
+  getIstMonthKey,
+  parseIstDateEnd,
+  parseIstDateStart,
+  startOfIstDay,
+  startOfIstMonth,
+  startOfIstYear,
+} from '../utils/timezone.js';
 
 function resolveRange({ period = 'month', fromDate, toDate, clientDate }) {
-  const now = clientDate ? new Date(`${clientDate}T12:00:00.000`) : new Date();
+  const ref = clientDate ? new Date(`${clientDate}T12:00:00.000+05:30`) : new Date();
   if (fromDate || toDate) {
-    const start = fromDate ? new Date(`${fromDate}T00:00:00.000`) : new Date(0);
-    const end = toDate ? new Date(`${toDate}T23:59:59.999`) : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const start = fromDate ? parseIstDateStart(fromDate) : new Date(0);
+    const end = toDate ? parseIstDateEnd(toDate) : endOfIstDay(ref);
     return { start, end };
   }
-  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const end = endOfIstDay(ref);
   if (period === 'today') {
-    return { start: new Date(now.getFullYear(), now.getMonth(), now.getDate()), end };
+    return { start: startOfIstDay(ref), end };
   }
   if (period === 'week') {
-    const s = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    s.setDate(s.getDate() - 6);
-    return { start: s, end };
+    return { start: addIstDays(ref, -6), end };
   }
   if (period === 'month') {
-    return { start: new Date(now.getFullYear(), now.getMonth(), 1), end };
+    return { start: startOfIstMonth(ref), end };
   }
   if (period === 'year') {
-    return { start: new Date(now.getFullYear(), 0, 1), end };
+    return { start: startOfIstYear(ref), end };
   }
   return { start: null, end: null };
 }
@@ -50,6 +61,7 @@ function getBookingFeeTotals(b) {
 
 export async function reportsRoutes(app) {
   app.get('/reports/summary', { preHandler: requirePermission('reports.view') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'reports', label: 'Advanced reports' });
     const businessId = req.businessId;
     const { period = 'month', fromDate, toDate, clientDate } = req.query || {};
     const { start, end } = resolveRange({ period, fromDate, toDate, clientDate });
@@ -92,7 +104,7 @@ export async function reportsRoutes(app) {
     ]);
 
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfToday = startOfIstDay(now);
     const quotationsCount = allBookings.filter((b) => b.status === 'quotation').length;
     const bookings = allBookings.filter((b) => b.status !== 'quotation');
     const activeBookings = bookings.filter((b) => b.status !== 'cancelled');
@@ -110,13 +122,17 @@ export async function reportsRoutes(app) {
 
     const collectedPaise = payments
       .filter((p) => p.paymentType !== 'deposit' && p.paymentType !== 'deposit_refund')
-      .reduce((acc, p) => acc + (p.amountPaise || 0), 0);
+      .reduce(
+        (acc, p) => acc + (p.paymentType === 'rental_refund' ? -(p.amountPaise || 0) : (p.amountPaise || 0)),
+        0
+      );
     const maintenanceCostPaise = maintenance.reduce((acc, m) => acc + (m.costPaise || 0), 0);
 
     const byMethod = { upi: 0, cash: 0, bank_transfer: 0, card: 0, other: 0 };
     for (const p of payments) {
       if (p.paymentType === 'deposit' || p.paymentType === 'deposit_refund') continue;
-      byMethod[p.method] = (byMethod[p.method] || 0) + (p.amountPaise || 0);
+      const signedAmt = p.paymentType === 'rental_refund' ? -(p.amountPaise || 0) : (p.amountPaise || 0);
+      byMethod[p.method] = (byMethod[p.method] || 0) + signedAmt;
     }
 
     const maintByEquip = new Map();
@@ -263,13 +279,11 @@ export async function reportsRoutes(app) {
     const bucketMap = new Map();
     const getBucket = (dt) => {
       const d = new Date(dt || Date.now());
-      const key = byMonth
-        ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-        : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const key = byMonth ? getIstMonthKey(d) : getIstDayKey(d);
       if (!bucketMap.has(key)) {
         const label = byMonth
-          ? d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
-          : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+          ? formatIstDate(d, { month: 'short', year: 'numeric' })
+          : formatIstDate(d, { day: '2-digit', month: 'short', year: 'numeric' });
         bucketMap.set(key, { key, label, bookings: 0, billedPaise: 0, collectedPaise: 0, maintenancePaise: 0, expensesPaise: 0, staffPaise: 0, salaryPaise: 0, netPaise: 0 });
       }
       return bucketMap.get(key);
@@ -295,7 +309,7 @@ export async function reportsRoutes(app) {
     for (const p of payments) {
       if (p.paymentType === 'deposit' || p.paymentType === 'deposit_refund') continue;
       const row = getBucket(p.paidAt || p.createdAt);
-      row.collectedPaise += p.amountPaise || 0;
+      row.collectedPaise += p.paymentType === 'rental_refund' ? -(p.amountPaise || 0) : (p.amountPaise || 0);
     }
     for (const m of maintenance) {
       const row = getBucket(m.scheduledDate || m.createdAt);

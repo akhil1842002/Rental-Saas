@@ -461,6 +461,7 @@ test('GET /reports/summary excludes deposit & deposit_refund, populates staffPai
   t.after(() => app.close());
   const ctx = makeOwnerContext(t);
   const today = new Date();
+  t.mock.method(Subscription, 'findOne', () => ({ populate: async () => null }));
 
   t.mock.method(Booking, 'find', () => ({
     select: async () => [
@@ -618,13 +619,22 @@ test('POST /bookings/:id/return matches by assetId, releases asset immediately, 
     save: async () => {},
   };
 
+  const createdPayments = [];
   t.mock.method(Booking, 'findOne', async () => fakeBooking);
   t.mock.method(EquipmentAsset, 'updateOne', async (filter, upd) => {
     released.push({ assetId: String(filter._id), status: upd.$set.status });
   });
   t.mock.method(Customer, 'updateOne', async () => {});
   t.mock.method(Invoice, 'findOne', async () => null);
-  t.mock.method(Payment, 'create', async (doc) => doc);
+  t.mock.method(Payment, 'findOne', () => ({
+    sort: () => ({
+      select: async () => ({ method: 'upi' }),
+    }),
+  }));
+  t.mock.method(Payment, 'create', async (doc) => {
+    createdPayments.push(doc);
+    return doc;
+  });
 
   const partialRes = await app.inject({
     method: 'POST',
@@ -662,12 +672,30 @@ test('POST /bookings/:id/return matches by assetId, releases asset immediately, 
   assert.equal(fakeBooking.returnInfo.depositDeductedPaise, 32000);
   assert.equal(fakeBooking.returnInfo.depositRefundedPaise, 18000);
   assert.equal(fakeBooking.pricing.balancePaise, 0);
+  assert.equal(createdPayments.length, 2);
+  assert.equal(createdPayments[0].paymentType, 'deposit_adjustment');
+  assert.equal(createdPayments[0].amountPaise, 32000);
+  assert.equal(createdPayments[0].method, 'upi');
+  assert.equal(createdPayments[1].paymentType, 'deposit_refund');
+  assert.equal(createdPayments[1].amountPaise, 18000);
+  assert.equal(createdPayments[1].method, 'cash');
+  // Validate enum acceptance on Payment schema
+  const sampleAdj = new Payment({
+    businessId: ctx.businessId,
+    bookingId,
+    customerId: fakeBooking.customerId,
+    amountPaise: 32000,
+    paymentType: 'deposit_adjustment',
+    method: 'upi',
+  });
+  assert.equal(sampleAdj.validateSync(), undefined);
 });
 
 test('attendance rejects impossible calendar dates and months', async (t) => {
   const app = await buildApp();
   t.after(() => app.close());
   const ctx = makeOwnerContext(t);
+  t.mock.method(Subscription, 'findOne', () => ({ populate: async () => null }));
 
   const badDate = await app.inject({
     method: 'GET',
@@ -696,6 +724,7 @@ test('POST /maintenance rejects insufficient bulk stock and DELETE /customers/:i
   const app = await buildApp();
   t.after(() => app.close());
   const ctx = makeOwnerContext(t);
+  t.mock.method(Subscription, 'findOne', () => ({ populate: async () => null }));
 
   t.mock.method(Equipment, 'findOne', async () => ({
     _id: new mongoose.Types.ObjectId(),

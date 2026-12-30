@@ -3,6 +3,8 @@ import { StaffAttendance } from '../models/StaffAttendance.js';
 import { BusinessMember } from '../models/BusinessMember.js';
 import { requireAnyPermission, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../utils/errors.js';
+import { assertPlanFeature } from '../utils/planLimits.js';
+import { getIstMonthKey } from '../utils/timezone.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -31,6 +33,7 @@ const markSchema = z.object({
 
 export async function attendanceRoutes(app) {
   app.get('/attendance', { preHandler: requireAnyPermission(['attendance.view', 'attendance.manage']) }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'attendance', label: 'Staff attendance' });
     const date = String(req.query?.date || '').trim();
     if (!isValidIsoDate(date)) {
       throw new AppError('Invalid date format (use YYYY-MM-DD)', 400, 'INVALID_DATE');
@@ -60,6 +63,7 @@ export async function attendanceRoutes(app) {
   });
 
   app.post('/attendance', { preHandler: requirePermission('attendance.manage') }, async (req) => {
+    await assertPlanFeature({ businessId: req.businessId, feature: 'attendance', label: 'Staff attendance' });
     const body = markSchema.parse(req.body || {});
     const targetMember = await BusinessMember.findOne({ _id: body.staffId, businessId: req.businessId })
       .populate('userId', 'name')
@@ -102,8 +106,8 @@ export async function attendanceRoutes(app) {
   });
 
   app.get('/attendance/summary', { preHandler: requireAnyPermission(['attendance.view', 'attendance.manage']) }, async (req) => {
-    const now = new Date();
-    const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    await assertPlanFeature({ businessId: req.businessId, feature: 'attendance', label: 'Staff attendance' });
+    const fallbackMonth = getIstMonthKey();
     const month = String(req.query?.month || fallbackMonth).trim();
     if (!isValidYearMonth(month)) {
       throw new AppError('Invalid month format (use YYYY-MM)', 400, 'INVALID_MONTH');

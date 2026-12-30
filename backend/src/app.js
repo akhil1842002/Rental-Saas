@@ -213,6 +213,12 @@ export async function buildApp() {
         code: 'DUPLICATE_KEY',
       });
     }
+    if (error?.name === 'CastError') {
+      return reply.code(400).send({
+        error: 'Invalid ID format',
+        code: 'INVALID_ID',
+      });
+    }
     app.log.error(error);
     return reply.code(500).send({
       error: 'Internal server error',

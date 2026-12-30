@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ReqStar } from '../components/ReqStar';
 import { FastTextInput, flushAllFastInputs } from '../components/FastInput';
 import { Ionicons } from '@expo/vector-icons';
@@ -370,13 +371,21 @@ export function LoginScreen() {
   };
 
   const selectedPlan = plans.find((p) => p._id === reg.planId);
+  const insets = useSafeAreaInsets();
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={styles.container}
     >
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingTop: Math.max(18, insets.top + 8), paddingBottom: Math.max(18, insets.bottom + 8) },
+        ]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={[styles.card, shadow]}>
           <View style={styles.logoBadge}>
             <Text style={styles.logoText}>R</Text>

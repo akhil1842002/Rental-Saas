@@ -31,6 +31,12 @@ export async function requireAuth(req) {
   if (!user || user.status !== 'active') {
     throw new AppError('User account is inactive or not found', 401, 'UNAUTHORIZED');
   }
+  const lastSeenMs = user.lastLoginAt ? new Date(user.lastLoginAt).getTime() : 0;
+  if (!lastSeenMs || Date.now() - lastSeenMs > 60 * 1000) {
+    const now = new Date();
+    user.lastLoginAt = now;
+    User.updateOne({ _id: user._id }, { $set: { lastLoginAt: now } }).catch(() => {});
+  }
   req.user = user;
 }
 

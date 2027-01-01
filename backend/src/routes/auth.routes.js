@@ -382,6 +382,7 @@ export async function authRoutes(app) {
       userType: 'business_owner',
       isWhatsappNumber: body.isWhatsappNumber !== false,
       otpChannel: 'sms',
+      lastLoginAt: new Date(),
     });
 
     const business = await Business.create({

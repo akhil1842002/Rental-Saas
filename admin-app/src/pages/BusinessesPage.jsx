@@ -118,6 +118,8 @@ export function BusinessesPage() {
   const [broadcastForm, setBroadcastForm] = useState({ title: '', message: '', targetStatus: 'active' });
   const [broadcastSaving, setBroadcastSaving] = useState(false);
   const [broadcastMsg, setBroadcastMsg] = useState('');
+  const [broadcastsList, setBroadcastsList] = useState([]);
+  const [broadcastsLoading, setBroadcastsLoading] = useState(false);
   const [equipSearch, setEquipSearch] = useState('');
   const [equipCatFilter, setEquipCatFilter] = useState('all');
   const [equipPage, setEquipPage] = useState(0);
@@ -386,6 +388,31 @@ export function BusinessesPage() {
     fetchList();
   };
 
+  const fetchBroadcasts = async () => {
+    setBroadcastsLoading(true);
+    try {
+      const res = await adminApi.get('/admin/notifications/broadcasts');
+      setBroadcastsList(res.data?.broadcasts || []);
+    } catch {
+      setBroadcastsList([]);
+    } finally {
+      setBroadcastsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (openBroadcast) {
+      fetchBroadcasts();
+    }
+  }, [openBroadcast]);
+
+  const handleDeleteBroadcast = async (item) => {
+    const id = item.broadcastId || `${item.title}::${item.message}`;
+    const res = await adminApi.delete(`/admin/notifications/broadcasts/${encodeURIComponent(id)}`);
+    setBroadcastMsg(`Deleted broadcast "${item.title}" (${res.data?.deletedCount || 0} notification(s) removed).`);
+    await fetchBroadcasts();
+  };
+
   const handleSendBroadcast = async (e) => {
     e.preventDefault();
     if (!broadcastForm.title.trim() || !broadcastForm.message.trim()) return;
@@ -393,8 +420,8 @@ export function BusinessesPage() {
     try {
       const res = await adminApi.post('/admin/notifications/broadcast', broadcastForm);
       setBroadcastMsg(`Announcement sent to ${res.data?.sent || 0} business(es).`);
-      setOpenBroadcast(false);
       setBroadcastForm({ title: '', message: '', targetStatus: 'active' });
+      await fetchBroadcasts();
     } finally {
       setBroadcastSaving(false);
     }
@@ -1120,11 +1147,11 @@ export function BusinessesPage() {
                   <TableCell>
                     <Typography variant="body2">{b.ownerId?.name || '-'}</Typography>
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{b.phone}</Typography>
-                    {b.ownerId?.lastLoginAt && (
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                        Login: {new Date(b.ownerId.lastLoginAt).toLocaleDateString('en-IN')}
-                      </Typography>
-                    )}
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                      {b.ownerId?.lastLoginAt
+                        ? `Login: ${new Date(b.ownerId.lastLoginAt).toLocaleString('en-IN')}`
+                        : 'Login: -'}
+                    </Typography>
                   </TableCell>
                   <TableCell>
                     <Typography variant="body2">{b.town || '-'}</Typography>
@@ -1471,10 +1498,55 @@ export function BusinessesPage() {
                 <MenuItem value="active">Active Businesses Only</MenuItem>
                 <MenuItem value="all">All Businesses</MenuItem>
               </TextField>
+
+              <Divider sx={{ my: 0.5 }} />
+              <Typography variant="subtitle2" fontWeight={700}>
+                Sent Broadcasts ({broadcastsList.length}){broadcastsLoading ? ' • Loading...' : ''}
+              </Typography>
+              {broadcastsList.length === 0 ? (
+                <Typography variant="caption" color="text.secondary">
+                  No broadcasts sent yet.
+                </Typography>
+              ) : (
+                <Stack spacing={1} sx={{ maxHeight: 220, overflowY: 'auto' }}>
+                  {broadcastsList.map((br) => (
+                    <Box
+                      key={br._id}
+                      sx={{
+                        p: 1.25,
+                        border: '1px solid',
+                        borderColor: 'divider',
+                        borderRadius: '10px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: 1,
+                      }}
+                    >
+                      <Box sx={{ minWidth: 0, flex: 1 }}>
+                        <Typography variant="body2" fontWeight={700} noWrap>
+                          {br.title}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                          {br.message}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {br.recipientsCount || 0} business(es) • {br.createdAt ? new Date(br.createdAt).toLocaleString('en-IN') : ''}
+                        </Typography>
+                      </Box>
+                      <Tooltip title="Delete this broadcast from all businesses">
+                        <IconButton size="small" color="error" onClick={() => handleDeleteBroadcast(br)}>
+                          <DeleteIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
             </Stack>
           </DialogContent>
           <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setOpenBroadcast(false)} disabled={broadcastSaving}>Cancel</Button>
+            <Button onClick={() => setOpenBroadcast(false)} disabled={broadcastSaving}>Close</Button>
             <Button type="submit" variant="contained" startIcon={<BroadcastIcon />} disabled={broadcastSaving}>
               {broadcastSaving ? 'Sending...' : 'Send Broadcast'}
             </Button>

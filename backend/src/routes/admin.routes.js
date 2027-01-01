@@ -3266,6 +3266,7 @@ async function cascadeDeleteBusinesses(businesses) {
       const { title, message, targetStatus } = schema.parse(req.body || {});
       const filter = targetStatus === 'active' ? { status: 'active' } : {};
       const businesses = await Business.find(filter).select('_id').lean();
+      const broadcastId = new mongoose.Types.ObjectId().toString();
       if (businesses.length > 0) {
         await Notification.insertMany(
           businesses.map((b) => ({
@@ -3274,6 +3275,7 @@ async function cascadeDeleteBusinesses(businesses) {
             type: 'platform_announcement',
             title,
             message,
+            meta: { broadcastId, targetStatus },
           }))
         );
       }
@@ -3282,10 +3284,65 @@ async function cascadeDeleteBusinesses(businesses) {
         actorUserId: req.user._id,
         action: 'PLATFORM_BROADCAST_SENT',
         targetType: 'Notification',
-        targetId: 'broadcast',
+        targetId: broadcastId,
         details: { title, targetStatus, recipientBusinesses: businesses.length },
       });
-      return { sent: businesses.length };
+      return { sent: businesses.length, broadcastId };
+    }
+  );
+
+  app.get(
+    '/admin/notifications/broadcasts',
+    { preHandler: requirePlatformPermission('platform.dashboard.view') },
+    async () => {
+      const broadcasts = await Notification.aggregate([
+        { $match: { scope: 'tenant', type: 'platform_announcement' } },
+        {
+          $group: {
+            _id: {
+              $ifNull: ['$meta.broadcastId', { $concat: ['$title', '::', '$message'] }],
+            },
+            broadcastId: { $first: '$meta.broadcastId' },
+            title: { $first: '$title' },
+            message: { $first: '$message' },
+            recipientsCount: { $sum: 1 },
+            createdAt: { $max: '$createdAt' },
+          },
+        },
+        { $sort: { createdAt: -1 } },
+        { $limit: 50 },
+      ]);
+      return { broadcasts };
+    }
+  );
+
+  app.delete(
+    '/admin/notifications/broadcasts/:broadcastId',
+    { preHandler: requirePlatformPermission('platform.dashboard.view') },
+    async (req) => {
+      const key = decodeURIComponent(String(req.params.broadcastId || ''));
+      const filter = key.includes('::')
+        ? {
+            scope: 'tenant',
+            type: 'platform_announcement',
+            title: key.split('::')[0],
+            message: key.split('::').slice(1).join('::'),
+          }
+        : {
+            scope: 'tenant',
+            type: 'platform_announcement',
+            'meta.broadcastId': key,
+          };
+      const res = await Notification.deleteMany(filter);
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'PLATFORM_BROADCAST_DELETED',
+        targetType: 'Notification',
+        targetId: key,
+        details: { deletedNotifications: res?.deletedCount || 0 },
+      });
+      return { deleted: true, deletedCount: res?.deletedCount || 0 };
     }
   );
 }

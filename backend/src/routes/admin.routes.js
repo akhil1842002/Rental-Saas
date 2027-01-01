@@ -2760,7 +2760,7 @@ async function cascadeDeleteBusinesses(businesses) {
           scope: 'platform',
           type: 'subscription_expiring',
           title: `Subscription Expiring (${daysLeft}d left): ${s.businessId.name}`,
-          message: `${s.businessId.name} (${s.planId?.name || 'Trial'}) expires on ${formatIstDate(s.renewalDate)}.`,
+          body: `${s.businessId.name} (${s.planId?.name || 'Trial'}) expires on ${formatIstDate(s.renewalDate)}.`,
           meta: {
             subscriptionId: String(s._id),
             businessId: String(s.businessId._id),
@@ -3064,7 +3064,7 @@ async function cascadeDeleteBusinesses(businesses) {
       const summary = await cascadeDeleteBookings(business._id, [booking]);
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'BOOKING_DELETED_CASCADE',
         targetType: 'Booking',
         targetId: String(booking._id),
@@ -3102,7 +3102,7 @@ async function cascadeDeleteBusinesses(businesses) {
       const summary = await cascadeDeleteBookings(business._id, bookings);
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'BOOKINGS_BULK_DELETED_CASCADE',
         targetType: 'Business',
         targetId: String(business._id),
@@ -3127,7 +3127,7 @@ async function cascadeDeleteBusinesses(businesses) {
       await Customer.deleteOne({ _id: customer._id, businessId: business._id });
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'CUSTOMER_DELETED_CASCADE',
         targetType: 'Customer',
         targetId: String(customer._id),
@@ -3148,7 +3148,7 @@ async function cascadeDeleteBusinesses(businesses) {
       const custRes = await Customer.deleteMany({ _id: { $in: customerIds }, businessId: business._id });
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'CUSTOMERS_BULK_DELETED_CASCADE',
         targetType: 'Business',
         targetId: String(business._id),
@@ -3176,7 +3176,7 @@ async function cascadeDeleteBusinesses(businesses) {
       }
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'EQUIPMENT_BULK_DELETED',
         targetType: 'Business',
         targetId: String(business._id),
@@ -3199,7 +3199,7 @@ async function cascadeDeleteBusinesses(businesses) {
       });
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'STAFF_BULK_DELETED',
         targetType: 'Business',
         targetId: String(business._id),
@@ -3239,11 +3239,11 @@ async function cascadeDeleteBusinesses(businesses) {
         businessId: business._id,
         type: 'subscription_extended',
         title: `Subscription Extended by ${days} Day(s)`,
-        message: `Your ${sub.planId?.name || 'RentFlow'} plan is now active until ${formatIstDate(nextDate)}.`,
+        body: `Your ${sub.planId?.name || 'RentFlow'} plan is now active until ${formatIstDate(nextDate)}.`,
       });
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'SUBSCRIPTION_EXTENDED',
         targetType: 'Subscription',
         targetId: String(sub._id),
@@ -3274,14 +3274,14 @@ async function cascadeDeleteBusinesses(businesses) {
             businessId: b._id,
             type: 'platform_announcement',
             title,
-            message,
+            body: message,
             meta: { broadcastId, targetStatus },
           }))
         );
       }
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'PLATFORM_BROADCAST_SENT',
         targetType: 'Notification',
         targetId: broadcastId,
@@ -3300,11 +3300,11 @@ async function cascadeDeleteBusinesses(businesses) {
         {
           $group: {
             _id: {
-              $ifNull: ['$meta.broadcastId', { $concat: ['$title', '::', '$message'] }],
+              $ifNull: ['$meta.broadcastId', { $concat: ['$title', '::', '$body'] }],
             },
             broadcastId: { $first: '$meta.broadcastId' },
             title: { $first: '$title' },
-            message: { $first: '$message' },
+            message: { $first: '$body' },
             recipientsCount: { $sum: 1 },
             createdAt: { $max: '$createdAt' },
           },
@@ -3326,7 +3326,7 @@ async function cascadeDeleteBusinesses(businesses) {
             scope: 'tenant',
             type: 'platform_announcement',
             title: key.split('::')[0],
-            message: key.split('::').slice(1).join('::'),
+            body: key.split('::').slice(1).join('::'),
           }
         : {
             scope: 'tenant',
@@ -3336,7 +3336,7 @@ async function cascadeDeleteBusinesses(businesses) {
       const res = await Notification.deleteMany(filter);
       await recordAudit({
         scope: 'platform',
-        actorUserId: req.user._id,
+        actor: req.user,
         action: 'PLATFORM_BROADCAST_DELETED',
         targetType: 'Notification',
         targetId: key,

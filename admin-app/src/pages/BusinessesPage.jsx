@@ -38,6 +38,8 @@ import {
 } from '@mui/material';
 import {
   Add as AddIcon,
+  Campaign as BroadcastIcon,
+  DeleteOutline as DeleteIcon,
   Download as DownloadIcon,
   UploadFile as UploadFileIcon,
   VisibilityOutlined as ViewIcon,
@@ -88,8 +90,34 @@ export function BusinessesPage() {
   const [orderSearch, setOrderSearch] = useState('');
   const [orderDateFilter, setOrderDateFilter] = useState('all');
   const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+  const [orderCustomerFilter, setOrderCustomerFilter] = useState('all');
   const [orderPage, setOrderPage] = useState(0);
   const [orderRowsPerPage, setOrderRowsPerPage] = useState(5);
+  const [selectedOrderIds, setSelectedOrderIds] = useState([]);
+  const [orderDeleteConfirm, setOrderDeleteConfirm] = useState(null);
+  const [orderDeleteMsg, setOrderDeleteMsg] = useState('');
+  const [remoteOrders, setRemoteOrders] = useState([]);
+  const [remoteOrdersTotal, setRemoteOrdersTotal] = useState(0);
+  const [remoteOrdersLoading, setRemoteOrdersLoading] = useState(false);
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerPage, setCustomerPage] = useState(0);
+  const [customerRowsPerPage, setCustomerRowsPerPage] = useState(5);
+  const [customerDeleteTarget, setCustomerDeleteTarget] = useState(null);
+  const [customerDeleteMsg, setCustomerDeleteMsg] = useState('');
+  const [selectedEquipIds, setSelectedEquipIds] = useState([]);
+  const [equipBulkDeleteOpen, setEquipBulkDeleteOpen] = useState(false);
+  const [equipBulkMsg, setEquipBulkMsg] = useState('');
+  const [selectedStaffIds, setSelectedStaffIds] = useState([]);
+  const [staffBulkDeleteOpen, setStaffBulkDeleteOpen] = useState(false);
+  const [staffBulkMsg, setStaffBulkMsg] = useState('');
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState([]);
+  const [customerBulkDeleteOpen, setCustomerBulkDeleteOpen] = useState(false);
+  const [extendSaving, setExtendSaving] = useState(false);
+  const [extendMsg, setExtendMsg] = useState('');
+  const [openBroadcast, setOpenBroadcast] = useState(false);
+  const [broadcastForm, setBroadcastForm] = useState({ title: '', message: '', targetStatus: 'active' });
+  const [broadcastSaving, setBroadcastSaving] = useState(false);
+  const [broadcastMsg, setBroadcastMsg] = useState('');
   const [equipSearch, setEquipSearch] = useState('');
   const [equipCatFilter, setEquipCatFilter] = useState('all');
   const [equipPage, setEquipPage] = useState(0);
@@ -226,13 +254,175 @@ export function BusinessesPage() {
     setOrderSearch('');
     setOrderDateFilter('all');
     setOrderStatusFilter('all');
+    setOrderCustomerFilter('all');
     setOrderPage(0);
+    setSelectedOrderIds([]);
+    setOrderDeleteConfirm(null);
+    setOrderDeleteMsg('');
+    setRemoteOrders([]);
+    setRemoteOrdersTotal(0);
+    setCustomerSearch('');
+    setCustomerPage(0);
+    setCustomerDeleteTarget(null);
+    setCustomerDeleteMsg('');
+    setSelectedEquipIds([]);
+    setEquipBulkDeleteOpen(false);
+    setEquipBulkMsg('');
+    setSelectedStaffIds([]);
+    setStaffBulkDeleteOpen(false);
+    setStaffBulkMsg('');
+    setSelectedCustomerIds([]);
+    setCustomerBulkDeleteOpen(false);
+    setExtendMsg('');
     setEquipSearch('');
     setEquipCatFilter('all');
     setEquipPage(0);
     setStaffSearch('');
     setStaffPage(0);
     setEquipDeleteError('');
+  };
+
+  const [remoteOrdersError, setRemoteOrdersError] = useState(false);
+
+  const fetchBusinessOrders = async (bizId) => {
+    if (!bizId) return;
+    setRemoteOrdersLoading(true);
+    setRemoteOrdersError(false);
+    try {
+      const res = await adminApi.get(`/admin/businesses/${bizId}/bookings`, {
+        params: {
+          search: orderSearch.trim() || undefined,
+          status: orderStatusFilter !== 'all' ? orderStatusFilter : undefined,
+          customerId: orderCustomerFilter !== 'all' ? orderCustomerFilter : undefined,
+          page: orderPage + 1,
+          limit: orderRowsPerPage,
+        },
+      });
+      setRemoteOrders(res.data?.bookings || []);
+      setRemoteOrdersTotal(res.data?.total ?? 0);
+    } catch {
+      setRemoteOrdersError(true);
+    } finally {
+      setRemoteOrdersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (detailsData?.business?._id && detailTab === 1 && orderDateFilter === 'all') {
+      fetchBusinessOrders(detailsData.business._id);
+    }
+  }, [detailsData?.business?._id, detailTab, orderSearch, orderStatusFilter, orderCustomerFilter, orderPage, orderRowsPerPage, orderDateFilter]);
+
+  const handleExtendSubscription = async (days) => {
+    if (!detailsData?.business?._id) return;
+    setExtendSaving(true);
+    setExtendMsg('');
+    try {
+      const res = await adminApi.post(`/admin/businesses/${detailsData.business._id}/extend-subscription`, { days });
+      const nextDt = res.data?.renewalDate ? new Date(res.data.renewalDate).toLocaleDateString('en-IN') : '';
+      setExtendMsg(`Extended by +${days} days${nextDt ? ` (valid until ${nextDt})` : ''}.`);
+      await refreshDetails(detailsData.business._id, false);
+      fetchList();
+    } finally {
+      setExtendSaving(false);
+    }
+  };
+
+  const handleDeleteCustomerCascade = async () => {
+    if (!customerDeleteTarget || !detailsData?.business?._id) return;
+    const bizId = detailsData.business._id;
+    const res = await adminApi.delete(`/admin/businesses/${bizId}/customers/${customerDeleteTarget._id}`);
+    const s = res?.data?.summary || {};
+    setCustomerDeleteMsg(
+      `Deleted customer "${customerDeleteTarget.name}" along with ${s.bookings || 0} booking(s), ${s.payments || 0} payment(s), ${s.invoices || 0} invoice(s), and released ${s.assetsReleased || 0} unit(s).`
+    );
+    setCustomerDeleteTarget(null);
+    await refreshDetails(bizId, false);
+    fetchList();
+  };
+
+  const handleBulkDeleteCustomers = async () => {
+    if (!detailsData?.business?._id || selectedCustomerIds.length === 0) return;
+    const bizId = detailsData.business._id;
+    const res = await adminApi.post(`/admin/businesses/${bizId}/customers/bulk-delete`, {
+      customerIds: selectedCustomerIds,
+    });
+    const s = res?.data?.summary || {};
+    setCustomerDeleteMsg(
+      `Deleted ${res?.data?.customersDeleted || 0} customer(s) along with ${s.bookings || 0} booking(s), ${s.payments || 0} payment(s), ${s.invoices || 0} invoice(s), and released ${s.assetsReleased || 0} unit(s).`
+    );
+    setSelectedCustomerIds([]);
+    setCustomerBulkDeleteOpen(false);
+    await refreshDetails(bizId, false);
+    fetchList();
+  };
+
+  const handleBulkDeleteEquipment = async () => {
+    if (!detailsData?.business?._id || selectedEquipIds.length === 0) return;
+    const bizId = detailsData.business._id;
+    const res = await adminApi.post(`/admin/businesses/${bizId}/equipment/bulk-delete`, {
+      equipmentIds: selectedEquipIds,
+    });
+    const skipped = res?.data?.skipped || [];
+    setEquipBulkMsg(
+      `Deleted ${res?.data?.deletedCount || 0} equipment item(s).${skipped.length ? ` Skipped ${skipped.length} (active bookings): ${skipped.map((x) => x.reason).slice(0, 2).join('; ')}` : ''}`
+    );
+    setSelectedEquipIds([]);
+    setEquipBulkDeleteOpen(false);
+    await refreshDetails(bizId, false);
+    fetchList();
+  };
+
+  const handleBulkDeleteStaff = async () => {
+    if (!detailsData?.business?._id || selectedStaffIds.length === 0) return;
+    const bizId = detailsData.business._id;
+    const res = await adminApi.post(`/admin/businesses/${bizId}/staff/bulk-delete`, {
+      memberIds: selectedStaffIds,
+    });
+    setStaffBulkMsg(`Removed ${res?.data?.deletedCount || 0} staff member(s).`);
+    setSelectedStaffIds([]);
+    setStaffBulkDeleteOpen(false);
+    await refreshDetails(bizId, false);
+    fetchList();
+  };
+
+  const handleSendBroadcast = async (e) => {
+    e.preventDefault();
+    if (!broadcastForm.title.trim() || !broadcastForm.message.trim()) return;
+    setBroadcastSaving(true);
+    try {
+      const res = await adminApi.post('/admin/notifications/broadcast', broadcastForm);
+      setBroadcastMsg(`Announcement sent to ${res.data?.sent || 0} business(es).`);
+      setOpenBroadcast(false);
+      setBroadcastForm({ title: '', message: '', targetStatus: 'active' });
+    } finally {
+      setBroadcastSaving(false);
+    }
+  };
+
+  const handleConfirmDeleteOrders = async () => {
+    if (!orderDeleteConfirm || !detailsData?.business?._id) return;
+    const bizId = detailsData.business._id;
+    let res;
+    if (orderDeleteConfirm.mode === 'single' && orderDeleteConfirm.bookingId) {
+      res = await adminApi.delete(`/admin/businesses/${bizId}/bookings/${orderDeleteConfirm.bookingId}`);
+    } else {
+      res = await adminApi.post(`/admin/businesses/${bizId}/bookings/bulk-delete`, {
+        bookingIds: orderDeleteConfirm.bookingIds || [],
+        customerId: orderDeleteConfirm.customerId || '',
+      });
+    }
+    const s = res?.data?.summary || {};
+    setOrderDeleteMsg(
+      `Deleted ${s.bookings || 0} booking(s), ${s.payments || 0} payment(s), ${s.invoices || 0} invoice(s), ${s.expenses || 0} expense(s); updated ${s.customersUpdated || 0} customer(s) & released ${s.assetsReleased || 0} unit(s).`
+    );
+    setSelectedOrderIds([]);
+    setOrderDeleteConfirm(null);
+    await refreshDetails(bizId, false);
+    if (detailTab === 1 && orderDateFilter === 'all') {
+      await fetchBusinessOrders(bizId);
+    }
+    fetchList();
   };
 
   const refreshDetails = async (bizId, resetTab = false) => {
@@ -854,6 +1044,13 @@ export function BusinessesPage() {
                 Export CSV
               </Button>
               <Button
+                variant="outlined"
+                startIcon={<BroadcastIcon />}
+                onClick={() => setOpenBroadcast(true)}
+              >
+                Broadcast
+              </Button>
+              <Button
                 variant="contained"
                 startIcon={<AddIcon />}
                 onClick={() => {
@@ -865,6 +1062,11 @@ export function BusinessesPage() {
               </Button>
             </Stack>
           </Stack>
+          {broadcastMsg && (
+            <Alert severity="success" sx={{ mt: 1.5 }} onClose={() => setBroadcastMsg('')}>
+              {broadcastMsg}
+            </Alert>
+          )}
         </CardContent>
       </Card>
 
@@ -906,11 +1108,23 @@ export function BusinessesPage() {
                   </TableCell>
                   <TableCell>
                     <Typography variant="body2" fontWeight={700}>{b.name}</Typography>
-                    <Typography variant="caption" color="text.secondary">{b.primaryCategorySlug}</Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                      {b.equipmentCategories?.length ? b.equipmentCategories.join(', ') : b.primaryCategorySlug}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                      {b.lastBookingAt
+                        ? `Last order: ${new Date(b.lastBookingAt).toLocaleDateString('en-IN')} (${b.totalBookings || 0})`
+                        : 'No orders yet'}
+                    </Typography>
                   </TableCell>
                   <TableCell>
                     <Typography variant="body2">{b.ownerId?.name || '-'}</Typography>
-                    <Typography variant="caption" color="text.secondary">{b.phone}</Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{b.phone}</Typography>
+                    {b.ownerId?.lastLoginAt && (
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                        Login: {new Date(b.ownerId.lastLoginAt).toLocaleDateString('en-IN')}
+                      </Typography>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Typography variant="body2">{b.town || '-'}</Typography>
@@ -1159,6 +1373,115 @@ export function BusinessesPage() {
         }}
       />
 
+      <ConfirmDeleteDialog
+        open={!!orderDeleteConfirm}
+        title={orderDeleteConfirm?.title || 'Delete Booking(s)'}
+        message={orderDeleteConfirm?.message || ''}
+        confirmText={orderDeleteConfirm?.confirmText || 'Delete Permanently'}
+        requireInputValue="DELETE"
+        requireInputLabel='Type "DELETE" to confirm'
+        requireInputPlaceholder="DELETE"
+        requireInputHelper="Removes selected booking(s) and all linked payments, invoices & expenses, and recalculates customer balance"
+        onClose={() => setOrderDeleteConfirm(null)}
+        onConfirm={handleConfirmDeleteOrders}
+      />
+
+      <ConfirmDeleteDialog
+        open={!!customerDeleteTarget}
+        title={`Delete Customer "${customerDeleteTarget?.name || ''}"`}
+        message={`This will permanently delete "${customerDeleteTarget?.name || ''}" and ALL of their bookings, linked Payments, Invoices, and Expenses, and release any held equipment units. This cannot be undone.`}
+        confirmText="Delete Customer & Bookings"
+        requireInputValue="DELETE"
+        requireInputLabel='Type "DELETE" to confirm'
+        requireInputPlaceholder="DELETE"
+        requireInputHelper="All bookings and transactions for this customer will be wiped"
+        onClose={() => setCustomerDeleteTarget(null)}
+        onConfirm={handleDeleteCustomerCascade}
+      />
+
+      <ConfirmDeleteDialog
+        open={customerBulkDeleteOpen}
+        title={`Delete ${selectedCustomerIds.length} Selected Customer(s)`}
+        message={`This will permanently delete ${selectedCustomerIds.length} selected customer(s) and ALL of their bookings, linked Payments, Invoices, and Expenses, and release any held equipment units.`}
+        confirmText={`Delete ${selectedCustomerIds.length} Customer(s)`}
+        requireInputValue="DELETE"
+        requireInputLabel='Type "DELETE" to confirm'
+        requireInputPlaceholder="DELETE"
+        requireInputHelper="All selected customers and their bookings will be permanently wiped"
+        onClose={() => setCustomerBulkDeleteOpen(false)}
+        onConfirm={handleBulkDeleteCustomers}
+      />
+
+      <ConfirmDeleteDialog
+        open={equipBulkDeleteOpen}
+        title={`Delete ${selectedEquipIds.length} Selected Equipment`}
+        message={`This will permanently delete ${selectedEquipIds.length} selected equipment item(s) and their units (items with active bookings will be skipped safely).`}
+        confirmText={`Delete ${selectedEquipIds.length} Equipment`}
+        requireInputValue="DELETE"
+        requireInputLabel='Type "DELETE" to confirm'
+        requireInputPlaceholder="DELETE"
+        requireInputHelper="Selected equipment without active bookings will be permanently deleted"
+        onClose={() => setEquipBulkDeleteOpen(false)}
+        onConfirm={handleBulkDeleteEquipment}
+      />
+
+      <ConfirmDeleteDialog
+        open={staffBulkDeleteOpen}
+        title={`Remove ${selectedStaffIds.length} Selected Staff`}
+        message={`This will remove ${selectedStaffIds.length} selected staff member(s) from this business (owner account is always protected).`}
+        confirmText={`Remove ${selectedStaffIds.length} Staff`}
+        requireInputValue="DELETE"
+        requireInputLabel='Type "DELETE" to confirm'
+        requireInputPlaceholder="DELETE"
+        requireInputHelper="Selected staff memberships will be removed"
+        onClose={() => setStaffBulkDeleteOpen(false)}
+        onConfirm={handleBulkDeleteStaff}
+      />
+
+      <Dialog open={openBroadcast} onClose={() => !broadcastSaving && setOpenBroadcast(false)} fullWidth maxWidth="sm">
+        <form onSubmit={handleSendBroadcast}>
+          <DialogTitle fontWeight={800}>Broadcast Announcement to Owners</DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={2}>
+              <TextField
+                required
+                fullWidth
+                label="Announcement Title"
+                placeholder="e.g. New RentFlow Update Available"
+                value={broadcastForm.title}
+                onChange={(e) => setBroadcastForm({ ...broadcastForm, title: e.target.value })}
+              />
+              <TextField
+                required
+                fullWidth
+                multiline
+                minRows={3}
+                label="Message"
+                placeholder="Message shown in every owner's notification bell..."
+                value={broadcastForm.message}
+                onChange={(e) => setBroadcastForm({ ...broadcastForm, message: e.target.value })}
+              />
+              <TextField
+                select
+                fullWidth
+                label="Target Businesses"
+                value={broadcastForm.targetStatus}
+                onChange={(e) => setBroadcastForm({ ...broadcastForm, targetStatus: e.target.value })}
+              >
+                <MenuItem value="active">Active Businesses Only</MenuItem>
+                <MenuItem value="all">All Businesses</MenuItem>
+              </TextField>
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setOpenBroadcast(false)} disabled={broadcastSaving}>Cancel</Button>
+            <Button type="submit" variant="contained" startIcon={<BroadcastIcon />} disabled={broadcastSaving}>
+              {broadcastSaving ? 'Sending...' : 'Send Broadcast'}
+            </Button>
+          </DialogActions>
+        </form>
+      </Dialog>
+
       {/* Add Business Modal (with Category, Phone & App Password) */}
       <Dialog
         open={openCreate}
@@ -1316,9 +1639,10 @@ export function BusinessesPage() {
               </Stack>
               <Tabs value={detailTab} onChange={(_, v) => setDetailTab(v)} sx={{ mt: 1 }} variant="scrollable" scrollButtons="auto">
                 <Tab label="Overview" />
-                <Tab label={`Orders (${detailsData.recentBookings?.length || 0})`} />
+                <Tab label={`Orders (${detailsData.counts?.bookingCount ?? detailsData.recentBookings?.length ?? 0})`} />
                 <Tab label={`Equipment (${detailsData.equipment?.length || 0})`} />
                 <Tab label={`Staff (${detailsData.members?.length || 0})`} />
+                <Tab label={`Customers (${detailsData.counts?.customerCount ?? detailsData.customers?.length ?? 0})`} />
               </Tabs>
             </DialogTitle>
             <DialogContent dividers>
@@ -1339,6 +1663,29 @@ export function BusinessesPage() {
                           ? ` (${detailsData.subscription.daysLeft < 0 ? `Expired ${Math.abs(detailsData.subscription.daysLeft)}d ago` : detailsData.subscription.daysLeft === 0 ? 'Expires today' : `${detailsData.subscription.daysLeft}d left`})`
                           : ''}
                       </Typography>
+                      {detailsData.subscription && (
+                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1.5 }} alignItems="center">
+                          <Typography variant="caption" fontWeight={700} color="text.secondary">
+                            Quick Extend:
+                          </Typography>
+                          {[7, 30, 365].map((d) => (
+                            <Button
+                              key={d}
+                              size="small"
+                              variant="outlined"
+                              disabled={extendSaving}
+                              onClick={() => handleExtendSubscription(d)}
+                            >
+                              +{d === 365 ? '1 Year' : `${d} Days`}
+                            </Button>
+                          ))}
+                        </Stack>
+                      )}
+                      {extendMsg && (
+                        <Alert severity="success" sx={{ mt: 1 }} onClose={() => setExtendMsg('')}>
+                          {extendMsg}
+                        </Alert>
+                      )}
                     </Box>
 
                     <Grid container spacing={1.5}>
@@ -1437,33 +1784,51 @@ export function BusinessesPage() {
                   const startOf7d = new Date(startOfToday.getTime() - 7 * 86400000);
                   const startOf30d = new Date(startOfToday.getTime() - 30 * 86400000);
 
+                  const useRemote = orderDateFilter === 'all' && !remoteOrdersError;
                   const allOrders = detailsData.recentBookings || [];
-                  const filteredOrders = allOrders.filter((b) => {
-                    const created = new Date(b.createdAt);
-                    if (orderDateFilter === 'today' && created < startOfToday) return false;
-                    if (orderDateFilter === 'yesterday' && (created < startOfYesterday || created >= startOfToday)) return false;
-                    if (orderDateFilter === '7d' && created < startOf7d) return false;
-                    if (orderDateFilter === '30d' && created < startOf30d) return false;
-                    if (orderStatusFilter !== 'all' && b.status !== orderStatusFilter) return false;
-                    if (orderSearch.trim()) {
-                      const q = orderSearch.toLowerCase();
-                      const itemsStr = (b.items || []).map((i) => i.equipmentName || '').join(' ').toLowerCase();
-                      const match =
-                        (b.bookingNumber || '').toLowerCase().includes(q) ||
-                        (b.customerId?.name || b.customerName || '').toLowerCase().includes(q) ||
-                        (b.customerId?.phone || b.customerPhone || '').toLowerCase().includes(q) ||
-                        itemsStr.includes(q);
-                      if (!match) return false;
-                    }
-                    return true;
-                  });
-                  const pagedOrders = filteredOrders.slice(
-                    orderPage * orderRowsPerPage,
-                    orderPage * orderRowsPerPage + orderRowsPerPage
-                  );
+                  const customerList = detailsData.customers || [];
+                  const filteredOrders = useRemote
+                    ? remoteOrders
+                    : allOrders.filter((b) => {
+                        const created = new Date(b.createdAt);
+                        if (orderDateFilter === 'today' && created < startOfToday) return false;
+                        if (orderDateFilter === 'yesterday' && (created < startOfYesterday || created >= startOfToday)) return false;
+                        if (orderDateFilter === '7d' && created < startOf7d) return false;
+                        if (orderDateFilter === '30d' && created < startOf30d) return false;
+                        if (orderStatusFilter !== 'all' && b.status !== orderStatusFilter) return false;
+                        if (orderCustomerFilter !== 'all' && String(b.customerId?._id || b.customerId || '') !== orderCustomerFilter) return false;
+                        if (orderSearch.trim()) {
+                          const q = orderSearch.toLowerCase();
+                          const itemsStr = (b.items || []).map((i) => i.equipmentName || '').join(' ').toLowerCase();
+                          const match =
+                            (b.bookingNumber || '').toLowerCase().includes(q) ||
+                            (b.customerId?.name || b.customerName || '').toLowerCase().includes(q) ||
+                            (b.customerId?.phone || b.customerPhone || '').toLowerCase().includes(q) ||
+                            itemsStr.includes(q);
+                          if (!match) return false;
+                        }
+                        return true;
+                      });
+                  const totalOrdersCount = useRemote ? remoteOrdersTotal : filteredOrders.length;
+                  const pagedOrders = useRemote
+                    ? remoteOrders
+                    : filteredOrders.slice(
+                        orderPage * orderRowsPerPage,
+                        orderPage * orderRowsPerPage + orderRowsPerPage
+                      );
+                  const filteredIds = pagedOrders.map((b) => b._id);
+                  const allFilteredSelected = filteredIds.length > 0 && filteredIds.every((id) => selectedOrderIds.includes(id));
+                  const selectedCustomerObj = orderCustomerFilter !== 'all'
+                    ? customerList.find((c) => String(c._id) === orderCustomerFilter)
+                    : null;
 
                   return (
                     <Stack spacing={1.5}>
+                      {orderDeleteMsg && (
+                        <Alert severity="success" onClose={() => setOrderDeleteMsg('')}>
+                          {orderDeleteMsg}
+                        </Alert>
+                      )}
                       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.2} flexWrap="wrap" useFlexGap>
                         <TextField
                           size="small"
@@ -1473,8 +1838,27 @@ export function BusinessesPage() {
                             setOrderPage(0);
                             setOrderSearch(e.target.value);
                           }}
-                          sx={{ flex: 1, minWidth: { xs: '100%', sm: 180 } }}
+                          sx={{ flex: 1, minWidth: { xs: '100%', sm: 160 } }}
                         />
+                        <TextField
+                          select
+                          size="small"
+                          label="Customer"
+                          value={orderCustomerFilter}
+                          onChange={(e) => {
+                            setOrderPage(0);
+                            setOrderCustomerFilter(e.target.value);
+                            setSelectedOrderIds([]);
+                          }}
+                          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 170 } }}
+                        >
+                          <MenuItem value="all">All Customers ({customerList.length})</MenuItem>
+                          {customerList.map((c) => (
+                            <MenuItem key={c._id} value={String(c._id)}>
+                              {c.name} ({c.phone || 'No phone'})
+                            </MenuItem>
+                          ))}
+                        </TextField>
                         <TextField
                           select
                           size="small"
@@ -1484,7 +1868,7 @@ export function BusinessesPage() {
                             setOrderPage(0);
                             setOrderDateFilter(e.target.value);
                           }}
-                          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 130 } }}
+                          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 120 } }}
                         >
                           <MenuItem value="all">All Dates</MenuItem>
                           <MenuItem value="today">Today</MenuItem>
@@ -1501,7 +1885,7 @@ export function BusinessesPage() {
                             setOrderPage(0);
                             setOrderStatusFilter(e.target.value);
                           }}
-                          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 140 } }}
+                          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { sm: 130 } }}
                         >
                           <MenuItem value="all">All Status</MenuItem>
                           <MenuItem value="quotation">Quotation</MenuItem>
@@ -1514,51 +1898,140 @@ export function BusinessesPage() {
                         </TextField>
                       </Stack>
 
-                      <Typography variant="subtitle2" fontWeight={700}>
-                        Orders / Bookings ({filteredOrders.length})
-                      </Typography>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                        <Stack direction="row" alignItems="center" spacing={0.5}>
+                          {filteredOrders.length > 0 && (
+                            <Checkbox
+                              size="small"
+                              checked={allFilteredSelected}
+                              indeterminate={!allFilteredSelected && selectedOrderIds.some((id) => filteredIds.includes(id))}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedOrderIds(filteredIds);
+                                } else {
+                                  setSelectedOrderIds([]);
+                                }
+                              }}
+                            />
+                          )}
+                          <Typography variant="subtitle2" fontWeight={700}>
+                            Orders / Bookings ({totalOrdersCount}{remoteOrdersLoading ? ' • Loading...' : ''})
+                          </Typography>
+                        </Stack>
+                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                          {selectedOrderIds.length > 0 && (
+                            <Button
+                              size="small"
+                              color="error"
+                              variant="contained"
+                              startIcon={<DeleteIcon />}
+                              onClick={() =>
+                                setOrderDeleteConfirm({
+                                  mode: 'bulk',
+                                  bookingIds: selectedOrderIds,
+                                  title: `Delete ${selectedOrderIds.length} Selected Booking(s)`,
+                                  message: `This will permanently delete ${selectedOrderIds.length} selected booking(s) and all linked Payments, Invoices, and Expenses, release any held equipment units, and recalculate customer balances.`,
+                                  confirmText: `Delete ${selectedOrderIds.length} Booking(s)`,
+                                })
+                              }
+                            >
+                              Delete Selected ({selectedOrderIds.length})
+                            </Button>
+                          )}
+                          {selectedCustomerObj && filteredOrders.length > 0 && (
+                            <Button
+                              size="small"
+                              color="error"
+                              variant="outlined"
+                              startIcon={<DeleteIcon />}
+                              onClick={() =>
+                                setOrderDeleteConfirm({
+                                  mode: 'customer',
+                                  customerId: String(selectedCustomerObj._id),
+                                  title: `Delete All Bookings for ${selectedCustomerObj.name}`,
+                                  message: `This will permanently delete ALL bookings for "${selectedCustomerObj.name}" (${selectedCustomerObj.phone || ''}) along with all linked Payments, Invoices, and Expenses, reset their outstanding balance to ₹0, and release any held equipment units.`,
+                                  confirmText: 'Delete All Customer Bookings',
+                                })
+                              }
+                            >
+                              Delete All for {selectedCustomerObj.name}
+                            </Button>
+                          )}
+                        </Stack>
+                      </Stack>
                       {pagedOrders.length === 0 ? (
                         <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>
                           No matching orders found.
                         </Typography>
                       ) : (
                         <Stack spacing={1}>
-                          {pagedOrders.map((b) => (
-                            <Box key={b._id} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: '10px' }}>
-                              <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
-                                <Typography variant="body2" fontWeight={700}>
-                                  {b.bookingNumber || 'Order'} • {b.customerId?.name || b.customerName || 'Customer'} ({b.customerId?.phone || b.customerPhone || '-'})
-                                </Typography>
-                                <Stack direction="row" spacing={0.75}>
-                                  <Chip
-                                    size="small"
-                                    label={b.status}
-                                    color={
-                                      b.status === 'cancelled'
-                                        ? 'error'
-                                        : b.status === 'completed' || b.status === 'returned'
-                                          ? 'success'
-                                          : b.status === 'active' || b.status === 'dispatched'
-                                            ? 'primary'
-                                            : b.status === 'confirmed'
-                                              ? 'info'
-                                              : 'default'
-                                    }
-                                    variant="outlined"
-                                  />
-                                  <Chip size="small" label={`₹${Math.round((b.pricing?.totalAmountPaise || 0) / 100)}`} />
+                          {pagedOrders.map((b) => {
+                            const checked = selectedOrderIds.includes(b._id);
+                            return (
+                              <Box key={b._id} sx={{ p: 1.5, border: '1px solid', borderColor: checked ? 'error.main' : 'divider', borderRadius: '10px' }}>
+                                <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                                  <Stack direction="row" alignItems="center" spacing={0.5}>
+                                    <Checkbox
+                                      size="small"
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        setSelectedOrderIds((prev) =>
+                                          e.target.checked ? [...prev, b._id] : prev.filter((id) => id !== b._id)
+                                        );
+                                      }}
+                                    />
+                                    <Typography variant="body2" fontWeight={700}>
+                                      {b.bookingNumber || 'Order'} • {b.customerId?.name || b.customerName || 'Customer'} ({b.customerId?.phone || b.customerPhone || '-'})
+                                    </Typography>
+                                  </Stack>
+                                  <Stack direction="row" spacing={0.75} alignItems="center">
+                                    <Chip
+                                      size="small"
+                                      label={b.status}
+                                      color={
+                                        b.status === 'cancelled'
+                                          ? 'error'
+                                          : b.status === 'completed' || b.status === 'returned'
+                                            ? 'success'
+                                            : b.status === 'active' || b.status === 'dispatched'
+                                              ? 'primary'
+                                              : b.status === 'confirmed'
+                                                ? 'info'
+                                                : 'default'
+                                      }
+                                      variant="outlined"
+                                    />
+                                    <Chip size="small" label={`₹${Math.round((b.pricing?.totalAmountPaise || 0) / 100)}`} />
+                                    <Tooltip title="Delete booking & all linked payments/invoices">
+                                      <IconButton
+                                        size="small"
+                                        color="error"
+                                        onClick={() =>
+                                          setOrderDeleteConfirm({
+                                            mode: 'single',
+                                            bookingId: b._id,
+                                            title: `Delete ${b.bookingNumber || 'Booking'}`,
+                                            message: `Permanently delete ${b.bookingNumber || 'this booking'} (${b.customerId?.name || b.customerName || 'Customer'}) and all its linked Payments, Invoices, and Expenses? Customer balance and unit availability will be updated automatically.`,
+                                            confirmText: 'Delete Booking',
+                                          })
+                                        }
+                                      >
+                                        <DeleteIcon fontSize="small" />
+                                      </IconButton>
+                                    </Tooltip>
+                                  </Stack>
                                 </Stack>
-                              </Stack>
-                              <Typography variant="caption" color="text.secondary">
-                                {new Date(b.createdAt).toLocaleString('en-IN')} • Paid: ₹{Math.round((b.pricing?.paidAmountPaise || 0) / 100)}
-                              </Typography>
-                            </Box>
-                          ))}
+                                <Typography variant="caption" color="text.secondary" sx={{ pl: 4.5, display: 'block' }}>
+                                  {new Date(b.createdAt).toLocaleString('en-IN')} • Paid: ₹{Math.round((b.pricing?.paidAmountPaise || 0) / 100)} • Bal: ₹{Math.round((b.pricing?.balancePaise || 0) / 100)}
+                                </Typography>
+                              </Box>
+                            );
+                          })}
                         </Stack>
                       )}
-                      {filteredOrders.length > 0 && (
+                      {totalOrdersCount > 0 && (
                         <AdminPagination
-                          total={filteredOrders.length}
+                          total={totalOrdersCount}
                           page={orderPage}
                           rowsPerPage={orderRowsPerPage}
                           rowsPerPageOptions={[5, 10, 25]}
@@ -1641,6 +2114,47 @@ export function BusinessesPage() {
                           ))}
                         </TextField>
                       </Stack>
+                      {equipBulkMsg && (
+                        <Alert severity="info" onClose={() => setEquipBulkMsg('')}>
+                          {equipBulkMsg}
+                        </Alert>
+                      )}
+                      {pagedEquip.length > 0 && (
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                          <Stack direction="row" alignItems="center" spacing={0.5}>
+                            <Checkbox
+                              size="small"
+                              checked={pagedEquip.every((eq) => selectedEquipIds.includes(eq._id))}
+                              indeterminate={
+                                !pagedEquip.every((eq) => selectedEquipIds.includes(eq._id)) &&
+                                pagedEquip.some((eq) => selectedEquipIds.includes(eq._id))
+                              }
+                              onChange={(e) => {
+                                const pageIds = pagedEquip.map((eq) => eq._id);
+                                if (e.target.checked) {
+                                  setSelectedEquipIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+                                } else {
+                                  setSelectedEquipIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+                                }
+                              }}
+                            />
+                            <Typography variant="subtitle2" fontWeight={700}>
+                              Select Page ({filteredEquip.length} total)
+                            </Typography>
+                          </Stack>
+                          {selectedEquipIds.length > 0 && (
+                            <Button
+                              size="small"
+                              color="error"
+                              variant="contained"
+                              startIcon={<DeleteIcon />}
+                              onClick={() => setEquipBulkDeleteOpen(true)}
+                            >
+                              Delete Selected ({selectedEquipIds.length})
+                            </Button>
+                          )}
+                        </Stack>
+                      )}
                       {pagedEquip.length === 0 ? (
                         <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>
                           No equipment found.
@@ -1651,10 +2165,22 @@ export function BusinessesPage() {
                             const catInfo = detailsData.categoryMap?.[eq.categorySlug];
                             const attrEntries = Object.entries(eq.attributes || {});
                             const customFields = eq.customFields || [];
+                            const eqChecked = selectedEquipIds.includes(eq._id);
                             return (
-                              <Box key={eq._id} sx={{ p: 1.5, borderRadius: '10px', border: '1px solid', borderColor: 'divider' }}>
+                              <Box key={eq._id} sx={{ p: 1.5, borderRadius: '10px', border: '1px solid', borderColor: eqChecked ? 'error.main' : 'divider' }}>
                                 <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
-                                  <Typography variant="body2" fontWeight={800}>{eq.name}</Typography>
+                                  <Stack direction="row" alignItems="center" spacing={0.5}>
+                                    <Checkbox
+                                      size="small"
+                                      checked={eqChecked}
+                                      onChange={(e) => {
+                                        setSelectedEquipIds((prev) =>
+                                          e.target.checked ? [...prev, eq._id] : prev.filter((id) => id !== eq._id)
+                                        );
+                                      }}
+                                    />
+                                    <Typography variant="body2" fontWeight={800}>{eq.name}</Typography>
+                                  </Stack>
                                   <Stack direction="row" spacing={0.75} alignItems="center">
                                     <Chip size="small" label={catInfo?.name || eq.categorySlug} color="primary" variant="outlined" />
                                     {eq.branchId?.name && <Chip size="small" label={`Branch: ${eq.branchId.name}`} variant="outlined" />}
@@ -1771,6 +2297,47 @@ export function BusinessesPage() {
                           setStaffSearch(e.target.value);
                         }}
                       />
+                      {staffBulkMsg && (
+                        <Alert severity="success" onClose={() => setStaffBulkMsg('')}>
+                          {staffBulkMsg}
+                        </Alert>
+                      )}
+                      {pagedStaff.some((m) => !m.isOwner) && (
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                          <Stack direction="row" alignItems="center" spacing={0.5}>
+                            <Checkbox
+                              size="small"
+                              checked={pagedStaff.filter((m) => !m.isOwner).every((m) => selectedStaffIds.includes(m._id))}
+                              indeterminate={
+                                !pagedStaff.filter((m) => !m.isOwner).every((m) => selectedStaffIds.includes(m._id)) &&
+                                pagedStaff.filter((m) => !m.isOwner).some((m) => selectedStaffIds.includes(m._id))
+                              }
+                              onChange={(e) => {
+                                const pageIds = pagedStaff.filter((m) => !m.isOwner).map((m) => m._id);
+                                if (e.target.checked) {
+                                  setSelectedStaffIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+                                } else {
+                                  setSelectedStaffIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+                                }
+                              }}
+                            />
+                            <Typography variant="caption" fontWeight={700}>
+                              Select Page Staff
+                            </Typography>
+                          </Stack>
+                          {selectedStaffIds.length > 0 && (
+                            <Button
+                              size="small"
+                              color="error"
+                              variant="contained"
+                              startIcon={<DeleteIcon />}
+                              onClick={() => setStaffBulkDeleteOpen(true)}
+                            >
+                              Delete Selected ({selectedStaffIds.length})
+                            </Button>
+                          )}
+                        </Stack>
+                      )}
                       {pagedStaff.length === 0 ? (
                         <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>
                           No staff members found.
@@ -1781,14 +2348,29 @@ export function BusinessesPage() {
                             <Box key={m._id} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: '10px' }}>
                               <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
                                 <Box>
-                                  <Typography variant="body2" fontWeight={700}>
-                                    {m.userId?.name}
-                                    {m.canLogin === false ? <Chip size="small" label="No Login" sx={{ ml: 0.75, height: 18, fontSize: 10 }} /> : null}
-                                    {m.excludeFromBookingStaff ? <Chip size="small" label="Hidden in Attendance" variant="outlined" sx={{ ml: 0.75, height: 18, fontSize: 10 }} /> : null}
-                                  </Typography>
-                                  <Typography variant="caption" color="text.secondary">
-                                    {m.userId?.phone} • {m.isOwner ? 'Owner' : (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ') || 'Staff'}
-                                  </Typography>
+                                  <Stack direction="row" alignItems="center" spacing={0.5}>
+                                    {!m.isOwner && (
+                                      <Checkbox
+                                        size="small"
+                                        checked={selectedStaffIds.includes(m._id)}
+                                        onChange={(e) => {
+                                          setSelectedStaffIds((prev) =>
+                                            e.target.checked ? [...prev, m._id] : prev.filter((id) => id !== m._id)
+                                          );
+                                        }}
+                                      />
+                                    )}
+                                    <Box>
+                                      <Typography variant="body2" fontWeight={700}>
+                                        {m.userId?.name}
+                                        {m.canLogin === false ? <Chip size="small" label="No Login" sx={{ ml: 0.75, height: 18, fontSize: 10 }} /> : null}
+                                        {m.excludeFromBookingStaff ? <Chip size="small" label="Hidden in Attendance" variant="outlined" sx={{ ml: 0.75, height: 18, fontSize: 10 }} /> : null}
+                                      </Typography>
+                                      <Typography variant="caption" color="text.secondary">
+                                        {m.userId?.phone} • {m.isOwner ? 'Owner' : (m.roleIds || []).map((r) => r.name).filter(Boolean).join(', ') || 'Staff'}
+                                      </Typography>
+                                    </Box>
+                                  </Stack>
                                 </Box>
                                 {!m.isOwner && (
                                   <SoftIconActions
@@ -1826,6 +2408,153 @@ export function BusinessesPage() {
                           onRowsPerPageChange={(v) => {
                             setStaffRowsPerPage(v);
                             setStaffPage(0);
+                          }}
+                        />
+                      )}
+                    </Stack>
+                  );
+                })()}
+
+                {detailTab === 4 && (() => {
+                  const allCustomers = detailsData.customers || [];
+                  const filteredCustomers = allCustomers.filter((c) => {
+                    if (!customerSearch.trim()) return true;
+                    const q = customerSearch.toLowerCase();
+                    return (
+                      (c.name || '').toLowerCase().includes(q) ||
+                      (c.phone || '').toLowerCase().includes(q)
+                    );
+                  });
+                  const pagedCustomers = filteredCustomers.slice(
+                    customerPage * customerRowsPerPage,
+                    customerPage * customerRowsPerPage + customerRowsPerPage
+                  );
+
+                  return (
+                    <Stack spacing={1.5}>
+                      {customerDeleteMsg && (
+                        <Alert severity="success" onClose={() => setCustomerDeleteMsg('')}>
+                          {customerDeleteMsg}
+                        </Alert>
+                      )}
+                      <TextField
+                        size="small"
+                        placeholder="Search customer by name or phone..."
+                        value={customerSearch}
+                        onChange={(e) => {
+                          setCustomerPage(0);
+                          setCustomerSearch(e.target.value);
+                        }}
+                      />
+                      <Typography variant="subtitle2" fontWeight={700}>
+                        Customers ({filteredCustomers.length})
+                      </Typography>
+                      {pagedCustomers.length > 0 && (
+                        <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                          <Stack direction="row" alignItems="center" spacing={0.5}>
+                            <Checkbox
+                              size="small"
+                              checked={pagedCustomers.every((c) => selectedCustomerIds.includes(c._id))}
+                              indeterminate={
+                                !pagedCustomers.every((c) => selectedCustomerIds.includes(c._id)) &&
+                                pagedCustomers.some((c) => selectedCustomerIds.includes(c._id))
+                              }
+                              onChange={(e) => {
+                                const pageIds = pagedCustomers.map((c) => c._id);
+                                if (e.target.checked) {
+                                  setSelectedCustomerIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+                                } else {
+                                  setSelectedCustomerIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+                                }
+                              }}
+                            />
+                            <Typography variant="caption" fontWeight={700}>
+                              Select Page
+                            </Typography>
+                          </Stack>
+                          {selectedCustomerIds.length > 0 && (
+                            <Button
+                              size="small"
+                              color="error"
+                              variant="contained"
+                              startIcon={<DeleteIcon />}
+                              onClick={() => setCustomerBulkDeleteOpen(true)}
+                            >
+                              Delete Selected ({selectedCustomerIds.length})
+                            </Button>
+                          )}
+                        </Stack>
+                      )}
+                      {pagedCustomers.length === 0 ? (
+                        <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>
+                          No customers found.
+                        </Typography>
+                      ) : (
+                        <Stack spacing={1}>
+                          {pagedCustomers.map((c) => {
+                            const cChecked = selectedCustomerIds.includes(c._id);
+                            return (
+                            <Box key={c._id} sx={{ p: 1.5, border: '1px solid', borderColor: cChecked ? 'error.main' : 'divider', borderRadius: '10px' }}>
+                              <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                                <Stack direction="row" alignItems="center" spacing={0.5}>
+                                  <Checkbox
+                                    size="small"
+                                    checked={cChecked}
+                                    onChange={(e) => {
+                                      setSelectedCustomerIds((prev) =>
+                                        e.target.checked ? [...prev, c._id] : prev.filter((id) => id !== c._id)
+                                      );
+                                    }}
+                                  />
+                                  <Box>
+                                    <Typography variant="body2" fontWeight={700}>
+                                      {c.name} ({c.phone || 'No phone'})
+                                    </Typography>
+                                    <Typography variant="caption" color="text.secondary">
+                                      Bookings: {c.totalBookings || 0} • Outstanding: ₹{Math.round((c.outstandingPaise || 0) / 100)}
+                                    </Typography>
+                                  </Box>
+                                </Stack>
+                                <Stack direction="row" spacing={1}>
+                                  <Button
+                                    size="small"
+                                    variant="outlined"
+                                    onClick={() => {
+                                      setOrderCustomerFilter(String(c._id));
+                                      setOrderDateFilter('all');
+                                      setOrderPage(0);
+                                      setSelectedOrderIds([]);
+                                      setDetailTab(1);
+                                    }}
+                                  >
+                                    View Orders
+                                  </Button>
+                                  <Button
+                                    size="small"
+                                    color="error"
+                                    variant="outlined"
+                                    startIcon={<DeleteIcon />}
+                                    onClick={() => setCustomerDeleteTarget(c)}
+                                  >
+                                    Delete
+                                  </Button>
+                                </Stack>
+                              </Stack>
+                            </Box>
+                            );
+                          })}
+                        </Stack>
+                      )}
+                      {filteredCustomers.length > 0 && (
+                        <AdminPagination
+                          total={filteredCustomers.length}
+                          page={customerPage}
+                          rowsPerPage={customerRowsPerPage}
+                          rowsPerPageOptions={[5, 10, 25]}
+                          onPageChange={(p) => setCustomerPage(p)}
+                          onRowsPerPageChange={(v) => {
+                            setCustomerRowsPerPage(v);
+                            setCustomerPage(0);
                           }}
                         />
                       )}

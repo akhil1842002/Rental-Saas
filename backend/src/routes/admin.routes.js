@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Business } from '../models/Business.js';
 import { Branch } from '../models/Branch.js';
@@ -367,10 +368,25 @@ export async function adminRoutes(app) {
       const { page, limit, skip } = getPagination(req.query);
       const filter = {};
       if (status && status !== 'all') filter.status = status;
-      if (category && category !== 'all') filter.primaryCategorySlug = category;
+      if (category && category !== 'all') {
+        const bizIdsWithEquip = await Equipment.distinct('businessId', {
+          categorySlug: category,
+          status: { $ne: 'archived' },
+        });
+        filter.$or = [
+          { primaryCategorySlug: category },
+          ...(bizIdsWithEquip.length ? [{ _id: { $in: bizIdsWithEquip } }] : []),
+        ];
+      }
       if (search && String(search).trim()) {
         const re = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
-        filter.$or = [{ name: re }, { phone: re }, { town: re }];
+        const searchOr = [{ name: re }, { phone: re }, { town: re }];
+        if (filter.$or) {
+          filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
+          delete filter.$or;
+        } else {
+          filter.$or = searchOr;
+        }
       }
 
       const [businesses, total, activeCount, pendingCount, suspendedCount] = await Promise.all([
@@ -378,23 +394,45 @@ export async function adminRoutes(app) {
           .sort({ createdAt: -1 })
           .skip(skip)
           .limit(limit)
-          .populate('ownerId', 'name phone email'),
+          .populate('ownerId', 'name phone email lastLoginAt'),
         Business.countDocuments(filter),
         Business.countDocuments({ status: 'active' }),
         Business.countDocuments({ status: 'pending' }),
         Business.countDocuments({ status: 'suspended' }),
       ]);
 
-      const subs = await Subscription.find({
-        businessId: { $in: businesses.map((b) => b._id) },
-      }).populate('planId', 'name monthlyPricePaise');
+      const bizIds = businesses.map((b) => b._id);
+      const [subs, equipCatAgg, bookingActivityAgg] = await Promise.all([
+        Subscription.find({ businessId: { $in: bizIds } }).populate('planId', 'name monthlyPricePaise'),
+        bizIds.length
+          ? Equipment.aggregate([
+              { $match: { businessId: { $in: bizIds }, status: { $ne: 'archived' } } },
+              { $group: { _id: '$businessId', categories: { $addToSet: '$categorySlug' } } },
+            ])
+          : [],
+        bizIds.length
+          ? Booking.aggregate([
+              { $match: { businessId: { $in: bizIds } } },
+              { $group: { _id: '$businessId', lastBookingAt: { $max: '$createdAt' }, totalBookings: { $sum: 1 } } },
+            ])
+          : [],
+      ]);
       const subMap = new Map(subs.map((s) => [String(s.businessId), s]));
+      const equipCatMap = new Map(equipCatAgg.map((e) => [String(e._id), (e.categories || []).filter(Boolean)]));
+      const bookingActMap = new Map(bookingActivityAgg.map((a) => [String(a._id), a]));
 
       return {
-        businesses: businesses.map((b) => ({
-          ...b.toObject(),
-          subscription: subMap.get(String(b._id)) || null,
-        })),
+        businesses: businesses.map((b) => {
+          const idStr = String(b._id);
+          const act = bookingActMap.get(idStr);
+          return {
+            ...b.toObject(),
+            subscription: subMap.get(idStr) || null,
+            equipmentCategories: equipCatMap.get(idStr) || [],
+            lastBookingAt: act?.lastBookingAt || null,
+            totalBookings: act?.totalBookings || 0,
+          };
+        }),
         summary: { activeCount, pendingCount, suspendedCount },
         pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
       };
@@ -2045,7 +2083,7 @@ async function cascadeDeleteBusinesses(businesses) {
       );
       const startOfToday = startOfIstDay();
 
-      const [members, roles, equipmentCount, assetCount, bookingCount, subscription, branches, equipment, categories, recentBookings] =
+      const [members, roles, equipmentCount, assetCount, bookingCount, customerCount, subscription, branches, equipment, categories, recentBookings, customers] =
         await Promise.all([
           BusinessMember.find({ businessId: business._id })
             .populate('userId', 'name phone email status lastLoginAt')
@@ -2054,6 +2092,7 @@ async function cascadeDeleteBusinesses(businesses) {
           Equipment.countDocuments({ businessId: business._id, status: { $ne: 'archived' } }),
           EquipmentAsset.countDocuments({ businessId: business._id }),
           Booking.countDocuments({ businessId: business._id, status: { $nin: ['cancelled', 'quotation'] } }),
+          Customer.countDocuments({ businessId: business._id }),
           Subscription.findOne({ businessId: business._id }).populate('planId', 'name monthlyPricePaise annualPricePaise'),
           Branch.find({ businessId: business._id }).sort({ name: 1 }),
           Equipment.find({ businessId: business._id, status: { $ne: 'archived' } })
@@ -2063,7 +2102,11 @@ async function cascadeDeleteBusinesses(businesses) {
           Booking.find({ businessId: business._id })
             .populate('customerId', 'name phone')
             .sort({ createdAt: -1 })
-            .limit(50),
+            .limit(100),
+          Customer.find({ businessId: business._id })
+            .select('name phone outstandingPaise totalBookings status')
+            .sort({ totalBookings: -1, createdAt: -1 })
+            .limit(200),
         ]);
 
       const nowMs = Date.now();
@@ -2093,9 +2136,10 @@ async function cascadeDeleteBusinesses(businesses) {
         business,
         members,
         roles,
-        counts: { equipmentCount, assetCount, bookingCount, branchCount: branches.length, todayCount },
+        counts: { equipmentCount, assetCount, bookingCount, customerCount, branchCount: branches.length, todayCount },
         subscription: subObj,
-        recentBookings: recentBookings.slice(0, 20),
+        recentBookings,
+        customers,
         branches,
         equipment,
         categoryMap,
@@ -2691,6 +2735,41 @@ async function cascadeDeleteBusinesses(businesses) {
 
   // ---------------- PLATFORM NOTIFICATIONS ----------------
   app.get('/admin/notifications', { preHandler: requirePlatformPermission('platform.dashboard.view') }, async () => {
+    const now = new Date();
+    const next7Days = new Date(now.getTime() + 7 * 86400000);
+    const todayStart = startOfIstDay(now);
+    const expiringSubs = await Subscription.find({
+      status: { $in: ['active', 'trialing', 'expiring'] },
+      renewalDate: { $gte: now, $lte: next7Days },
+    })
+      .populate('businessId', 'name')
+      .populate('planId', 'name')
+      .lean();
+
+    for (const s of expiringSubs) {
+      if (!s.businessId?._id) continue;
+      const daysLeft = Math.max(0, Math.ceil((new Date(s.renewalDate).getTime() - now.getTime()) / 86400000));
+      const existingToday = await Notification.exists({
+        scope: 'platform',
+        type: 'subscription_expiring',
+        'meta.subscriptionId': String(s._id),
+        createdAt: { $gte: todayStart },
+      });
+      if (!existingToday) {
+        await Notification.create({
+          scope: 'platform',
+          type: 'subscription_expiring',
+          title: `Subscription Expiring (${daysLeft}d left): ${s.businessId.name}`,
+          message: `${s.businessId.name} (${s.planId?.name || 'Trial'}) expires on ${formatIstDate(s.renewalDate)}.`,
+          meta: {
+            subscriptionId: String(s._id),
+            businessId: String(s.businessId._id),
+            daysLeft,
+          },
+        });
+      }
+    }
+
     const [notifications, unreadCount] = await Promise.all([
       Notification.find({ scope: 'platform' }).sort({ createdAt: -1 }).limit(30),
       Notification.countDocuments({ scope: 'platform', isRead: false }),
@@ -2837,4 +2916,376 @@ async function cascadeDeleteBusinesses(businesses) {
     await PlatformExpense.deleteOne({ _id: exp._id });
     return { deleted: true };
   });
+
+  // ---------------- BUSINESS BOOKINGS (CASCADE DELETE & BULK DELETE) ----------------
+  async function cascadeDeleteBookings(businessId, bookings) {
+    const list = Array.isArray(bookings) ? bookings.filter(Boolean) : [];
+    if (list.length === 0) {
+      return { bookings: 0, payments: 0, invoices: 0, expenses: 0, customersUpdated: 0, assetsReleased: 0 };
+    }
+    const bookingIds = list.map((b) => b._id);
+    const affectedCustomerIds = Array.from(
+      new Set(list.map((b) => (b.customerId ? String(b.customerId) : '')).filter(Boolean))
+    );
+    const affectedAssetIds = Array.from(
+      new Set(
+        list
+          .flatMap((b) => (b.items || []).map((it) => (it.assetId ? String(it.assetId) : '')))
+          .filter(Boolean)
+      )
+    );
+
+    const [payRes, invRes, expRes, bkRes] = await Promise.all([
+      Payment.deleteMany({ businessId, bookingId: { $in: bookingIds } }),
+      Invoice.deleteMany({ businessId, bookingId: { $in: bookingIds } }),
+      Expense.deleteMany({ businessId, bookingId: { $in: bookingIds } }),
+      Booking.deleteMany({ businessId, _id: { $in: bookingIds } }),
+    ]);
+
+    let assetsReleased = 0;
+    for (const assetId of affectedAssetIds) {
+      const otherActive = await Booking.find({
+        businessId,
+        status: { $in: ['confirmed', 'dispatched', 'active'] },
+        'items.assetId': assetId,
+      })
+        .select('items')
+        .lean();
+      const stillHeld = otherActive.some((b) =>
+        (b.items || []).some(
+          (it) =>
+            String(it.assetId || '') === assetId &&
+            (it.returnedQuantity || 0) < (it.quantity || 1)
+        )
+      );
+      if (!stillHeld) {
+        const upd = await EquipmentAsset.updateOne(
+          { _id: assetId, businessId, status: { $in: ['reserved', 'rented'] } },
+          { $set: { status: 'available' } }
+        );
+        if (upd?.modifiedCount) assetsReleased += 1;
+      }
+    }
+
+    let customersUpdated = 0;
+    if (affectedCustomerIds.length > 0) {
+      const statsAgg = await Booking.aggregate([
+        {
+          $match: {
+            businessId,
+            customerId: { $in: affectedCustomerIds.map((id) => new mongoose.Types.ObjectId(id)) },
+            status: { $ne: 'cancelled' },
+            isQuotation: { $ne: true },
+          },
+        },
+        {
+          $group: {
+            _id: '$customerId',
+            outstandingPaise: { $sum: { $ifNull: ['$pricing.balancePaise', 0] } },
+            totalBookings: { $sum: 1 },
+          },
+        },
+      ]);
+      const statsMap = new Map(statsAgg.map((row) => [String(row._id), row]));
+      await Promise.all(
+        affectedCustomerIds.map((cid) => {
+          const st = statsMap.get(cid);
+          return Customer.updateOne(
+            { _id: cid, businessId },
+            {
+              $set: {
+                outstandingPaise: st?.outstandingPaise || 0,
+                totalBookings: st?.totalBookings || 0,
+              },
+            }
+          );
+        })
+      );
+      customersUpdated = affectedCustomerIds.length;
+    }
+
+    return {
+      bookings: bkRes?.deletedCount || 0,
+      payments: payRes?.deletedCount || 0,
+      invoices: invRes?.deletedCount || 0,
+      expenses: expRes?.deletedCount || 0,
+      customersUpdated,
+      assetsReleased,
+    };
+  }
+
+  app.get(
+    '/admin/businesses/:id/bookings',
+    { preHandler: requirePlatformPermission('business.view') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const { search = '', status = 'all', customerId = '', page = '1', limit = '100' } = req.query || {};
+      const pageNum = Math.max(1, parseInt(page, 10) || 1);
+      const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 100));
+
+      const filter = { businessId: business._id };
+      if (status && status !== 'all') filter.status = status;
+      if (customerId) filter.customerId = customerId;
+      if (String(search).trim()) {
+        const rx = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        const matchingCustomers = await Customer.find({
+          businessId: business._id,
+          $or: [{ name: rx }, { phone: rx }],
+        }).select('_id');
+        filter.$or = [
+          { bookingNumber: rx },
+          { customerName: rx },
+          { customerPhone: rx },
+          ...(matchingCustomers.length ? [{ customerId: { $in: matchingCustomers.map((c) => c._id) } }] : []),
+        ];
+      }
+
+      const [bookings, total] = await Promise.all([
+        Booking.find(filter)
+          .populate('customerId', 'name phone')
+          .sort({ createdAt: -1 })
+          .skip((pageNum - 1) * limitNum)
+          .limit(limitNum),
+        Booking.countDocuments(filter),
+      ]);
+      return { bookings, total, page: pageNum, limit: limitNum };
+    }
+  );
+
+  app.delete(
+    '/admin/businesses/:id/bookings/:bookingId',
+    { preHandler: requirePlatformPermission('business.verify') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const booking = assertFound(
+        await Booking.findOne({ _id: req.params.bookingId, businessId: business._id }),
+        'Booking not found'
+      );
+      const summary = await cascadeDeleteBookings(business._id, [booking]);
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'BOOKING_DELETED_CASCADE',
+        targetType: 'Booking',
+        targetId: String(booking._id),
+        details: { businessId: String(business._id), bookingNumber: booking.bookingNumber, summary },
+      });
+      return { deleted: true, summary };
+    }
+  );
+
+  app.post(
+    '/admin/businesses/:id/bookings/bulk-delete',
+    { preHandler: requirePlatformPermission('business.verify') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const schema = z.object({
+        bookingIds: z.array(z.string()).optional().default([]),
+        customerId: z.string().optional().default(''),
+      });
+      const { bookingIds, customerId } = schema.parse(req.body || {});
+      if ((!bookingIds || bookingIds.length === 0) && !customerId) {
+        throw new AppError('Select at least one booking or customer to delete', 400, 'VALIDATION_ERROR');
+      }
+
+      const query = { businessId: business._id };
+      if (customerId && (!bookingIds || bookingIds.length === 0)) {
+        query.customerId = customerId;
+      } else {
+        query._id = { $in: bookingIds };
+      }
+
+      const bookings = await Booking.find(query);
+      if (bookings.length === 0) {
+        return { deleted: true, summary: { bookings: 0, payments: 0, invoices: 0, expenses: 0, customersUpdated: 0, assetsReleased: 0 } };
+      }
+      const summary = await cascadeDeleteBookings(business._id, bookings);
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'BOOKINGS_BULK_DELETED_CASCADE',
+        targetType: 'Business',
+        targetId: String(business._id),
+        details: { customerId: customerId || null, count: bookings.length, summary },
+      });
+      return { deleted: true, summary };
+    }
+  );
+
+  // ---------------- DELETE CUSTOMER + ALL LINKED BOOKINGS ----------------
+  app.delete(
+    '/admin/businesses/:id/customers/:customerId',
+    { preHandler: requirePlatformPermission('business.verify') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const customer = assertFound(
+        await Customer.findOne({ _id: req.params.customerId, businessId: business._id }),
+        'Customer not found'
+      );
+      const bookings = await Booking.find({ businessId: business._id, customerId: customer._id });
+      const summary = await cascadeDeleteBookings(business._id, bookings);
+      await Customer.deleteOne({ _id: customer._id, businessId: business._id });
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'CUSTOMER_DELETED_CASCADE',
+        targetType: 'Customer',
+        targetId: String(customer._id),
+        details: { businessId: String(business._id), customerName: customer.name, summary },
+      });
+      return { deleted: true, summary };
+    }
+  );
+
+  app.post(
+    '/admin/businesses/:id/customers/bulk-delete',
+    { preHandler: requirePlatformPermission('business.verify') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const { customerIds } = z.object({ customerIds: z.array(z.string()).min(1) }).parse(req.body || {});
+      const bookings = await Booking.find({ businessId: business._id, customerId: { $in: customerIds } });
+      const summary = await cascadeDeleteBookings(business._id, bookings);
+      const custRes = await Customer.deleteMany({ _id: { $in: customerIds }, businessId: business._id });
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'CUSTOMERS_BULK_DELETED_CASCADE',
+        targetType: 'Business',
+        targetId: String(business._id),
+        details: { customersDeleted: custRes?.deletedCount || 0, summary },
+      });
+      return { deleted: true, customersDeleted: custRes?.deletedCount || 0, summary };
+    }
+  );
+
+  app.post(
+    '/admin/businesses/:id/equipment/bulk-delete',
+    { preHandler: requirePlatformPermission('business.verify') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const { equipmentIds } = z.object({ equipmentIds: z.array(z.string()).min(1) }).parse(req.body || {});
+      let deletedCount = 0;
+      const skipped = [];
+      for (const eqId of equipmentIds) {
+        try {
+          await deleteEquipmentSafely({ businessId: business._id, equipmentId: eqId });
+          deletedCount += 1;
+        } catch (err) {
+          skipped.push({ id: eqId, reason: err?.message || 'Cannot delete' });
+        }
+      }
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'EQUIPMENT_BULK_DELETED',
+        targetType: 'Business',
+        targetId: String(business._id),
+        details: { deletedCount, skippedCount: skipped.length },
+      });
+      return { deleted: true, deletedCount, skipped };
+    }
+  );
+
+  app.post(
+    '/admin/businesses/:id/staff/bulk-delete',
+    { preHandler: requirePlatformPermission('business.verify') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const { memberIds } = z.object({ memberIds: z.array(z.string()).min(1) }).parse(req.body || {});
+      const res = await BusinessMember.deleteMany({
+        _id: { $in: memberIds },
+        businessId: business._id,
+        isOwner: { $ne: true },
+      });
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'STAFF_BULK_DELETED',
+        targetType: 'Business',
+        targetId: String(business._id),
+        details: { deletedCount: res?.deletedCount || 0 },
+      });
+      return { deleted: true, deletedCount: res?.deletedCount || 0 };
+    }
+  );
+
+  // ---------------- ONE-CLICK SUBSCRIPTION / TRIAL EXTENSION ----------------
+  app.post(
+    '/admin/businesses/:id/extend-subscription',
+    { preHandler: requirePlatformPermission('subscription.manage') },
+    async (req) => {
+      const business = assertFound(await Business.findById(req.params.id).select('_id name'), 'Business not found');
+      const schema = z.object({
+        days: z.number().int().min(1).max(3650),
+      });
+      const { days } = schema.parse(req.body || {});
+      const sub = assertFound(
+        await Subscription.findOne({ businessId: business._id }).populate('planId', 'name'),
+        'Subscription not found for this business'
+      );
+      const now = new Date();
+      const baseDate = sub.renewalDate && new Date(sub.renewalDate) > now ? new Date(sub.renewalDate) : now;
+      const nextDate = new Date(baseDate.getTime() + days * 86400000);
+      sub.renewalDate = nextDate;
+      sub.currentPeriodEnd = nextDate;
+      if (sub.status === 'trialing') {
+        sub.trialEndsAt = nextDate;
+      } else if (['expired', 'expiring', 'cancelled', 'suspended'].includes(sub.status)) {
+        sub.status = 'active';
+      }
+      await sub.save();
+
+      await createTenantNotification({
+        businessId: business._id,
+        type: 'subscription_extended',
+        title: `Subscription Extended by ${days} Day(s)`,
+        message: `Your ${sub.planId?.name || 'RentFlow'} plan is now active until ${formatIstDate(nextDate)}.`,
+      });
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'SUBSCRIPTION_EXTENDED',
+        targetType: 'Subscription',
+        targetId: String(sub._id),
+        details: { businessId: String(business._id), days, nextRenewalDate: nextDate },
+      });
+      return { subscription: sub, days, renewalDate: nextDate };
+    }
+  );
+
+  // ---------------- BROADCAST NOTIFICATION TO ALL OWNERS ----------------
+  app.post(
+    '/admin/notifications/broadcast',
+    { preHandler: requirePlatformPermission('platform.dashboard.view') },
+    async (req) => {
+      const schema = z.object({
+        title: z.string().trim().min(2).max(120),
+        message: z.string().trim().min(2).max(500),
+        targetStatus: z.enum(['active', 'all']).default('active'),
+      });
+      const { title, message, targetStatus } = schema.parse(req.body || {});
+      const filter = targetStatus === 'active' ? { status: 'active' } : {};
+      const businesses = await Business.find(filter).select('_id').lean();
+      if (businesses.length > 0) {
+        await Notification.insertMany(
+          businesses.map((b) => ({
+            scope: 'tenant',
+            businessId: b._id,
+            type: 'platform_announcement',
+            title,
+            message,
+          }))
+        );
+      }
+      await recordAudit({
+        scope: 'platform',
+        actorUserId: req.user._id,
+        action: 'PLATFORM_BROADCAST_SENT',
+        targetType: 'Notification',
+        targetId: 'broadcast',
+        details: { title, targetStatus, recipientBusinesses: businesses.length },
+      });
+      return { sent: businesses.length };
+    }
+  );
 }

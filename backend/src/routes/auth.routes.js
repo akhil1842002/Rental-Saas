@@ -668,6 +668,12 @@ export async function authRoutes(app) {
   });
 
   app.get('/users/me', { preHandler: requireAuth }, async (req) => {
+    const lastSeenMs = req.user.lastLoginAt ? new Date(req.user.lastLoginAt).getTime() : 0;
+    if (!lastSeenMs || Date.now() - lastSeenMs > 5 * 60 * 1000) {
+      const now = new Date();
+      req.user.lastLoginAt = now;
+      User.updateOne({ _id: req.user._id }, { $set: { lastLoginAt: now } }).catch(() => {});
+    }
     const memberships = await BusinessMember.find({ userId: req.user._id, status: 'active' })
       .populate('businessId')
       .populate('roleIds', 'name permissionKeys isActive');

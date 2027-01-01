@@ -491,7 +491,22 @@ export function SubscriptionReportsPage() {
               </Table>
             </TableContainer>
           ) : tab === 2 ? (
-            <TableContainer>
+            <Box>
+              {(() => {
+                const attentionPayments = payments.filter((p) => ['failed', 'created'].includes(p.status));
+                if (attentionPayments.length === 0) return null;
+                return (
+                  <Alert severity="warning" sx={{ mb: 2 }}>
+                    <strong>{attentionPayments.length} Failed / Incomplete Checkout(s):</strong>{' '}
+                    {attentionPayments
+                      .slice(0, 5)
+                      .map((p) => `${p.businessId?.name || 'Business'} (${p.businessId?.phone || '-'} • ${formatINR(p.amountPaise)} • ${p.status})`)
+                      .join(', ')}
+                    {attentionPayments.length > 5 ? ` +${attentionPayments.length - 5} more` : ''}
+                  </Alert>
+                );
+              })()}
+              <TableContainer>
               <Table size="small">
                 <TableHead>
                   <TableRow>
@@ -537,6 +552,7 @@ export function SubscriptionReportsPage() {
                 </TableBody>
               </Table>
             </TableContainer>
+            </Box>
           ) : tab === 3 ? (
             <TableContainer>
               <Table size="small">
